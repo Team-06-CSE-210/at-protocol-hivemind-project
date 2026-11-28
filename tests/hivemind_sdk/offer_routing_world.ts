@@ -12,6 +12,7 @@ import type { Dispatch } from "../../core/protocol/interfaces/internal/types.js"
 import {
 	feedKeyOf,
 	feedSpaceRef,
+	offerIntakeSpaceRef,
 	SPACE_TYPES,
 } from "../../core/protocol/protocol_config/space_definition.js";
 import { AtprotoSpaces } from "../../services/space_service/atproto_spaces.js";
@@ -25,6 +26,7 @@ import {
 	taskIdFor,
 } from "../coordinator/fixtures.js";
 import { loadPolicy } from "../gateway/gateway_contract.js";
+import { loadSpacePolicies } from "../services/space_service/space_policies.js";
 
 // Real local gateways and coordinator access checks. Only the feed setup (S3) is done directly,
 // because the feed part of SpaceService is still a placeholder on this develop branch.
@@ -47,12 +49,11 @@ export async function createOfferRoutingWorld() {
 		checkUserAccess: api.checkUserAccess.bind(api),
 	});
 	const spaces = new AtprotoSpaces(
-		authority,
-		await loadPolicy("task.json", COORDINATOR),
-		coordinator,
+		{ coordinator: COORDINATOR, gateway: coordinator, authority },
+		await loadSpacePolicies(COORDINATOR),
 	);
-	const offerPolicy = await loadPolicy("offer_intake.json", COORDINATOR);
-	const intake = await spaces.setUpOfferIntake(offerPolicy);
+	await spaces.setUpIntakes();
+	const intake = offerIntakeSpaceRef(COORDINATOR);
 	const feed = await feedSpaceRef(COORDINATOR, DOWNTOWN_FEED);
 	await authority.createSpace(
 		SPACE_TYPES.feed,
@@ -81,7 +82,6 @@ export async function createOfferRoutingWorld() {
 		stores,
 		clock,
 		spaces,
-		offerPolicy,
 		intake,
 		feed,
 		dispatch,

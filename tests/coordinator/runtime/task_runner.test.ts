@@ -16,7 +16,8 @@ import { AtProtocolNetwork } from "../../../core/protocol/communication/in_memor
 import type { CoordinatorStores } from "../../../core/protocol/interfaces/internal/stores.js";
 import { taskSpaceRef } from "../../../core/protocol/protocol_config/space_definition.js";
 import { AtprotoSpaces } from "../../../services/space_service/atproto_spaces.js";
-import { eventually, loadPolicy } from "../../gateway/gateway_contract.js";
+import { eventually } from "../../gateway/gateway_contract.js";
+import { loadSpacePolicies } from "../../services/space_service/space_policies.js";
 import {
 	COORDINATOR,
 	created,
@@ -621,9 +622,12 @@ describe("task runner: failed writes", () => {
 		const rider = new LocalSimGateway(network, RIDER);
 		const taxi = new LocalSimGateway(network, TAXI_ONE);
 		const taskSpaces = new AtprotoSpaces(
-			new LocalSimSpaceAuthority(network, COORDINATOR),
-			await loadPolicy("task.json", COORDINATOR),
-			coordinator,
+			{
+				coordinator: COORDINATOR,
+				gateway: coordinator,
+				authority: new LocalSimSpaceAuthority(network, COORDINATOR),
+			},
+			await loadSpacePolicies(COORDINATOR),
 		);
 
 		// Feed the request and offers through the existing fixtures

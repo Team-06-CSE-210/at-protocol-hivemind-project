@@ -176,7 +176,9 @@ interface ServiceContext {
 function selectServices(_context: ServiceContext): CoordinatorServices {
 	// Once services/ has implementations, construct them here, e.g.
 	// router: new CoverageRouting(), matching: new WeightedRanking(),
-	// spaces: new AtprotoSpaces(context)
+	// spaces: new AtprotoSpaces(context, policies), where policies holds task.json,
+	// request_intake.json and offer_intake.json from
+	// core/protocol/type_definition/policy_types/ with {coordinator} filled in
 	throw new Error(
 		"services/ has no implementations yet (see services/_services.md)",
 	);

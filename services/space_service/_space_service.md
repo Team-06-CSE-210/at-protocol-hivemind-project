@@ -9,20 +9,21 @@ Carries out the coordinator's space operations through `SpaceService` (`core/pro
 | Operations | Status |
 | --- | --- |
 | Task spaces: `createTaskSpace`, `writeTaskState`, `assign`, `watchTaskSpace` | done (S6, #29) |
-| Offer intake: `setUpOfferIntake`, `watchOfferIntake` | implemented (S2 #27) |
-| Request intake and combined setup: `watchRequestIntake`, `setUpIntakes` | open (S1 #23) |
+| Intakes: `setUpIntakes` (both intakes), `watchRequestIntake` | done (S1, #23) |
+| Offer intake: `watchOfferIntake` | done (S2, #27) |
 | Feed spaces: `setUpFeedSpace`, `writeDispatch`, `closeDispatch` | open (S3 #25) |
 
 Every write must be idempotent: the coordinator repeats a write until it succeeds, also after a restart, so a second call with the same input must leave the same result and must not fail because the first one already succeeded (ADR-007). Creating a space that exists rejects with `SpaceAlreadyExistsError` on both gateways; the service treats it as success. Members and the `self` records are put, so writing them again changes nothing.
 
+`AtprotoSpaces` takes its context, `{ coordinator, gateway, authority }` (the gateway must act as the coordinator's DID), and one policy per space type it creates (`AtprotoSpacePolicies`: `task`, `requestIntake`, `offerIntake`), loaded from `core/protocol/type_definition/policy_types/` with `{coordinator}` filled in. The constructor refuses an intake policy that is not a managed-space policy managed by the coordinator's own service (`<did>#hivemind_coordinator`), because the PDS would otherwise ask the wrong service who may write and hide every write without an error. `tests/services/space_service/space_policies.ts` loads all of them for tests.
+
+`watchRequestIntake` passes on only `com.hivemind-network.requester.request` records from the request intake itself. Access is per space, not per collection, so a requester can write other collections there; `TaskRunner` still validates each request and checks its author's role.
+
+Known limit: an intake that already exists keeps the policy it was created with. `setUpIntakes` does not compare it with the configured policy, and `SpaceAuthority` has no way to change it yet, so changing `managingApp` or `publishPolicy` for an existing coordinator needs the intake recreated by hand.
+
 The space layout itself (space types, policies, addresses) is protocol and stays in `core/protocol/`.
 
 Tests: `tests/services/space_service/atproto_spaces.test.ts` on the in-memory network. How the coordinator uses the service is tested in `tests/coordinator/runtime/` (`task_runner.test.ts`, `offer_routing.test.ts`).
-
-For S2, pass the coordinator's managed-space policy from `policy_types/offer_intake.json` to
-`setUpOfferIntake(policy)` after replacing `{coordinator}` with its DID. The existing constructor
-still takes the task-space policy. Combined `setUpIntakes` can call this method alongside request
-intake setup when S1 is added.
 
 `watchOfferIntake(onChange)` follows the coordinator's canonical offer inbox using its Gateway,
 replaying current offers and forwarding later creates, updates and deletions. It filters unrelated
