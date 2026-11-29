@@ -5,7 +5,29 @@ import type {
 	ScoringCriterion,
 } from "../../core/protocol/interfaces/internal/types.js";
 
-/** An invalid set of criteria or candidates supplied to the matching engine. */
+// WeightedRanking: the matching service (MatchingEngine, core/protocol/interfaces/internal/matching_engine.ts).
+// Used by: core/coordinator/main.ts (selectServices); called in task_runner.ts when collection ends
+//
+// Weighted min-max scoring as described in _matching_service.md. A score compares one offer with
+// the other offers of the same task; it says nothing about offers of other tasks.
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Constants
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Score of a candidate that is best on every criterion
+// (internal.hivemind.coordinator.defs#rankedOption: score from 0 to 1000)
+const MAX_SCORE = 1000;
+
+// Highest weight of one criterion
+// (internal.hivemind.coordinator.defs#scoringCriterion: weightPercent from 0 to 100)
+const MAX_WEIGHT_PERCENT = 100;
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Ranking
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Criteria or candidates the ranking cannot score. The coordinator then ends the task in failed
 export class RankingInputError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -13,24 +35,11 @@ export class RankingInputError extends Error {
 	}
 }
 
-type CandidateValues = {
-	optionId: string;
-	values: Map<string, number>;
-};
-
-type FeatureRange = {
-	minimum: number;
-	maximum: number;
-};
-
-/**
- * Rank one task's accepted offers using weighted min-max normalization.
- *
- * Each criterion contributes a goodness from 0 (worst value in this batch) to
- * 1 (best value in this batch). When every candidate has the same value for a
- * feature, they all receive a goodness of 1 for that feature. Scores are
- * rounded to the protocol's 0-1000 scale. Equal scores retain input order.
- */
+// Score every candidate from 0 to MAX_SCORE and sort them best first
+// -> per criterion, the best value of this batch counts fully and the worst not at all
+// -> a criterion on which every candidate has the same value counts fully for all of them
+// -> equal scores, also after rounding, keep the input order (the coordinator passes arrival order)
+// -> throws RankingInputError for criteria or candidates it cannot score
 export function rankCandidates(
 	criteria: ScoringCriterion[],
 	candidates: RankCandidate[],
@@ -41,7 +50,10 @@ export function rankCandidates(
 		return [];
 	}
 
+	// Each criterion's range over this batch is what its values are scaled against
 	const ranges = calculateRanges(criteria, candidateValues);
+
+	// Sort by score; the arrival index breaks ties so the order does not depend on the sort
 	return candidateValues
 		.map((candidate, arrivalIndex) => ({
 			arrivalIndex,
@@ -55,8 +67,10 @@ export function rankCandidates(
 		.map(({ optionId, score }) => ({ optionId, score }));
 }
 
-/** The coordinator's in-process implementation of the matching interface. */
+// The in-process matching service the coordinator calls
 export class WeightedRanking implements MatchingEngine {
+	// Rank the accepted offers of one task, best first
+	// -> rejects with RankingInputError for criteria or candidates it cannot score
 	async rank(
 		criteria: ScoringCriterion[],
 		candidates: RankCandidate[],
@@ -65,11 +79,29 @@ export class WeightedRanking implements MatchingEngine {
 	}
 }
 
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Helpers
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// One candidate's feature values, looked up by feature name
+type CandidateValues = {
+	optionId: string;
+	values: Map<string, number>;
+};
+
+// The lowest and highest value of one feature over the batch
+type FeatureRange = {
+	minimum: number;
+	maximum: number;
+};
+
+// Check the criteria and return their total weight, which scores are divided by
 function validateCriteria(criteria: ScoringCriterion[]): number {
 	if (criteria.length === 0) {
 		throw new RankingInputError("At least one scoring criterion is required");
 	}
 
+	// Feature names must be unique, weights whole percentages, directions lower or higher
 	const features = new Set<string>();
 	let totalWeight = 0;
 	for (const criterion of criteria) {
@@ -86,10 +118,10 @@ function validateCriteria(criteria: ScoringCriterion[]): number {
 		if (
 			!Number.isInteger(criterion.weightPercent) ||
 			criterion.weightPercent < 0 ||
-			criterion.weightPercent > 100
+			criterion.weightPercent > MAX_WEIGHT_PERCENT
 		) {
 			throw new RankingInputError(
-				`Weight for ${criterion.feature} must be an integer from 0 to 100`,
+				`Weight for ${criterion.feature} must be an integer from 0 to ${MAX_WEIGHT_PERCENT}`,
 			);
 		}
 		if (criterion.better !== "lower" && criterion.better !== "higher") {
@@ -100,6 +132,7 @@ function validateCriteria(criteria: ScoringCriterion[]): number {
 		totalWeight += criterion.weightPercent;
 	}
 
+	// Weights are divided by their total, so they need not add up to 100, but cannot all be 0
 	if (totalWeight === 0) {
 		throw new RankingInputError(
 			"Scoring criteria must have positive total weight",
@@ -108,12 +141,14 @@ function validateCriteria(criteria: ScoringCriterion[]): number {
 	return totalWeight;
 }
 
+// Check the candidates and index their feature values by name
 function validateCandidates(
 	criteria: ScoringCriterion[],
 	candidates: RankCandidate[],
 ): CandidateValues[] {
 	const optionIds = new Set<string>();
 	return candidates.map((candidate) => {
+		// Option IDs must be unique, since the coordinator maps scores back by them
 		if (candidate.optionId.trim().length === 0) {
 			throw new RankingInputError("Candidate option IDs cannot be empty");
 		}
@@ -124,6 +159,7 @@ function validateCandidates(
 		}
 		optionIds.add(candidate.optionId);
 
+		// Each feature once, as a safe integer (lexicons have no floats)
 		const values = new Map<string, number>();
 		for (const featureValue of candidate.values) {
 			if (values.has(featureValue.feature)) {
@@ -139,6 +175,7 @@ function validateCandidates(
 			values.set(featureValue.feature, featureValue.value);
 		}
 
+		// Every criterion needs a value; extra features are ignored
 		for (const criterion of criteria) {
 			if (!values.has(criterion.feature)) {
 				throw new RankingInputError(
@@ -150,6 +187,7 @@ function validateCandidates(
 	});
 }
 
+// The range of every criterion's feature over the batch
 function calculateRanges(
 	criteria: ScoringCriterion[],
 	candidates: CandidateValues[],
@@ -173,6 +211,7 @@ function calculateRanges(
 	return ranges;
 }
 
+// One candidate's score: its weighted goodness over all criteria, scaled to 0..MAX_SCORE
 function calculateScore(
 	criteria: ScoringCriterion[],
 	values: Map<string, number>,
@@ -189,6 +228,7 @@ function calculateScore(
 			);
 		}
 
+		// Goodness from 0 (worst value of the batch) to 1 (best); all equal -> 1 for everyone
 		const span = range.maximum - range.minimum;
 		const goodness =
 			span === 0
@@ -198,5 +238,5 @@ function calculateScore(
 					: (value - range.minimum) / span;
 		weightedGoodness += criterion.weightPercent * goodness;
 	}
-	return Math.round((1000 * weightedGoodness) / totalWeight);
+	return Math.round((MAX_SCORE * weightedGoodness) / totalWeight);
 }

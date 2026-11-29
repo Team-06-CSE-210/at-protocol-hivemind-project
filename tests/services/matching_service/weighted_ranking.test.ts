@@ -10,6 +10,10 @@ import {
 	WeightedRanking,
 } from "../../../services/matching_service/weighted_ranking.js";
 
+// WeightedRanking as the coordinator calls it: scores from 0 to 1000, best first, for the ride
+// criteria and for edge cases (equal values, ties, rounding, invalid input). How the task runner
+// uses the real matcher is in tests/coordinator/runtime/task_runner.test.ts.
+
 const rideCriteria: ScoringCriterion[] = [
 	{ feature: "pickupEtaSeconds", weightPercent: 50, better: "lower" },
 	{ feature: "price", weightPercent: 40, better: "lower" },
