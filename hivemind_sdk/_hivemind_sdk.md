@@ -4,6 +4,7 @@ The main interface for building and simulating applications with the Hivemind pr
 
 | File | What it is | Status |
 | --- | --- | --- |
+| `attestation_verifier.ts` | `DidAttestationVerifier`: checks an assignment's attestation against `#hivemind_attestation` in a trusted coordinator's DID document, with the same encoding as `attestedBytes` in the coordinator's signer. An agent acts only on an assignment it accepts. | verification done: K5 (#39); calling it from `hivemind_agent.ts` is the rest of K5 |
 | `hivemind_requester.ts` | `HivemindRequester` (`RequesterClient`): registers as requester and writes requests with `submitRequest`, which checks a request against the lexicon and its task type's module and writes it into the coordinator's request intake through the requester's own PDS. `request()` returns a `RequesterTask` (`TaskHandle`) that follows the task space. | done: K3 (#22), K6 (#40) |
 | `hivemind_organization.ts` | `HivemindOrganization` (`OrganizationClient`): registers as operator and enrolls agents through the coordinator's `register` procedure; later declares feeds and manages private allowlists | registration done: K1 (#37); `declareFeed` and `setFeedMember` are K2 (#38) |
 | `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, and withdraws offers | profile and offers done: K1 (#37), K4 (#26); assignment handling is K5 (#39) |
@@ -126,3 +127,4 @@ request routing and ranking use existing test fixtures because those are separat
 - The SDK imports from `core/protocol/` only, never from `core/coordinator/`.
 - Payloads are checked with the module of their task type (`moduleForPayload` in `core/protocol/type_definition/task_types/task_index.ts`), so the SDK works for every task type the coordinator supports.
 - A request's record key is a fresh TID; the task ID is a separate field the requester chooses (`createTaskId`), so it knows its task space before the coordinator answers.
+- An assignment is verified exactly as read from its task space, before its payloads are parsed: parsing could change the signed bytes.
