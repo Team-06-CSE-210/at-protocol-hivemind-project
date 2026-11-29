@@ -83,10 +83,10 @@ export class WeightedRanking implements MatchingEngine {
 // Helpers
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// One candidate's feature values, looked up by feature name
+// One candidate's value for every criterion: values[i] belongs to criteria[i]
 type CandidateValues = {
 	optionId: string;
-	values: Map<string, number>;
+	values: number[];
 };
 
 // The lowest and highest value of one feature over the batch
@@ -141,7 +141,7 @@ function validateCriteria(criteria: ScoringCriterion[]): number {
 	return totalWeight;
 }
 
-// Check the candidates and index their feature values by name
+// Check the candidates and line their values up with the criteria
 function validateCandidates(
 	criteria: ScoringCriterion[],
 	candidates: RankCandidate[],
@@ -160,9 +160,9 @@ function validateCandidates(
 		optionIds.add(candidate.optionId);
 
 		// Each feature once, as a safe integer (lexicons have no floats)
-		const values = new Map<string, number>();
+		const valueByFeature = new Map<string, number>();
 		for (const featureValue of candidate.values) {
-			if (values.has(featureValue.feature)) {
+			if (valueByFeature.has(featureValue.feature)) {
 				throw new RankingInputError(
 					`Candidate ${candidate.optionId} has duplicate feature ${featureValue.feature}`,
 				);
@@ -172,71 +172,55 @@ function validateCandidates(
 					`Candidate ${candidate.optionId} feature ${featureValue.feature} must be a safe integer`,
 				);
 			}
-			values.set(featureValue.feature, featureValue.value);
+			valueByFeature.set(featureValue.feature, featureValue.value);
 		}
 
 		// Every criterion needs a value; extra features are ignored
-		for (const criterion of criteria) {
-			if (!values.has(criterion.feature)) {
+		const values = criteria.map(({ feature }) => {
+			const value = valueByFeature.get(feature);
+			if (value === undefined) {
 				throw new RankingInputError(
-					`Candidate ${candidate.optionId} is missing feature ${criterion.feature}`,
+					`Candidate ${candidate.optionId} is missing feature ${feature}`,
 				);
 			}
-		}
+			return value;
+		});
 		return { optionId: candidate.optionId, values };
 	});
 }
 
-// The range of every criterion's feature over the batch
+// The range of every criterion over the batch: ranges[i] belongs to criteria[i]
 function calculateRanges(
 	criteria: ScoringCriterion[],
 	candidates: CandidateValues[],
-): Map<string, FeatureRange> {
-	const ranges = new Map<string, FeatureRange>();
-	for (const criterion of criteria) {
-		let minimum = Number.POSITIVE_INFINITY;
-		let maximum = Number.NEGATIVE_INFINITY;
-		for (const candidate of candidates) {
-			const value = candidate.values.get(criterion.feature);
-			if (value === undefined) {
-				throw new RankingInputError(
-					`Candidate ${candidate.optionId} is missing feature ${criterion.feature}`,
-				);
-			}
-			minimum = Math.min(minimum, value);
-			maximum = Math.max(maximum, value);
-		}
-		ranges.set(criterion.feature, { minimum, maximum });
-	}
-	return ranges;
+): FeatureRange[] {
+	return criteria.map((_, index) => {
+		const column = candidates.map(({ values }) => values[index]);
+		return { minimum: Math.min(...column), maximum: Math.max(...column) };
+	});
 }
 
 // One candidate's score: its weighted goodness over all criteria, scaled to 0..MAX_SCORE
 function calculateScore(
 	criteria: ScoringCriterion[],
-	values: Map<string, number>,
-	ranges: Map<string, FeatureRange>,
+	values: number[],
+	ranges: FeatureRange[],
 	totalWeight: number,
 ): number {
 	let weightedGoodness = 0;
-	for (const criterion of criteria) {
-		const value = values.get(criterion.feature);
-		const range = ranges.get(criterion.feature);
-		if (value === undefined || range === undefined) {
-			throw new RankingInputError(
-				`Cannot score missing feature ${criterion.feature}`,
-			);
-		}
+	for (const [index, { weightPercent, better }] of criteria.entries()) {
+		const value = values[index];
+		const { minimum, maximum } = ranges[index];
 
 		// Goodness from 0 (worst value of the batch) to 1 (best); all equal -> 1 for everyone
-		const span = range.maximum - range.minimum;
+		const span = maximum - minimum;
 		const goodness =
 			span === 0
 				? 1
-				: criterion.better === "lower"
-					? (range.maximum - value) / span
-					: (value - range.minimum) / span;
-		weightedGoodness += criterion.weightPercent * goodness;
+				: better === "lower"
+					? (maximum - value) / span
+					: (value - minimum) / span;
+		weightedGoodness += weightPercent * goodness;
 	}
 	return Math.round((MAX_SCORE * weightedGoodness) / totalWeight);
 }
