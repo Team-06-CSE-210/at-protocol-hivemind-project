@@ -22,6 +22,8 @@ Ranks the accepted offers of one task. The coordinator calls it through `Matchin
 
 Equal feature values receive full credit in either direction: every candidate is equally best on that feature. Its weight still contributes to the score; it is not redistributed to other features.
 
+Scores compare the offers of one task with each other. The best value of a feature gets its full weight and the worst none, however close they are: pickup times of 120 s and 121 s split the pickup weight as fully as 120 s and 1,200 s. A requester app should show the score as a ranking, not as an absolute quality, and scores of different tasks cannot be compared.
+
 ## Tests
 
 `tests/services/matching_service/weighted_ranking.test.ts` covers the scoring rules, equal values, ties, input validation and the asynchronous interface. `tests/coordinator/runtime/task_runner.test.ts` also exercises the real matcher in auto and choose modes.
