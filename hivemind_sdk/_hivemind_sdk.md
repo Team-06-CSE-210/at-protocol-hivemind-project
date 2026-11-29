@@ -4,10 +4,10 @@ The main interface for building and simulating applications with the Hivemind pr
 
 | File | What it is | Status |
 | --- | --- | --- |
-| `attestation_verifier.ts` | `DidAttestationVerifier`: checks an assignment's attestation against `#hivemind_attestation` in a trusted coordinator's DID document, with the same encoding as `attestedBytes` in the coordinator's signer. An agent acts only on an assignment it accepts. | verification done: K5 (#39); calling it from `hivemind_agent.ts` is the rest of K5 |
+| `attestation_verifier.ts` | `DidAttestationVerifier`: checks an assignment's attestation against `#hivemind_attestation` in a trusted coordinator's DID document, with the same encoding as `attestedBytes` in the coordinator's signer. An agent acts only on an assignment it accepts. | done: K5 (#39); used by `AgentAssignmentRunner` in `hivemind_agent.ts` |
 | `hivemind_requester.ts` | `HivemindRequester` (`RequesterClient`): registers as requester and writes requests with `submitRequest`, which checks a request against the lexicon and its task type's module and writes it into the coordinator's request intake through the requester's own PDS. `request()` returns a `RequesterTask` (`TaskHandle`) that follows the task space. | done: K3 (#22), K6 (#40) |
 | `hivemind_organization.ts` | `HivemindOrganization` (`OrganizationClient`): registers as operator and enrolls agents through the coordinator's `register` procedure; later declares feeds and manages private allowlists | registration done: K1 (#37); `declareFeed` and `setFeedMember` are K2 (#38) |
-| `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, and withdraws offers | profile and offers done: K1 (#37), K4 (#26); assignment handling is K5 (#39) |
+| `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, and withdraws offers. `AgentAssignmentRunner`: once an answered task's collection ends, opens its task space, acts on a verified assignment through `AgentBehavior.onAssignment` and writes its progress, or calls `onLost` | profile and offers done: K1 (#37), K4 (#26); assignments: K5 (#39) |
 | `offer_routing_config.ts` | `OfferRoutingConfig`, `DEFAULT_OFFER_ROUTING_CONFIG`: bounded write retry count and delay | used by `AgentOfferRouter` |
 | `task_following_config.ts` | `TaskFollowingConfig`, `DEFAULT_TASK_FOLLOWING_CONFIG`: waits between attempts to follow a task space the requester cannot read yet | used by `RequesterTask` |
 
@@ -86,17 +86,18 @@ used on its own, after the onboarding above. It derives addresses with `feedSpac
 The router accepts only coordinator-authored dispatches, validates their envelopes with generated
 lexicons, and asks the behavior once per task. Duplicate feed deliveries share the same decision.
 A deadline update is applied even while the behavior is deciding. Deletion, expiry or `stop()`
-prevents a pending answer from being written. Assignment verification and `onLost` belong to K5.
+prevents a pending answer from being written. Assignment verification and `onLost` are in
+`AgentAssignmentRunner` (see Assignments).
 
 An agent holds at most one active task (ADR-008): the coordinator skips the offers of an agent that
 is assigned to another task. The router still answers every dispatch, so an agent may have open
-offers on several tasks. Once K5 sees that the agent won a task, it should withdraw the agent's
-other open offers with `withdraw(taskId)`, so those tasks can close early.
+offers on several tasks. Once `AgentAssignmentRunner` sees that the agent won a task, it withdraws
+the agent's other open accepts with `withdraw(taskId)`.
 
 Once every dispatch of a task is deleted and no decision or write is running, the router forgets
 the task, so a long-running agent keeps state only for open dispatches (`trackedTasks` counts
 them). A deleted dispatch does not come back, and a withdrawal after collection changes nothing.
-K5's check whether the agent won belongs at the same point.
+`onClosed` reports that point, and `AgentAssignmentRunner.closed` checks there whether the agent won.
 
 Accepts need a payload that the task type's module accepts for the dispatch (`moduleForPayload`,
 then `parseOffer` against the dispatch's payload; coarsening keeps what that check reads). The
@@ -118,9 +119,43 @@ deadlines.
 accept a write that stays invisible because the agent lacks space access (see `_communication.md`).
 The coordinator separately checks eligibility, the task phase and deadline, and task-specific terms.
 
-`tests/hivemind_sdk/hivemind_agent.test.ts` exercises the router on `LocalSimGateway`.
+`tests/hivemind_sdk/hivemind_agent.test.ts` exercises the router and `AgentAssignmentRunner` on
+`LocalSimGateway`, including one ride through `TaskRunner` until `completed` ends the task.
 `tests/coordinator/runtime/offer_routing.test.ts` connects it to the existing coordinator collector;
 request routing and ranking use existing test fixtures because those are separate work packages.
+
+## Assignments
+
+`AgentOfferRouter.onClosed -> AgentAssignmentRunner -> task space -> AttestationVerifier -> AgentBehavior.onAssignment -> agent.progress`
+
+Create `AgentAssignmentRunner` with the agent's Gateway, the coordinator DID, the trusted
+coordinators, an `AttestationVerifier` (`DidAttestationVerifier`), the behavior, a `withdraw`
+callback and an `onError` callback, and wire it to the router: `onSent` to `offered`, `onClosed` to
+`closed`, and `withdraw` to `AgentOfferRouter.withdraw`.
+
+Once a task the agent answered closes, the runner opens its task space. Access means the agent won;
+a refusal (`SpaceAccessDeniedError`) means it lost, and `onLost` is called (`task_lifecycle.md`,
+Who learns what). The coordinator deletes the dispatches before it adds the winner to the task
+space, and tries a failed write again after 1 s, doubling up to 1 min (ADR-007). A refusal is
+therefore tried again with the same doubling waits, six tries over about 31 s by default
+(`AssignmentConfig`), before it counts. Access can come before the assignment record, which the
+runner then waits for.
+
+Only an assignment record written by the coordinator is taken, once per task. The runner acts on it
+only if its attestation verifies against a trusted coordinator, it names this agent and this task,
+and no other assignment is being carried out (ADR-008). A refused verification is tried again,
+because a DID document may be unreachable for a moment. Anything refused is reported through
+`onError` and not acted on. Before `onAssignment` runs, the agent's other open accepts are withdrawn;
+declines are left in place. Each call of the `ProgressReporter` writes one `agent.progress` record
+into the task space under a new key, retried with the same key; the behavior reports `accepted`
+first and ends with `completed` or `failed`.
+
+The runner keeps following the task space while the behavior carries the task out. Once the
+coordinator's `taskState` shows an end phase, for example `cancelled` after the requester deleted
+its request, the `ProgressReporter` rejects instead of writing, because nobody writes to an ended
+task's space (`task_lifecycle.md`). A behavior therefore stops at its next report, and the agent is
+free for its next assignment. An assignment whose task has already ended is not started.
+`AgentBehavior` has no way to stop a behavior between two reports.
 
 ## Rules
 

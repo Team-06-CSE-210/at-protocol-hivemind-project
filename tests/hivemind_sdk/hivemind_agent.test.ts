@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { P256Keypair } from "@atproto/crypto";
+import type { DidDocument } from "@atproto/identity";
 import { l } from "@atproto/lex";
+import {
+	P256AttestationSigner,
+	type UnsignedAssignment,
+} from "../../core/coordinator/authentication/attestation_signer.js";
+import { DEFAULT_BILLING_CONFIG } from "../../core/coordinator/config/billing_config.js";
+import { DEFAULT_TASKS_CONFIG } from "../../core/coordinator/config/tasks_config.js";
+import { BillingRuntime } from "../../core/coordinator/runtime/billing.js";
+import { TaskRunner } from "../../core/coordinator/runtime/task_runner.js";
+import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
 import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
 import {
 	type RecordChange,
@@ -9,15 +20,22 @@ import {
 import type { OfferAnswer } from "../../core/protocol/interfaces/internal/client_lib.js";
 import type {
 	AgentOffer,
+	Assignment,
 	AtUri,
+	TaskId,
+	TypedObject,
 } from "../../core/protocol/interfaces/internal/types.js";
 import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import {
 	feedKeyOf,
 	feedSpaceRef,
 	SPACE_TYPES,
+	taskSpaceRef,
 } from "../../core/protocol/protocol_config/space_definition.js";
+import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
 import {
+	AgentAssignmentRunner,
+	type AgentAssignmentRunnerDependencies,
 	AgentOfferRouter,
 	type AgentOfferRouterDependencies,
 	HivemindAgent,
@@ -27,13 +45,20 @@ import {
 	COORDINATOR,
 	created,
 	DOWNTOWN_FEED,
+	FakeSpaceService,
 	FEED_OWNER,
+	fakeMatching,
+	fakeRouter,
 	feedDeclaration,
 	OPERATOR,
 	PRIVATE_FEED,
+	RIDER,
 	rideOffer,
+	rideRequest,
 	START,
 	TAXI_ONE,
+	TAXI_TWO,
+	taskIdFor,
 } from "../coordinator/fixtures.js";
 import { eventually, loadPolicy } from "../gateway/gateway_contract.js";
 import { createOfferRoutingWorld } from "./offer_routing_world.js";
@@ -739,4 +764,642 @@ test("HivemindAgent.start rejects for a feed it cannot follow, after publishing 
 	await assert.rejects(agent.start(), SpaceAccessDeniedError);
 	assert.ok(await world.taxi.getRecord(TAXI_ONE_PROFILE));
 	await agent.stop();
+});
+
+test("tells onClosed once per forgotten task, and whether the agent answered it", async (t) => {
+	const closed: Array<[TaskId, boolean]> = [];
+	const world = await harness({
+		onClosed: (taskId, answered) => {
+			closed.push([taskId, answered]);
+		},
+	});
+	t.after(() => world.router.stop());
+	await world.router.start();
+	await world.publish();
+	await eventually(() => assert.equal(world.sent.length, 1));
+	// A second task whose dispatch is already past respondBy gets no answer
+	const unanswered = taskIdFor("unanswered");
+	await world.coordinator.putSpaceRecord(
+		world.feed,
+		hivemind.coordinator.dispatch.$nsid,
+		unanswered,
+		l.asUnknown$TypedObject({
+			...world.dispatch,
+			taskId: unanswered,
+			respondBy: l.toDatetimeString(START),
+		}),
+	);
+	await world.router.settled();
+	for (const taskId of [world.dispatch.taskId, unanswered]) {
+		await world.coordinator.deleteSpaceRecord(
+			world.feed,
+			hivemind.coordinator.dispatch.$nsid,
+			taskId,
+		);
+	}
+	await eventually(() => assert.equal(closed.length, 2));
+	await world.router.settled();
+	assert.deepEqual(closed, [
+		[world.dispatch.taskId, true],
+		[unanswered, false],
+	]);
+});
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Assignments (K5)
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// The coordinator's #hivemind_attestation key and a DID document that publishes it
+async function attestingCoordinator() {
+	const keypair = await P256Keypair.create({ exportable: true });
+	const signer = await P256AttestationSigner.fromPrivateKeyHex(
+		Buffer.from(await keypair.export()).toString("hex"),
+		`${COORDINATOR}#hivemind_attestation`,
+	);
+	const document: DidDocument = {
+		id: COORDINATOR,
+		verificationMethod: [
+			{
+				id: `${COORDINATOR}#hivemind_attestation`,
+				type: "Multikey",
+				controller: COORDINATOR,
+				publicKeyMultibase: signer.publicDidKey().slice("did:key:".length),
+			},
+		],
+	};
+	return { signer, document };
+}
+
+// An assignment as the coordinator signs it, for this agent unless told otherwise
+async function signedAssignment(
+	signer: P256AttestationSigner,
+	taskId: TaskId,
+	agent = TAXI_ONE,
+): Promise<Assignment> {
+	const unsigned: UnsignedAssignment = {
+		$type: "com.hivemind-network.coordinator.assignment",
+		taskId,
+		agent,
+		requester: RIDER,
+		request: rideRequest(taskId).payload,
+		terms: rideOffer(taskId, 180).payload as TypedObject,
+		issuedAt: l.toDatetimeString(START),
+	};
+	return { ...unsigned, attestation: await signer.sign(unsigned) };
+}
+
+// The runner on the taxi's LocalSimGateway, with the actual task spaces of AtprotoSpaces. The
+// behavior reports accepted and completed; retry waits only yield, and onSleep can act in them
+async function assignmentHarness(
+	overrides: Partial<AgentAssignmentRunnerDependencies> = {},
+) {
+	const world = await createOfferRoutingWorld();
+	const keys = await attestingCoordinator();
+	const taskId = world.dispatch.taskId;
+	const errors: Array<{ error: unknown; taskId: TaskId }> = [];
+	const assignments: Assignment[] = [];
+	const lost: TaskId[] = [];
+	const withdrawn: TaskId[] = [];
+	const hooks: { onSleep?: () => Promise<void> } = {};
+	const delays: number[] = [];
+	const dependencies: AgentAssignmentRunnerDependencies = {
+		gateway: world.taxi,
+		coordinator: COORDINATOR,
+		trustedCoordinators: [COORDINATOR],
+		verifier: new DidAttestationVerifier({
+			resolveDidDocument: async (did) =>
+				did === COORDINATOR ? keys.document : null,
+		}),
+		behavior: {
+			onAssignment: async (assignment, report) => {
+				assignments.push(assignment);
+				await report({ status: "accepted" });
+				await report({ status: "completed" });
+			},
+			onLost: (lostTask) => {
+				lost.push(lostTask);
+			},
+		},
+		withdraw: async (withdrawnTask) => {
+			withdrawn.push(withdrawnTask);
+		},
+		onError: (error, failedTask) => {
+			errors.push({ error, taskId: failedTask });
+		},
+		now: () => world.clock.now(),
+		sleep: async (delayMs) => {
+			delays.push(delayMs);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			await hooks.onSleep?.();
+		},
+		...overrides,
+	};
+	const runner = new AgentAssignmentRunner(dependencies);
+	await world.spaces.createTaskSpace(taskId, RIDER);
+	// The progress records the coordinator reads in the task space
+	const statuses: string[] = [];
+	const stopReading = await world.spaces.watchTaskSpace(taskId, (change) => {
+		if (change.collection === hivemind.agent.progress.$nsid && change.record) {
+			statuses.push(hivemind.agent.progress.main.parse(change.record).status);
+		}
+	});
+	return {
+		...world,
+		keys,
+		taskId,
+		space: taskSpaceRef(COORDINATOR, taskId),
+		runner,
+		errors,
+		assignments,
+		lost,
+		withdrawn,
+		hooks,
+		statuses,
+		stopReading,
+		delays,
+		// The coordinator ends the task, as when the requester cancels it
+		endTask: async (phase = "cancelled") => {
+			await world.spaces.writeTaskState(taskId, {
+				$type: "com.hivemind-network.coordinator.taskState",
+				phase,
+				updatedAt: l.toDatetimeString(START),
+			});
+			// LocalSimGateway delivers in a microtask
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		},
+		// The coordinator's side: add the winner to the task space, then write the assignment
+		assign: async (assignment?: Assignment) =>
+			world.spaces.assign(
+				taskId,
+				assignment ?? (await signedAssignment(keys.signer, taskId)),
+			),
+		// Write an assignment record without adding anyone to the task space
+		writeAssignment: (assignment: Assignment, gateway = world.coordinator) =>
+			gateway.putSpaceRecord(
+				taskSpaceRef(COORDINATOR, assignment.taskId),
+				hivemind.coordinator.assignment.$nsid,
+				"self",
+				l.asUnknown$TypedObject(assignment),
+			),
+	};
+}
+
+test("acts on a verified assignment once its task space opens, and its progress reaches the coordinator", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.assign();
+	world.runner.closed(world.taskId, true);
+	await eventually(() =>
+		assert.deepEqual(world.statuses, ["accepted", "completed"]),
+	);
+	await world.runner.settled();
+	assert.equal(world.assignments.length, 1);
+	assert.equal(world.assignments[0].taskId, world.taskId);
+	assert.equal(world.assignments[0].agent, TAXI_ONE);
+	assert.deepEqual(world.lost, []);
+	assert.deepEqual(world.errors, []);
+	assert.deepEqual(world.network.hiddenWrites, []);
+});
+
+test("keeps trying a refused task space while the coordinator adds the winner", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	// The dispatches close before the winner joins the task space
+	world.hooks.onSleep = async () => {
+		world.hooks.onSleep = undefined;
+		await world.assign();
+	};
+	world.runner.closed(world.taskId, true);
+	await eventually(() =>
+		assert.deepEqual(world.statuses, ["accepted", "completed"]),
+	);
+	assert.deepEqual(world.delays, [1_000]);
+	assert.deepEqual(world.lost, []);
+	assert.deepEqual(world.errors, []);
+});
+
+test("waits for the assignment record when access comes first", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.authority.putMember(world.space, TAXI_ONE, {
+		read: true,
+		write: true,
+	});
+	world.runner.closed(world.taskId, true);
+	await world.runner.settled();
+	assert.deepEqual(world.assignments, []);
+	await world.writeAssignment(
+		await signedAssignment(world.keys.signer, world.taskId),
+	);
+	await eventually(() =>
+		assert.deepEqual(world.statuses, ["accepted", "completed"]),
+	);
+	assert.deepEqual(world.errors, []);
+});
+
+test("reports a task lost once its task space stays refused through doubling waits", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	world.runner.closed(world.taskId, true);
+	await eventually(() => assert.deepEqual(world.lost, [world.taskId]));
+	await world.runner.settled();
+	// Six tries over 31 s, like the coordinator's own retries (ADR-007)
+	assert.deepEqual(world.delays, [1_000, 2_000, 4_000, 8_000, 16_000]);
+	assert.deepEqual(world.assignments, []);
+	assert.deepEqual(world.errors, []);
+});
+
+test("stops writing progress once the coordinator ends the task, and takes the next one", async (t) => {
+	let cancel = () => {};
+	const cancelled = new Promise<void>((resolve) => {
+		cancel = resolve;
+	});
+	const started: TaskId[] = [];
+	const refused: unknown[] = [];
+	const world = await assignmentHarness({
+		behavior: {
+			onAssignment: async (assignment, report) => {
+				started.push(assignment.taskId);
+				await report({ status: "accepted" });
+				if (started.length === 1) {
+					await cancelled;
+					// Like TaxiBehavior, the ride ends at its next report
+					await report({ status: "enRoute" }).catch((error: unknown) => {
+						refused.push(error);
+					});
+				}
+			},
+		},
+	});
+	t.after(async () => {
+		cancel();
+		world.stopReading();
+		await world.runner.stop();
+	});
+	// The assignment arrives while the runner already follows the task space, as from the
+	// coordinator, which adds the winner before it writes the assignment
+	await world.authority.putMember(world.space, TAXI_ONE, {
+		read: true,
+		write: true,
+	});
+	world.runner.closed(world.taskId, true);
+	await world.runner.settled();
+	await world.writeAssignment(
+		await signedAssignment(world.keys.signer, world.taskId),
+	);
+	await eventually(() => assert.deepEqual(world.statuses, ["accepted"]));
+	await world.endTask("cancelled");
+	cancel();
+	await world.runner.settled();
+	assert.equal(refused.length, 1);
+	assert.match(
+		String(refused[0]),
+		/has ended; its task space takes no more writes/,
+	);
+	assert.deepEqual(world.statuses, ["accepted"]);
+
+	// The coordinator freed the agent, and so did the runner
+	const next = taskIdFor("next");
+	await world.spaces.createTaskSpace(next, RIDER);
+	await world.spaces.assign(
+		next,
+		await signedAssignment(world.keys.signer, next),
+	);
+	world.runner.closed(next, true);
+	await eventually(() => assert.deepEqual(started, [world.taskId, next]));
+	await world.runner.settled();
+	assert.deepEqual(world.errors, []);
+});
+
+test("does not start an assignment whose task has already ended", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.assign();
+	await world.endTask("cancelled");
+	world.runner.closed(world.taskId, true);
+	await eventually(() => assert.equal(world.errors.length, 1));
+	await world.runner.settled();
+	assert.match(String(world.errors[0].error), /the task has already ended/);
+	assert.deepEqual(world.assignments, []);
+	assert.deepEqual(world.statuses, []);
+});
+
+test("does not look at a task the agent did not answer", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.assign();
+	world.runner.closed(world.taskId, false);
+	await world.runner.settled();
+	assert.deepEqual(world.assignments, []);
+	assert.deepEqual(world.lost, []);
+	assert.deepEqual(world.statuses, []);
+});
+
+test("refuses a tampered assignment and reports it", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	const signed = await signedAssignment(world.keys.signer, world.taskId);
+	await world.assign({
+		...signed,
+		terms: rideOffer(world.taskId, 60).payload as TypedObject,
+	});
+	world.runner.closed(world.taskId, true);
+	await eventually(() => assert.equal(world.errors.length, 1));
+	await world.runner.settled();
+	assert.match(String(world.errors[0].error), /attestation does not verify/);
+	assert.equal(world.errors[0].taskId, world.taskId);
+	assert.deepEqual(world.assignments, []);
+	assert.deepEqual(world.statuses, []);
+});
+
+test("refuses a validly signed assignment that names another agent", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.authority.putMember(world.space, TAXI_ONE, {
+		read: true,
+		write: true,
+	});
+	await world.writeAssignment(
+		await signedAssignment(world.keys.signer, world.taskId, TAXI_TWO),
+	);
+	world.runner.closed(world.taskId, true);
+	await eventually(() => assert.equal(world.errors.length, 1));
+	await world.runner.settled();
+	assert.match(String(world.errors[0].error), /names another agent or task/);
+	assert.deepEqual(world.assignments, []);
+});
+
+test("drops an assignment record that the coordinator did not write", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.authority.putMember(world.space, TAXI_ONE, {
+		read: true,
+		write: true,
+	});
+	// The requester is a member too and copies a genuine signed assignment into its own repo
+	const rider = new LocalSimGateway(world.network, RIDER);
+	const signed = await signedAssignment(world.keys.signer, world.taskId);
+	await world.writeAssignment(signed, rider);
+	world.runner.closed(world.taskId, true);
+	await world.runner.settled();
+	assert.deepEqual(world.assignments, []);
+	await world.writeAssignment(signed);
+	await eventually(() => assert.equal(world.assignments.length, 1));
+	await world.runner.settled();
+	assert.deepEqual(world.errors, []);
+	assert.deepEqual(world.network.hiddenWrites, []);
+});
+
+test("retries a verification refused while the DID document cannot be fetched", async (t) => {
+	let lookups = 0;
+	const keys = await attestingCoordinator();
+	const world = await assignmentHarness({
+		// One verify looks up twice (cached, then uncached); the first verify finds nothing
+		verifier: new DidAttestationVerifier({
+			resolveDidDocument: async () => (++lookups <= 2 ? null : keys.document),
+		}),
+	});
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.assign(await signedAssignment(keys.signer, world.taskId));
+	world.runner.closed(world.taskId, true);
+	await eventually(() => assert.equal(world.assignments.length, 1));
+	await world.runner.settled();
+	assert.equal(lookups, 3);
+	assert.deepEqual(world.errors, []);
+});
+
+test("acts on one assignment at a time", async (t) => {
+	let finish = () => {};
+	const running = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	const started: TaskId[] = [];
+	const world = await assignmentHarness({
+		behavior: {
+			onAssignment: async (assignment) => {
+				started.push(assignment.taskId);
+				await running;
+			},
+		},
+	});
+	t.after(async () => {
+		finish();
+		world.stopReading();
+		await world.runner.stop();
+	});
+	const second = taskIdFor("second");
+	await world.spaces.createTaskSpace(second, RIDER);
+	await world.assign();
+	await world.spaces.assign(
+		second,
+		await signedAssignment(world.keys.signer, second),
+	);
+	world.runner.closed(world.taskId, true);
+	await eventually(() => assert.deepEqual(started, [world.taskId]));
+	world.runner.closed(second, true);
+	await eventually(() => assert.equal(world.errors.length, 1));
+	assert.match(
+		String(world.errors[0].error),
+		new RegExp(`already carrying out ${world.taskId}`),
+	);
+	assert.equal(world.errors[0].taskId, second);
+	finish();
+	await world.runner.settled();
+	assert.deepEqual(started, [world.taskId]);
+});
+
+test("withdraws the agent's other open offers once it wins, and reports them lost", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	const other = taskIdFor("other");
+	const declined = taskIdFor("declined");
+	world.runner.offered(rideOffer(world.taskId, 180));
+	world.runner.offered(rideOffer(other, 240));
+	world.runner.offered({
+		$type: "com.hivemind-network.agent.offer",
+		taskId: declined,
+		decision: "decline",
+		createdAt: l.toDatetimeString(START),
+	});
+	await world.assign();
+	world.runner.closed(world.taskId, true);
+	await eventually(() => assert.equal(world.assignments.length, 1));
+	await world.runner.settled();
+	// Only the other accept is withdrawn; a decline competes with nothing
+	assert.deepEqual(world.withdrawn, [other]);
+	// The withdrawn task's collection ends later; its task space was never opened to this agent
+	await world.spaces.createTaskSpace(other, RIDER);
+	world.runner.closed(other, true);
+	await eventually(() => assert.deepEqual(world.lost, [other]));
+	assert.deepEqual(world.errors, []);
+});
+
+test("retries a failed progress write with the same record key", async (t) => {
+	const keys: string[] = [];
+	let failures = 1;
+	const world = await assignmentHarness({
+		createRkey: () => `3m5progress${keys.length}`,
+	});
+	const put = world.taxi.putSpaceRecord.bind(world.taxi);
+	world.taxi.putSpaceRecord = async (space, collection, rkey, record) => {
+		if (collection === hivemind.agent.progress.$nsid) {
+			keys.push(rkey);
+			if (failures-- > 0) {
+				throw new Error("space host unreachable");
+			}
+		}
+		await put(space, collection, rkey, record);
+	};
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.assign();
+	world.runner.closed(world.taskId, true);
+	await eventually(() =>
+		assert.deepEqual(world.statuses, ["accepted", "completed"]),
+	);
+	// The first record is tried twice under its key, the second once under a new one
+	assert.equal(keys.length, 3);
+	assert.equal(keys[0], keys[1]);
+	assert.notEqual(keys[1], keys[2]);
+	assert.deepEqual(world.errors, []);
+});
+
+test("carries a won ride through the coordinator until completed ends the task", async (t) => {
+	const world = await createOfferRoutingWorld();
+	const keys = await attestingCoordinator();
+	const taskId = world.dispatch.taskId;
+	const errors: unknown[] = [];
+	// The coordinator's actual task spaces and offer intake; dispatches go to the feed space
+	const spaces = new FakeSpaceService();
+	spaces.watchOfferIntake = world.spaces.watchOfferIntake.bind(world.spaces);
+	spaces.createTaskSpace = world.spaces.createTaskSpace.bind(world.spaces);
+	spaces.assign = world.spaces.assign.bind(world.spaces);
+	spaces.writeTaskState = world.spaces.writeTaskState.bind(world.spaces);
+	spaces.watchTaskSpace = world.spaces.watchTaskSpace.bind(world.spaces);
+	spaces.writeDispatch = async (_feed, dispatch) => {
+		await world.publish(dispatch);
+	};
+	spaces.closeDispatch = (_feed, closedTask) =>
+		world.coordinator.deleteSpaceRecord(
+			world.feed,
+			hivemind.coordinator.dispatch.$nsid,
+			closedTask,
+		);
+	const coordinator = new TaskRunner(
+		{
+			stores: world.stores,
+			spaces,
+			router: fakeRouter,
+			matching: fakeMatching,
+			signer: keys.signer,
+			billing: new BillingRuntime(world.stores, DEFAULT_BILLING_CONFIG),
+			clock: world.clock,
+			onError: (error) => {
+				errors.push(error);
+			},
+		},
+		DEFAULT_TASKS_CONFIG,
+	);
+	const statuses: string[] = [];
+	const runner = new AgentAssignmentRunner({
+		gateway: world.taxi,
+		coordinator: COORDINATOR,
+		trustedCoordinators: [COORDINATOR],
+		verifier: new DidAttestationVerifier({
+			resolveDidDocument: async () => keys.document,
+		}),
+		behavior: {
+			onAssignment: async (_assignment, report) => {
+				for (const status of ["accepted", "enRoute", "completed"] as const) {
+					await report({ status });
+					statuses.push(status);
+				}
+			},
+		},
+		withdraw: (withdrawnTask) => router.withdraw(withdrawnTask),
+		onError: (error) => {
+			errors.push(error);
+		},
+		now: () => world.clock.now(),
+		sleep: () => new Promise((resolve) => setImmediate(resolve)),
+	});
+	const router = new AgentOfferRouter({
+		gateway: world.taxi,
+		coordinator: COORDINATOR,
+		feeds: [DOWNTOWN_FEED],
+		behavior: {
+			onDispatch: async (dispatch) => {
+				const { payload } = rideOffer(dispatch.taskId, 180);
+				assert.ok(payload);
+				return { decision: "accept", payload };
+			},
+		},
+		now: () => world.clock.now(),
+		onError: (error) => {
+			errors.push(error);
+		},
+		onSent: (offer) => runner.offered(offer),
+		onClosed: (closedTask, answered) => runner.closed(closedTask, answered),
+	});
+	t.after(async () => {
+		await router.stop();
+		await runner.stop();
+		await coordinator.stop();
+	});
+	await coordinator.start();
+	await router.start();
+	spaces.pushRequest(created(RIDER, "3m5abcde23456", rideRequest(taskId)));
+	await coordinator.settled();
+	await eventually(async () =>
+		assert.equal((await world.stores.tasks.get(taskId))?.offers.length, 1),
+	);
+	// The second seeded taxi never answers, so collection ends at respondBy
+	const respondBy = (await world.stores.tasks.get(taskId))?.state.respondBy;
+	assert.ok(respondBy);
+	world.clock.advanceBy(Date.parse(respondBy) - world.clock.now().getTime());
+	await eventually(async () =>
+		assert.equal(
+			(await world.stores.tasks.get(taskId))?.state.phase,
+			"completed",
+		),
+	);
+	await runner.settled();
+	assert.deepEqual(statuses, ["accepted", "enRoute", "completed"]);
+	assert.deepEqual(errors, []);
+	assert.deepEqual(world.network.hiddenWrites, []);
 });

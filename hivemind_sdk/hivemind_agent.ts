@@ -2,10 +2,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { TID } from "@atproto/common-web";
 import { l } from "@atproto/lex";
 import * as hivemind from "../core/protocol/generated/com/hivemind-network.js";
-import type {
-	AtprotoGateway,
-	RecordChange,
+import {
+	type AtprotoGateway,
+	type RecordChange,
+	SpaceAccessDeniedError,
 } from "../core/protocol/interfaces/internal/atproto_gateway.js";
+import type { AttestationVerifier } from "../core/protocol/interfaces/internal/attestation.js";
 import type {
 	AgentBehavior,
 	AgentClient,
@@ -13,15 +15,20 @@ import type {
 } from "../core/protocol/interfaces/internal/client_lib.js";
 import type {
 	AgentOffer,
+	AgentProgress,
+	Assignment,
 	AtUri,
 	Did,
 	Dispatch,
+	Draft,
 	SpaceRef,
 	TaskId,
+	TypedObject,
 } from "../core/protocol/interfaces/internal/types.js";
 import {
 	feedSpaceRef,
 	offerIntakeSpaceRef,
+	taskSpaceRef,
 } from "../core/protocol/protocol_config/space_definition.js";
 import {
 	moduleForPayload,
@@ -33,8 +40,9 @@ import {
 } from "./offer_routing_config.js";
 
 // The offer portion of AgentClient (K4): follow feed spaces, ask the operator's behavior once
-// per task, and write its answer into the coordinator's offer intake. Onboarding and assignment
-// execution plug in separately. Only AtprotoGateway is used, so either implementation fits.
+// per task, and write its answer into the coordinator's offer intake. The assignment portion (K5),
+// AgentAssignmentRunner below, takes over once a task's collection ends. Onboarding plugs in
+// separately. Only AtprotoGateway is used, so either implementation fits.
 
 // Record key of the agent's profile: one profile per agent (agent/profile.json, key literal:self)
 const PROFILE_RKEY = "self";
@@ -55,6 +63,10 @@ export interface AgentOfferRouterDependencies {
 	onError(error: unknown, change: RecordChange): void;
 	// Observe completed Gateway writes; this is not an acknowledgement from the coordinator
 	onSent?(offer: AgentOffer, rkey: string): void;
+	// Learn that a task's collection ended (all its dispatches deleted) and whether the agent
+	// answered it: a record key was generated, so its offer or decline may have reached the intake.
+	// AgentAssignmentRunner.closed checks there whether the agent won
+	onClosed?(taskId: TaskId, answered: boolean): void;
 	// Inject time, record keys and retry waits for deterministic tests
 	now?: () => Date;
 	createRkey?: () => string;
@@ -329,7 +341,8 @@ export class AgentOfferRouter {
 
 	// Forget a task once all its dispatches are deleted and no decision or write is running, so a
 	// long-running agent keeps state only for open dispatches. Nothing is lost: a deleted dispatch
-	// does not come back, and a withdrawal after collection would change nothing
+	// does not come back, and a withdrawal after collection would change nothing. onClosed hears of
+	// each forgotten task once
 	private forgetIfClosed(taskId: TaskId): void {
 		if (
 			(this.dispatchesByTask.get(taskId)?.size ?? 0) > 0 ||
@@ -337,8 +350,14 @@ export class AgentOfferRouter {
 		) {
 			return;
 		}
+		const tracked =
+			this.dispatchesByTask.has(taskId) || this.offers.has(taskId);
+		const answered = this.offers.get(taskId)?.rkey !== undefined;
 		this.dispatchesByTask.delete(taskId);
 		this.offers.delete(taskId);
+		if (tracked) {
+			this.dependencies.onClosed?.(taskId, answered);
+		}
 	}
 
 	// Retry with the same terms and key, while the latest dispatch is still open
@@ -398,6 +417,372 @@ export class AgentOfferRouter {
 	// Refuse writes at or after respondBy, including after a slow decision or retry wait
 	private isOpen(dispatch: Dispatch): boolean {
 		return this.now().getTime() < Date.parse(dispatch.respondBy);
+	}
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Assignments (K5)
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// The assignment portion of AgentClient: once an answered task's collection ends, open its task
+// space. Access means the agent won (task_lifecycle.md, Who learns what); a refusal means it lost.
+// A won assignment is acted on only if its attestation verifies, it names this agent and task,
+// and no other assignment is being carried out (ADR-008). The agent's other open accepts are then
+// withdrawn, and the behavior carries the task out, writing agent.progress into the task space
+// until the coordinator ends the task (completed, or cancelled by the requester).
+//
+// Wiring with AgentOfferRouter:
+//   onSent: (offer) => runner.offered(offer)
+//   onClosed: (taskId, answered) => runner.closed(taskId, answered)
+//   withdraw: (taskId) => router.withdraw(taskId)
+
+// How long the runner keeps trying. The coordinator closes a task's dispatches before it adds the
+// winner to the task space, and tries a failed write again after 1 s, doubling up to 1 min
+// (ADR-007), so the first looks can be refused. A DID document or a space host can also be
+// briefly unreachable. The runner's waits double the same way
+export interface AssignmentConfig {
+	// Tries per task space before a refusal counts as lost, per verification, and per progress
+	// write
+	maxAttempts: number;
+	// Wait after the first failed try; each later wait doubles, up to maxRetryDelayMs
+	retryDelayMs: number;
+	maxRetryDelayMs: number;
+}
+
+// Six tries over about 31 s: enough for four failed coordinator writes in a row
+export const DEFAULT_ASSIGNMENT_CONFIG: AssignmentConfig = {
+	maxAttempts: 6,
+	retryDelayMs: 1_000,
+	maxRetryDelayMs: 60_000,
+};
+
+// The end phases of task_lifecycle.md: once a task reaches one, nobody writes to its space any
+// more. Listed here because the SDK may not import core/coordinator/library/task_rules.ts
+const END_PHASES: ReadonlySet<string> = new Set([
+	"completed",
+	"failed",
+	"cancelled",
+	"noCoverage",
+	"noOffers",
+	"expired",
+]);
+
+export interface AgentAssignmentRunnerDependencies {
+	// Use the agent's account to follow its task spaces and write progress into them
+	gateway: Pick<AtprotoGateway, "did" | "watchSpace" | "putSpaceRecord">;
+	// The coordinator whose dispatches the router answers; the task spaces are under its DID
+	coordinator: Did;
+	// Act only on assignments signed by one of these (AgentClientOptions.trustedCoordinators)
+	trustedCoordinators: readonly Did[];
+	// Check each assignment's attestation, e.g. DidAttestationVerifier
+	verifier: AttestationVerifier;
+	// Carry out a verified assignment, or learn that an answered task went to another agent
+	behavior: Pick<AgentBehavior, "onAssignment" | "onLost">;
+	// Withdraw one of the agent's open offers, e.g. AgentOfferRouter.withdraw
+	withdraw(taskId: TaskId): Promise<void>;
+	// Report what the runner could not do: an assignment it refused, a failed withdrawal or
+	// progress write, a task space it could not open, or a behavior that threw
+	onError(error: unknown, taskId: TaskId): void;
+	// Inject time, record keys and retry waits for deterministic tests
+	now?: () => Date;
+	createRkey?: () => string;
+	sleep?: (delayMs: number) => Promise<unknown>;
+}
+
+export class AgentAssignmentRunner {
+	// Tasks with an accepted offer whose collection has not ended; withdrawn once the agent wins
+	private readonly openOffers = new Set<TaskId>();
+	// Tasks whose task space is being opened or followed, until they are lost or handled
+	private readonly checking = new Set<TaskId>();
+	// Tasks whose assignment record arrived; each is handled once
+	private readonly handled = new Set<TaskId>();
+	// Tasks whose assignment was handled; their task space is no longer followed
+	private readonly finished = new Set<TaskId>();
+	// Tasks the coordinator ended while they are followed; their task space takes no more writes
+	private readonly ended = new Set<TaskId>();
+	private readonly unwatch = new Map<TaskId, () => void>();
+	private readonly work = new Set<Promise<void>>();
+	// The task being carried out; an agent acts on at most one assignment at a time
+	private active?: TaskId;
+	private stopped = false;
+	private readonly dependencies: AgentAssignmentRunnerDependencies;
+	private readonly config: AssignmentConfig;
+
+	constructor(
+		dependencies: AgentAssignmentRunnerDependencies,
+		config: AssignmentConfig = DEFAULT_ASSIGNMENT_CONFIG,
+	) {
+		if (
+			!Number.isInteger(config.maxAttempts) ||
+			config.maxAttempts < 1 ||
+			!Number.isFinite(config.retryDelayMs) ||
+			config.retryDelayMs < 0 ||
+			!Number.isFinite(config.maxRetryDelayMs) ||
+			config.maxRetryDelayMs < config.retryDelayMs
+		) {
+			throw new Error("AgentAssignmentRunner: invalid retry configuration");
+		}
+		this.dependencies = dependencies;
+		this.config = config;
+	}
+
+	// From AgentOfferRouterDependencies.onSent: an accept reached the offer intake. Declines are
+	// not withdrawn later; they compete with nothing
+	offered(offer: AgentOffer): void {
+		if (!this.stopped && offer.decision === "accept") {
+			this.openOffers.add(offer.taskId);
+		}
+	}
+
+	// From AgentOfferRouterDependencies.onClosed: the task's collection ended. An answered task is
+	// won if its task space opens, and lost if it stays refused
+	closed(taskId: TaskId, answered: boolean): void {
+		this.openOffers.delete(taskId);
+		if (this.stopped || !answered || this.checking.has(taskId)) {
+			return;
+		}
+		this.checking.add(taskId);
+		this.track(taskId, this.open(taskId));
+	}
+
+	// Drop task space subscriptions and wait for work already started, including an assignment
+	// being carried out
+	async stop(): Promise<void> {
+		this.stopped = true;
+		for (const stop of this.unwatch.values()) {
+			stop();
+		}
+		this.unwatch.clear();
+		await this.settled();
+	}
+
+	// Wait for checks, assignments and progress writes already started, for shutdown and tests
+	async settled(): Promise<void> {
+		while (this.work.size > 0) {
+			await Promise.allSettled([...this.work]);
+		}
+	}
+
+	// Keep background work for settled() and report its failure
+	private track(taskId: TaskId, work: Promise<void>): void {
+		this.work.add(work);
+		void work.then(
+			() => this.work.delete(work),
+			(error: unknown) => {
+				this.work.delete(work);
+				this.dependencies.onError(error, taskId);
+			},
+		);
+	}
+
+	// Follow the task space, trying again while it is refused: the winner is added to it just
+	// after the task's dispatches are deleted
+	private async open(taskId: TaskId): Promise<void> {
+		const space = taskSpaceRef(this.dependencies.coordinator, taskId);
+		for (let attempt = 1; ; attempt++) {
+			if (this.stopped) {
+				return;
+			}
+			try {
+				const stop = await this.dependencies.gateway.watchSpace(
+					space,
+					(change) => this.receive(taskId, change),
+				);
+				// The assignment may already have been handled, from the records replayed on
+				// subscribing
+				if (this.stopped || this.finished.has(taskId)) {
+					stop();
+				} else {
+					this.unwatch.set(taskId, stop);
+				}
+				return;
+			} catch (error) {
+				if (attempt >= this.config.maxAttempts) {
+					this.checking.delete(taskId);
+					if (error instanceof SpaceAccessDeniedError) {
+						this.dependencies.behavior.onLost?.(taskId);
+						return;
+					}
+					throw error;
+				}
+				await this.sleep(attempt);
+			}
+		}
+	}
+
+	// Follow only the coordinator's records; anyone else's are dropped, because a PDS grants
+	// access per space and not per collection (task_lifecycle.md, Rules readers enforce). The
+	// assignment is taken once, and the task state tells when the task has ended, for example
+	// cancelled
+	private receive(taskId: TaskId, change: RecordChange): void {
+		if (
+			this.stopped ||
+			change.author !== this.dependencies.coordinator ||
+			change.action === "delete" ||
+			change.record === undefined
+		) {
+			return;
+		}
+		if (change.collection === hivemind.coordinator.taskState.$nsid) {
+			const parsed = hivemind.coordinator.taskState.main.safeParse(
+				change.record,
+			);
+			if (parsed.success && END_PHASES.has(parsed.value.phase)) {
+				this.ended.add(taskId);
+			}
+			return;
+		}
+		if (
+			change.collection !== hivemind.coordinator.assignment.$nsid ||
+			this.handled.has(taskId)
+		) {
+			return;
+		}
+		this.handled.add(taskId);
+		this.track(taskId, this.handle(taskId, change.record));
+	}
+
+	private stopFollowing(taskId: TaskId): void {
+		this.unwatch.get(taskId)?.();
+		this.unwatch.delete(taskId);
+	}
+
+	// Act on an assignment only if it verifies, names this agent and task, and no other is being
+	// carried out. The record is verified exactly as read, before it is parsed
+	private async handle(taskId: TaskId, record: TypedObject): Promise<void> {
+		try {
+			if (!(await this.verifies(record as unknown as Assignment))) {
+				throw new Error(
+					`AgentAssignmentRunner: refused the assignment for ${taskId}: its attestation does not verify`,
+				);
+			}
+			const parsed = hivemind.coordinator.assignment.main.safeParse(record);
+			if (!parsed.success) {
+				throw new Error(
+					`AgentAssignmentRunner: refused the assignment for ${taskId}: not a valid assignment`,
+				);
+			}
+			const assignment = parsed.value;
+			if (
+				assignment.agent !== this.dependencies.gateway.did ||
+				assignment.taskId !== taskId
+			) {
+				throw new Error(
+					`AgentAssignmentRunner: refused the assignment for ${taskId}: it names another agent or task`,
+				);
+			}
+			// A task cancelled before the agent got to it takes no more writes
+			if (this.ended.has(taskId)) {
+				throw new Error(
+					`AgentAssignmentRunner: refused the assignment for ${taskId}: the task has already ended`,
+				);
+			}
+			// Checked and set without an await in between, so two assignments cannot both start
+			if (this.active !== undefined) {
+				throw new Error(
+					`AgentAssignmentRunner: refused the assignment for ${taskId}: already carrying out ${this.active}`,
+				);
+			}
+			this.active = taskId;
+			try {
+				await this.withdrawOtherOffers(taskId);
+				await this.dependencies.behavior.onAssignment(
+					structuredClone(assignment),
+					(progress) => this.report(taskId, progress),
+				);
+			} finally {
+				this.active = undefined;
+			}
+		} finally {
+			this.checking.delete(taskId);
+			this.finished.add(taskId);
+			this.ended.delete(taskId);
+			this.stopFollowing(taskId);
+		}
+	}
+
+	// A refusal can come from a DID document that cannot be fetched for a moment, so try again
+	private async verifies(assignment: Assignment): Promise<boolean> {
+		const trusted = [...this.dependencies.trustedCoordinators];
+		for (let attempt = 1; attempt <= this.config.maxAttempts; attempt++) {
+			if (await this.dependencies.verifier.verify(assignment, trusted)) {
+				return true;
+			}
+			if (attempt < this.config.maxAttempts && !this.stopped) {
+				await this.sleep(attempt);
+			} else {
+				break;
+			}
+		}
+		return false;
+	}
+
+	// The coordinator skips the other offers of an assigned agent (ADR-008); withdrawing them also
+	// removes them from the offer intake. A task withdrawn here is reported lost once it closes
+	private async withdrawOtherOffers(won: TaskId): Promise<void> {
+		for (const taskId of [...this.openOffers]) {
+			if (taskId === won) {
+				continue;
+			}
+			this.openOffers.delete(taskId);
+			try {
+				await this.dependencies.withdraw(taskId);
+			} catch (error) {
+				this.dependencies.onError(error, taskId);
+			}
+		}
+	}
+
+	// The ProgressReporter given to onAssignment: one new agent.progress record per call, retried
+	// with the same record key. Once the coordinator ends the task it rejects instead of writing,
+	// so a behavior stops at its next report (task_lifecycle.md: no writes after an end phase)
+	private async report(
+		taskId: TaskId,
+		progress: Draft<AgentProgress>,
+	): Promise<void> {
+		const collection = hivemind.agent.progress.$nsid;
+		const record = hivemind.agent.progress.main.parse({
+			...progress,
+			$type: collection,
+			createdAt: l.toDatetimeString(this.now()),
+		});
+		const rkey = (this.dependencies.createRkey ?? (() => TID.nextStr()))();
+		const space = taskSpaceRef(this.dependencies.coordinator, taskId);
+		for (let attempt = 1; ; attempt++) {
+			if (this.ended.has(taskId)) {
+				throw new Error(
+					`AgentAssignmentRunner: task ${taskId} has ended; its task space takes no more writes`,
+				);
+			}
+			try {
+				await this.dependencies.gateway.putSpaceRecord(
+					space,
+					collection,
+					rkey,
+					l.asUnknown$TypedObject(record),
+				);
+				return;
+			} catch (error) {
+				if (attempt >= this.config.maxAttempts) {
+					throw error;
+				}
+				await this.sleep(attempt);
+			}
+		}
+	}
+
+	// Read the injected clock or real time
+	private now(): Date {
+		return (this.dependencies.now ?? (() => new Date()))();
+	}
+
+	// The wait after the given failed try: retryDelayMs, doubling, at most maxRetryDelayMs
+	private sleep(attempt: number): Promise<unknown> {
+		const delayMs = Math.min(
+			this.config.retryDelayMs * 2 ** (attempt - 1),
+			this.config.maxRetryDelayMs,
+		);
+		return (this.dependencies.sleep ?? sleep)(delayMs);
 	}
 }
 
