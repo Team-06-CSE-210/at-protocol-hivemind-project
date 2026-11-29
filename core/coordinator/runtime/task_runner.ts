@@ -580,9 +580,13 @@ export class TaskRunner {
 					toRankCandidates(candidates, module),
 				);
 			} catch (error) {
-				// Store the end phase before calling the error reporter, which may throw
-				await this.finish(task, "failed");
-				this.onError(error);
+				// Store the end phase before calling the error reporter, which may throw. The ranking
+				// error is reported even if storing fails; that error then reaches onError on its own
+				try {
+					await this.finish(task, "failed");
+				} finally {
+					this.onError(error);
+				}
 				return;
 			}
 		}

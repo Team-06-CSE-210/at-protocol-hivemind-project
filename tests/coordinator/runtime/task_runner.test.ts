@@ -230,6 +230,35 @@ describe("task runner: weighted ranking", () => {
 		assert.deepEqual(harness.errors, [rankingError, reportingError]);
 		assert.equal(harness.clock.pendingTimers, 0);
 	});
+
+	test("the ranking error is still reported when storing the failed phase fails", async (context) => {
+		const rankingError = new RankingInputError("Invalid scoring criteria");
+		const storageError = new Error("database offline");
+		const failingMatching: MatchingEngine = {
+			rank: async () => {
+				throw rankingError;
+			},
+		};
+		const harness = await seededHarness(failingMatching);
+		context.after(() => harness.runner.stop());
+		const { spaces, stores } = harness;
+		const put = stores.tasks.put.bind(stores.tasks);
+		stores.tasks.put = async (task) => {
+			if (task.state.phase === "failed") {
+				throw storageError;
+			}
+			await put(task);
+		};
+		const taskId = taskIdFor("rankstore");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await settle(harness);
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 120)));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 300)));
+		await harness.runner.settled();
+
+		// Both reach onError: the ranking error first, then the failed write
+		assert.deepEqual(harness.errors, [rankingError, storageError]);
+	});
 });
 
 describe("task runner: auto mode", () => {
