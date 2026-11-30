@@ -8,8 +8,10 @@ import { BillingRuntime } from "../../core/coordinator/runtime/billing.js";
 import { PublicIndexer } from "../../core/coordinator/runtime/public_indexer.js";
 import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
 import { AtProtocolNetwork } from "../../core/protocol/communication/in_memory/at_protocol_network.js";
+import type { AtprotoGateway } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import type { AgentClientOptions } from "../../core/protocol/interfaces/internal/client_lib.js";
 import type { RegisterInput } from "../../core/protocol/interfaces/internal/coordinator_api.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import { HivemindAgent } from "../../hivemind_sdk/hivemind_agent.js";
 import { HivemindOrganization } from "../../hivemind_sdk/hivemind_organization.js";
 import {
@@ -40,7 +42,8 @@ test("an active operator can enroll an agent after its profile is published and 
 	});
 	const billing = new BillingRuntime(stores, DEFAULT_BILLING_CONFIG);
 
-	network.registerService(COORDINATOR, {
+	// Registered under its service identifier, as the coordinator's DID document names it
+	network.registerService(coordinatorServiceId(COORDINATOR), {
 		procedures: {
 			"com.hivemind-network.coordinator.register": (caller, input) =>
 				api.register(caller, input as RegisterInput),
@@ -96,4 +99,39 @@ test("an active operator can enroll an agent after its profile is published and 
 	assert.equal(agentRegistration.operator, OPERATOR);
 	assert.equal(agentRegistration.status, "active");
 	assert.deepEqual(await stores.participants.get(TAXI_ONE), agentRegistration);
+});
+
+test("registration calls the coordinator through its service identifier, as PdsGateway requires", async () => {
+	const calls: Array<{ service: string; input: unknown }> = [];
+	const registration = {
+		subject: OPERATOR,
+		role: "operator",
+		status: "pendingPayment",
+		registeredAt: "2026-11-19T12:00:00.000Z",
+	};
+	// A bare DID would be refused by PdsGateway.callProcedure before any request is sent
+	const gateway = {
+		callProcedure: async (service: string, _method: string, input: unknown) => {
+			calls.push({ service, input });
+			return registration;
+		},
+	} as unknown as AtprotoGateway;
+	const organization = new HivemindOrganization({
+		gateway,
+		coordinator: COORDINATOR,
+	});
+
+	await organization.registerAsOperator();
+	await organization.enrollAgent(TAXI_ONE);
+
+	assert.deepEqual(calls, [
+		{
+			service: `${COORDINATOR}#hivemind_coordinator`,
+			input: { role: "operator" },
+		},
+		{
+			service: `${COORDINATOR}#hivemind_coordinator`,
+			input: { role: "agent", subject: TAXI_ONE },
+		},
+	]);
 });

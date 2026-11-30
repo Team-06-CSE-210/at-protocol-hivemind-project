@@ -3,6 +3,7 @@ import type {
 	Did,
 	Registration,
 } from "../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../core/protocol/protocol_config/coordinator_service.js";
 
 const REGISTER_PROCEDURE = "com.hivemind-network.coordinator.register";
 
@@ -12,7 +13,7 @@ export class HivemindOrganization {
 	async registerAsOperator(): Promise<Registration> {
 		const { gateway, coordinator } = this.options;
 		const registration = await gateway.callProcedure(
-			coordinator,
+			coordinatorServiceId(coordinator),
 			REGISTER_PROCEDURE,
 			{ role: "operator" },
 		);
@@ -23,7 +24,7 @@ export class HivemindOrganization {
 	async enrollAgent(agent: Did): Promise<Registration> {
 		const { gateway, coordinator } = this.options;
 		const registration = await gateway.callProcedure(
-			coordinator,
+			coordinatorServiceId(coordinator),
 			REGISTER_PROCEDURE,
 			{ role: "agent", subject: agent },
 		);
