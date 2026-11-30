@@ -7,7 +7,7 @@ The main interface for building and simulating applications with the Hivemind pr
 | `attestation_verifier.ts` | `DidAttestationVerifier`: checks an assignment's attestation against `#hivemind_attestation` in a trusted coordinator's DID document, with the same encoding as `attestedBytes` in the coordinator's signer. An agent acts only on an assignment it accepts. | done: K5 (#39); used by `AgentAssignmentRunner` in `hivemind_agent.ts` |
 | `hivemind_requester.ts` | `HivemindRequester` (`RequesterClient`): registers as requester and writes requests with `submitRequest`, which checks a request against the lexicon and its task type's module and writes it into the coordinator's request intake through the requester's own PDS. `request()` returns a `RequesterTask` (`TaskHandle`) that follows the task space. | done: K3 (#22), K6 (#40) |
 | `hivemind_organization.ts` | `HivemindOrganization` (`OrganizationClient`): registers as operator and enrolls agents through the coordinator's `register` procedure; later declares feeds and manages private allowlists | registration done: K1 (#37); `declareFeed` and `setFeedMember` are K2 (#38) |
-| `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, and withdraws offers. `AgentAssignmentRunner`: once an answered task's collection ends, opens its task space, acts on a verified assignment through `AgentBehavior.onAssignment` and writes its progress, or calls `onLost` | profile and offers done: K1 (#37), K4 (#26); assignments: K5 (#39) |
+| `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, and withdraws offers. `AgentAssignmentRunner`: once an answered task's collection ends, opens its task space, acts on a verified assignment through `AgentBehavior.onAssignment` and writes its progress, or calls `onLost` | profile and offers done: K1 (#37), K4 (#26); assignments: K5 (#39), run by `HivemindAgent` |
 | `offer_routing_config.ts` | `OfferRoutingConfig`, `DEFAULT_OFFER_ROUTING_CONFIG`: bounded write retry count and delay | used by `AgentOfferRouter` |
 | `task_following_config.ts` | `TaskFollowingConfig`, `DEFAULT_TASK_FOLLOWING_CONFIG`: waits between attempts to follow a task space the requester cannot read yet | used by `RequesterTask` |
 
@@ -128,10 +128,12 @@ request routing and ranking use existing test fixtures because those are separat
 
 `AgentOfferRouter.onClosed -> AgentAssignmentRunner -> task space -> AttestationVerifier -> AgentBehavior.onAssignment -> agent.progress`
 
-Create `AgentAssignmentRunner` with the agent's Gateway, the coordinator DID, the trusted
-coordinators, an `AttestationVerifier` (`DidAttestationVerifier`), the behavior, a `withdraw`
-callback and an `onError` callback, and wire it to the router: `onSent` to `offered`, `onClosed` to
-`closed`, and `withdraw` to `AgentOfferRouter.withdraw`.
+`HivemindAgent` creates `AgentAssignmentRunner` from its `AgentClientOptions` and wires it to the
+router: `onSent` to `offered`, `onClosed` to `closed`, and `withdraw` to `AgentOfferRouter.withdraw`.
+Its optional second argument, `HivemindAgentDependencies`, takes the `AttestationVerifier`. By
+default it is a `DidAttestationVerifier` that resolves DID documents on the network
+(`IdResolver` with a `MemoryCache`); a local network with made-up DIDs passes its own, as the
+tests do. `stop()` stops both and waits for an assignment being carried out.
 
 Once a task the agent answered closes, the runner opens its task space. Access means the agent won;
 a refusal (`SpaceAccessDeniedError`) means it lost, and `onLost` is called (`task_lifecycle.md`,

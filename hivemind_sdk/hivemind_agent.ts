@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { TID } from "@atproto/common-web";
+import { IdResolver, MemoryCache } from "@atproto/identity";
 import { l } from "@atproto/lex";
 import * as hivemind from "../core/protocol/generated/com/hivemind-network.js";
 import {
@@ -34,6 +35,7 @@ import {
 	moduleForPayload,
 	taskTypeOf,
 } from "../core/protocol/type_definition/task_types/task_index.js";
+import { DidAttestationVerifier } from "./attestation_verifier.js";
 import {
 	DEFAULT_OFFER_ROUTING_CONFIG,
 	type OfferRoutingConfig,
@@ -41,8 +43,9 @@ import {
 
 // The offer portion of AgentClient (K4): follow feed spaces, ask the operator's behavior once
 // per task, and write its answer into the coordinator's offer intake. The assignment portion (K5),
-// AgentAssignmentRunner below, takes over once a task's collection ends. Onboarding plugs in
-// separately. Only AtprotoGateway is used, so either implementation fits.
+// AgentAssignmentRunner below, takes over once a task's collection ends. HivemindAgent, at the
+// end, runs both with the agent's profile (K1). Only AtprotoGateway is used, so either
+// implementation fits.
 
 // Record key of the agent's profile: one profile per agent (agent/profile.json, key literal:self)
 const PROFILE_RKEY = "self";
@@ -544,6 +547,11 @@ export class AgentAssignmentRunner {
 		this.track(taskId, this.open(taskId));
 	}
 
+	// Take closed tasks again after stop(); a new runner takes them from the start
+	start(): void {
+		this.stopped = false;
+	}
+
 	// Drop task space subscriptions and wait for work already started, including an assignment
 	// being carried out
 	async stop(): Promise<void> {
@@ -785,20 +793,58 @@ export class AgentAssignmentRunner {
 	}
 }
 
+// What HivemindAgent needs for assignments beyond AgentClientOptions, all optional
+export interface HivemindAgentDependencies {
+	// Check each assignment's attestation; by default DID documents are resolved on the network
+	// (IdResolver, cached in memory), so local networks with made-up DIDs pass their own
+	verifier?: AttestationVerifier;
+	// Retry waits of AgentAssignmentRunner; injected for deterministic tests
+	assignmentConfig?: AssignmentConfig;
+	sleep?: (delayMs: number) => Promise<unknown>;
+}
+
 // The agent's side of Hivemind (AgentClient, client_lib.ts): its public profile for onboarding
-// (K1) and its answers to dispatches through AgentOfferRouter (K4). Verifying and carrying out
-// assignments (K5) plugs in here later.
+// (K1), its answers to dispatches through AgentOfferRouter (K4), and its assignments through
+// AgentAssignmentRunner (K5), wired to the router as described above it.
 export class HivemindAgent implements AgentClient {
 	private readonly router: AgentOfferRouter;
+	private readonly assignments: AgentAssignmentRunner;
 
-	constructor(private readonly options: AgentClientOptions) {
-		const { gateway, coordinator, profile, behavior, onError, now } = options;
+	constructor(
+		private readonly options: AgentClientOptions,
+		dependencies: HivemindAgentDependencies = {},
+	) {
+		const {
+			gateway,
+			coordinator,
+			profile,
+			behavior,
+			trustedCoordinators,
+			onError,
+			now,
+		} = options;
+		this.assignments = new AgentAssignmentRunner(
+			{
+				gateway,
+				coordinator,
+				trustedCoordinators,
+				verifier: dependencies.verifier ?? networkVerifier(),
+				behavior,
+				withdraw: (taskId) => this.router.withdraw(taskId),
+				onError: (error) => onError(error),
+				now,
+				sleep: dependencies.sleep,
+			},
+			dependencies.assignmentConfig,
+		);
 		this.router = new AgentOfferRouter({
 			gateway,
 			coordinator,
 			feeds: profile.feeds ?? [],
 			behavior,
 			onError: (error) => onError(error),
+			onSent: (offer) => this.assignments.offered(offer),
+			onClosed: (taskId, answered) => this.assignments.closed(taskId, answered),
 			now,
 		});
 	}
@@ -821,16 +867,30 @@ export class HivemindAgent implements AgentClient {
 		);
 	}
 
-	// Publish the profile, then follow the feeds it lists and answer their dispatches
+	// Publish the profile, then follow the feeds it lists and answer their dispatches; a task the
+	// agent answered is checked for an assignment once its collection ends
 	// -> rejects if a feed space cannot be followed, e.g. before the operator enrolled the agent;
 	//    the profile is published first either way, so enrollment can go ahead
 	async start(): Promise<void> {
 		await this.publishProfile();
+		this.assignments.start();
 		await this.router.start();
 	}
 
-	// Stop following the feeds and wait for answers already being written
+	// Stop following the feeds and task spaces and wait for answers already being written and for
+	// an assignment being carried out
 	async stop(): Promise<void> {
 		await this.router.stop();
+		await this.assignments.stop();
 	}
+}
+
+// The verifier for the real network: DID documents through @atproto/identity, cached in memory,
+// because without a didCache IdResolver fetches the document again for every assignment
+function networkVerifier(): AttestationVerifier {
+	const resolver = new IdResolver({ didCache: new MemoryCache() });
+	return new DidAttestationVerifier({
+		resolveDidDocument: (did, forceRefresh) =>
+			resolver.did.resolve(did, forceRefresh),
+	});
 }
