@@ -17,7 +17,7 @@ Every write must be idempotent: the coordinator repeats a write until it succeed
 
 `AtprotoSpaces` takes its context, `{ coordinator, gateway, authority }` (the gateway must act as the coordinator's DID), and one policy per space type it creates (`AtprotoSpacePolicies`: `task`, `requestIntake`, `offerIntake`, `feed`), loaded from `core/protocol/type_definition/policy_types/` with `{coordinator}` filled in. The constructor refuses an intake or feed policy that is not a managed-space policy managed by the coordinator's own service (`<did>#hivemind_coordinator`), because the PDS would otherwise ask the wrong service who may write to an intake or read a feed, and hide every write or lock out every agent without an error. `tests/services/space_service/space_policies.ts` loads all of them for tests.
 
-`watchRequestIntake` passes on only `com.hivemind-network.requester.request` records from the request intake itself. Access is per space, not per collection, so a requester can write other collections there; `TaskRunner` still validates each request and checks its author's role.
+`watchRequestIntake` and `watchOfferIntake` follow their intake: the records already in it, then later creates, updates and deletions. Each passes on only its own collection (`com.hivemind-network.requester.request`, `com.hivemind-network.agent.offer`) from the intake itself, because access is per space, not per collection, so a participant can write other collections there. `TaskRunner` validates every record and checks its author: the requester's role, the agent's eligibility and the offer's deadline. Retrying an offer that could not be stored is the coordinator's job, not this service's (ADR-009, `core/coordinator/_coordinator.md`).
 
 Feed spaces: `setUpFeedSpace(feed)` creates the space at `feedSpaceRef(coordinator, feed)`, keyed by `feedKeyOf(feed)`, the address agents compute from the feeds in their profile. `PublicIndexer` calls it for every feed declaration it indexes. A feed space has no member list: the PDS asks the coordinator, and `checkUserAccess` lets only eligible agents read (active, listing the feed in their profile, supporting one of its task types, allowlisted for a private feed). `writeDispatch` puts the dispatch `TaskRunner` built (coarsened, without the requester) under the task ID; `closeDispatch` deletes it.
 
@@ -26,18 +26,3 @@ Known limit: a space that already exists keeps the policy it was created with. `
 The space layout itself (space types, policies, addresses) is protocol and stays in `core/protocol/`.
 
 Tests: `tests/services/space_service/atproto_spaces.test.ts` on the in-memory network; both intakes and feed spaces on a real PDS, with the coordinator's access check, in `tests/coordinator/published_identity.test.ts`. How the coordinator uses the service is tested in `tests/coordinator/runtime/` (`task_runner.test.ts`, `offer_routing.test.ts`).
-
-`watchOfferIntake(onChange)` follows the coordinator's canonical offer inbox using its Gateway,
-replaying current offers and forwarding later creates, updates and deletions. It filters unrelated
-collections because space access is not collection-specific, and returns the Gateway's unsubscribe
-function. `TaskRunner.start()` supplies the callback; its existing `handleOfferChange` validates
-offers, checks eligibility and deadlines, stores responses and withdraws deleted offers. There is
-no second collector in this service, and no Gateway implementation changes are needed.
-
-The coordinator retries failed offer storage and withdrawals with the delays of ADR-007 while the
-change can still matter (ADR-009): until its task stops collecting, and at most
-`TasksConfig.maxAnswerWindowMs` after the change arrived. Retries go back through the record and
-task queues, recheck deadlines and eligibility, and skip changes that were superseded. An answer
-from the same agent for the same task that arrives later takes precedence over an earlier retry,
-whatever its record key. Shutdown cancels retry timers. Every failed attempt is reported; the
-retry queue is in memory, and after a restart the watch replays the intake.
