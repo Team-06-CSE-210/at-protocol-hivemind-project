@@ -9,5 +9,6 @@ export async function loadSpacePolicies(
 		task: await loadPolicy("task.json", coordinatorDid),
 		requestIntake: await loadPolicy("request_intake.json", coordinatorDid),
 		offerIntake: await loadPolicy("offer_intake.json", coordinatorDid),
+		feed: await loadPolicy("feed.json", coordinatorDid),
 	};
 }

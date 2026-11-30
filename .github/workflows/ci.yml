@@ -43,3 +43,25 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+
+  view:
+    name: Build the view
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: view
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: view/package-lock.json
+      - run: npm ci
+      # next build also type-checks the view, including demo/autonomous_taxi/demo_events.ts
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"

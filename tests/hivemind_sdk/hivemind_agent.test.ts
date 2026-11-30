@@ -27,9 +27,7 @@ import type {
 } from "../../core/protocol/interfaces/internal/types.js";
 import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import {
-	feedKeyOf,
 	feedSpaceRef,
-	SPACE_TYPES,
 	taskSpaceRef,
 } from "../../core/protocol/protocol_config/space_definition.js";
 import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
@@ -60,7 +58,7 @@ import {
 	TAXI_TWO,
 	taskIdFor,
 } from "../coordinator/fixtures.js";
-import { eventually, loadPolicy } from "../gateway/gateway_contract.js";
+import { eventually } from "../gateway/gateway_contract.js";
 import { createOfferRoutingWorld } from "./offer_routing_world.js";
 
 // Follow dispatches through LocalSimGateway; do not replace the Gateway with a recording fake.
@@ -594,11 +592,7 @@ test("the same task arriving through two different feed spaces produces one offe
 	await world.stores.publicIndex.apply(
 		created(TAXI_ONE, "self", agentProfile([DOWNTOWN_FEED, PRIVATE_FEED])),
 	);
-	await world.authority.createSpace(
-		SPACE_TYPES.feed,
-		await feedKeyOf(PRIVATE_FEED),
-		await loadPolicy("feed.json", COORDINATOR),
-	);
+	await world.spaces.setUpFeedSpace(PRIVATE_FEED);
 	world.dependencies.feeds = [DOWNTOWN_FEED, PRIVATE_FEED];
 	await world.router.start();
 	await Promise.all([
@@ -625,11 +619,7 @@ test("forgets a task once the dispatches of all its feeds are deleted", async (t
 	await world.stores.publicIndex.apply(
 		created(TAXI_ONE, "self", agentProfile([DOWNTOWN_FEED, PRIVATE_FEED])),
 	);
-	await world.authority.createSpace(
-		SPACE_TYPES.feed,
-		await feedKeyOf(PRIVATE_FEED),
-		await loadPolicy("feed.json", COORDINATOR),
-	);
+	await world.spaces.setUpFeedSpace(PRIVATE_FEED);
 	const privateFeed = await feedSpaceRef(COORDINATOR, PRIVATE_FEED);
 	world.dependencies.feeds = [DOWNTOWN_FEED, PRIVATE_FEED];
 	await world.router.start();

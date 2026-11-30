@@ -28,7 +28,7 @@ End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expir
 ## Deadlines
 
 - `respondBy` = dispatch time + the longest `answerWindowMs` among the matched feeds, capped by the request's `maxWaitMs`.
-- Collection ends early once every eligible agent has written an offer (accept or decline).
+- Collection ends early once every eligible agent has written an offer (accept or decline). A withdrawn (deleted) offer is no answer.
 - `selectBy` = ranking time + the coordinator's selection window (a coordinator setting, not part of the protocol).
 
 ## Who learns what
@@ -54,7 +54,7 @@ An agent holds at most one active task: from its assignment until the task reach
 - Auto mode: the best offer from an agent that is still free wins. Offers from agents busy with another task are skipped.
 - Choose mode: the options leave out agents that hold another task when ranking ends. If the selected agent has taken another task since, the next free option in ranked order is assigned instead.
 - With no free agent left, the task ends in `noOffers`.
-- An agent may offer on several tasks at once. Once it is assigned one, its other offers are skipped; it should also withdraw them, so the tasks they were for can close early.
+- An agent may offer on several tasks at once. Once it is assigned one, its other offers are skipped. It should also answer those tasks again with a decline (`declineReason` `busy`), which replaces its accept: a decline counts as an answer, so the tasks can close early. Deleting the offer instead only withdraws it, and the task then waits for the agent's answer until `respondBy`.
 
 ## Failed writes
 

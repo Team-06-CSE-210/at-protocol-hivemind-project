@@ -1,0 +1,29 @@
+// How the protocol observer follows the coordinator's spaces and what it logs.
+// Used by: runtime/protocol_observer.ts, main.ts
+
+export interface ObserverConfig {
+	// File main() appends the protocol log to, as JSON lines; none: main() runs no observer
+	readonly logFile?: string;
+	// Log the records themselves. Requests and assignments carry exact pickups and dropoffs
+	// (personal data), so only the demo turns this on.
+	readonly includeRecords: boolean;
+	// Wait between attempts to follow a space the coordinator has not created yet
+	readonly spaceRetryMs: number;
+	// Stop trying to follow a task space or feed space that never appears (e.g. an invalid
+	// request, for which the coordinator opens no task)
+	readonly spaceTimeoutMs: number;
+	// Time records of another space get before a cross-space rule counts as broken: a dispatch
+	// closed, or an agent's previous task ended. Spaces sync separately, so their records arrive in
+	// any order; with PdsGateway each space is polled every 2 s (runtime_config.ts).
+	readonly crossSpaceGraceMs: number;
+	// Keep following a task space this long after its end phase, to see records written late
+	readonly afterEndFollowMs: number;
+}
+
+export const DEFAULT_OBSERVER_CONFIG: ObserverConfig = {
+	includeRecords: false,
+	spaceRetryMs: 250,
+	spaceTimeoutMs: 60_000,
+	crossSpaceGraceMs: 10_000,
+	afterEndFollowMs: 10_000,
+};

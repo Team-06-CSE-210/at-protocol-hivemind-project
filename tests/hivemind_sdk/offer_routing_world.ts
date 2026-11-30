@@ -7,15 +7,9 @@ import {
 	LocalSimSpaceAuthority,
 } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
 import { AtProtocolNetwork } from "../../core/protocol/communication/in_memory/at_protocol_network.js";
-import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
 import type { Dispatch } from "../../core/protocol/interfaces/internal/types.js";
 import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
-import {
-	feedKeyOf,
-	feedSpaceRef,
-	offerIntakeSpaceRef,
-	SPACE_TYPES,
-} from "../../core/protocol/protocol_config/space_definition.js";
+import { offerIntakeSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import { AtprotoSpaces } from "../../services/space_service/atproto_spaces.js";
 import {
 	COORDINATOR,
@@ -26,11 +20,10 @@ import {
 	TAXI_ONE,
 	taskIdFor,
 } from "../coordinator/fixtures.js";
-import { loadPolicy } from "../gateway/gateway_contract.js";
 import { loadSpacePolicies } from "../services/space_service/space_policies.js";
 
-// Real local gateways and coordinator access checks. Only the feed setup (S3) is done directly,
-// because the feed part of SpaceService is still a placeholder on this develop branch.
+// Real local gateways and coordinator access checks, with the coordinator's spaces set up and
+// written through AtprotoSpaces.
 export async function createOfferRoutingWorld() {
 	const network = new AtProtocolNetwork();
 	const coordinator = new LocalSimGateway(network, COORDINATOR);
@@ -55,12 +48,7 @@ export async function createOfferRoutingWorld() {
 	);
 	await spaces.setUpIntakes();
 	const intake = offerIntakeSpaceRef(COORDINATOR);
-	const feed = await feedSpaceRef(COORDINATOR, DOWNTOWN_FEED);
-	await authority.createSpace(
-		SPACE_TYPES.feed,
-		await feedKeyOf(DOWNTOWN_FEED),
-		await loadPolicy("feed.json", COORDINATOR),
-	);
+	const feed = await spaces.setUpFeedSpace(DOWNTOWN_FEED);
 	const dispatch: Dispatch = {
 		$type: "com.hivemind-network.coordinator.dispatch",
 		taskId: taskIdFor("offerrouting"),
@@ -69,12 +57,7 @@ export async function createOfferRoutingWorld() {
 		createdAt: l.toDatetimeString(START),
 	};
 	const publish = (record: Dispatch = dispatch) =>
-		coordinator.putSpaceRecord(
-			feed,
-			hivemind.coordinator.dispatch.$nsid,
-			dispatch.taskId,
-			l.asUnknown$TypedObject(record),
-		);
+		spaces.writeDispatch(DOWNTOWN_FEED, record);
 	return {
 		network,
 		coordinator,

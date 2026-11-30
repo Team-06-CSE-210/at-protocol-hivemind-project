@@ -1,0 +1,376 @@
+import { readFileSync } from "node:fs";
+import { createServer, type Server, type ServerResponse } from "node:http";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { l } from "@atproto/lex";
+import {
+	openProtocolLogFile,
+	type ProtocolLogFile,
+} from "../../core/coordinator/runtime/protocol_observer.js";
+import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
+import type { TaskHandle } from "../../core/protocol/interfaces/internal/client_lib.js";
+import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
+import type {
+	Did,
+	TaskState,
+} from "../../core/protocol/interfaces/internal/types.js";
+import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
+import { DEFAULT_DEMO_CONFIG, type DemoConfig } from "./config/demo_config.js";
+import type {
+	DemoEvent,
+	GeoPoint,
+	ProtocolStep,
+	Ride,
+	TaskPhase,
+	Taxi,
+	Zone,
+} from "./demo_events.js";
+import {
+	type DemoNetwork,
+	type DemoScenario,
+	startDemoNetwork,
+} from "./demo_network.js";
+import { stepOf } from "./protocol_steps.js";
+import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
+
+// D1 (#41): one ride end to end, streamed to the map (D2, view/). The coordinator, the SDK clients
+// and TaxiBehavior run for real on the in-memory network; demo_network.ts lists the stand-ins for
+// the parts that do not exist yet. The coordinator's protocol observer reports every record, each
+// task's timings and every broken rule; the runner shows them as protocol steps, next to the calls
+// it makes itself.
+//
+// Run from the repository root: npm run demo -- [--headless] [--log <file>]
+// The ride starts when the first map connects to the event stream. With --headless it starts at
+// once, and the process ends with the ride: exit code 0 if the ride completed without anomalies.
+// With --log the protocol log is appended to the file as JSON lines (DemoConfig.protocolLogFile).
+// Used by: npm run demo (package.json)
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Constants
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+const FLEET_FILE = "demo/autonomous_taxi/config/taxi_fleet.json";
+const SCENARIO_FILE = "demo/autonomous_taxi/config/scenario.json";
+const RIDE_REQUEST_TYPE = "com.hivemind-network.mobility.ride#request";
+
+// Phases after which nobody writes to the task space (task_lifecycle.md, End phases)
+const END_PHASES: ReadonlySet<TaskPhase> = new Set([
+	"completed",
+	"cancelled",
+	"failed",
+	"noCoverage",
+	"noOffers",
+	"expired",
+]);
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Demo state and event stream
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// What a map that connects now needs: the current state, and the latest steps
+interface DemoState {
+	zones: Zone[];
+	taxis: Map<string, Taxi>;
+	ride?: Ride;
+	steps: ProtocolStep[];
+}
+
+// Keep the state current and send each event to every connected map
+class EventStream {
+	private readonly state: DemoState = {
+		zones: [],
+		taxis: new Map(),
+		steps: [],
+	};
+	private readonly viewers = new Set<ServerResponse>();
+	private server?: Server;
+
+	// Keep the given settings; nothing listens before listen()
+	constructor(private readonly config: DemoConfig) {}
+
+	// Set the zones and taxis every snapshot starts from
+	setScene(zones: Zone[], taxis: Taxi[]): void {
+		this.state.zones = zones;
+		for (const taxi of taxis) {
+			this.state.taxis.set(taxi.did, taxi);
+		}
+	}
+
+	// Serve server-sent events at config.eventsPath; call onViewer for every map that connects
+	listen(onViewer: () => void): void {
+		const { eventsPort, eventsPath } = this.config;
+		this.server = createServer((request, response) => {
+			if (request.url !== eventsPath) {
+				response.writeHead(404).end();
+				return;
+			}
+			// Any origin: the map runs on its own port (view/, next dev)
+			response.writeHead(200, {
+				"Content-Type": "text/event-stream",
+				"Cache-Control": "no-cache",
+				"Access-Control-Allow-Origin": "*",
+			});
+			this.write(response, this.snapshot());
+			this.viewers.add(response);
+			request.on("close", () => this.viewers.delete(response));
+			onViewer();
+		}).listen(eventsPort);
+	}
+
+	// Close every stream and stop listening
+	close(): void {
+		for (const viewer of this.viewers) {
+			viewer.end();
+		}
+		this.server?.close();
+	}
+
+	// Apply an event to the state, then send it
+	send(event: DemoEvent): void {
+		if (event.type === "taxiMoved") {
+			const taxi = this.state.taxis.get(event.did);
+			if (taxi !== undefined) {
+				taxi.position = event.position;
+			}
+		} else if (event.type === "ride") {
+			this.state.ride = event.ride;
+		} else if (event.type === "step") {
+			this.state.steps.push(event.step);
+		}
+		for (const viewer of this.viewers) {
+			this.write(viewer, event);
+		}
+	}
+
+	// The current state as one event; only the latest steps, so it stays small
+	private snapshot(): DemoEvent {
+		const { zones, taxis, ride, steps } = this.state;
+		return {
+			type: "snapshot",
+			zones,
+			taxis: [...taxis.values()],
+			...(ride === undefined ? {} : { ride }),
+			steps: steps.slice(-this.config.maxStepsInSnapshot),
+		};
+	}
+
+	// Send one event as a server-sent event
+	private write(viewer: ServerResponse, event: DemoEvent): void {
+		viewer.write(`data: ${JSON.stringify(event)}\n\n`);
+	}
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// The ride
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Request the ride and follow it through the rider's task handle until it ends
+async function runRide(
+	world: DemoNetwork,
+	scenario: DemoScenario,
+	config: DemoConfig,
+	stream: EventStream,
+): Promise<Ride> {
+	const { pickup, dropoff, passengers, selectionMode } = scenario.rider;
+	// Checked with the ride lexicon here; the SDK checks it again with the task type's module
+	const payload = hivemind.mobility.ride.request.parse({
+		$type: RIDE_REQUEST_TYPE,
+		pickup,
+		dropoff,
+		passengers,
+	});
+	const task = await world.rider.client.request(
+		l.asUnknown$TypedObject({ ...payload, $type: RIDE_REQUEST_TYPE }),
+		{ selectionMode },
+	);
+	let ride: Ride = {
+		taskId: task.taskId,
+		selectionMode,
+		pickup,
+		dropoff,
+		options: [],
+	};
+	stream.send({ type: "ride", ride });
+
+	return new Promise<Ride>((resolve, reject) => {
+		task.ready.catch(reject);
+		let selecting = false;
+
+		// Every change replaces the ride as the rider sees it; the ride is over once the handle has
+		// all it needs (hivemind_sdk/_hivemind_sdk.md, The handle closes itself)
+		const update = (change: Partial<Ride>) => {
+			ride = { ...ride, ...change };
+			stream.send({ type: "ride", ride });
+			if (hasEnded(ride)) {
+				resolve(ride);
+			}
+		};
+
+		task.onState((state) => {
+			update({
+				phase: state.phase as TaskPhase,
+				options: (state.options ?? []).map(({ agent, score }) => ({
+					agent,
+					score,
+				})),
+				...(state.assignedAgent === undefined
+					? {}
+					: { assignedAgent: state.assignedAgent }),
+			});
+			// The state is written again until the space shows it; select once
+			if (state.phase === "awaitingSelection" && !selecting) {
+				selecting = true;
+				selectBest(task, state, config).catch(reject);
+			}
+		});
+		task.onProgress((progress) => update({ progress: progress.status }));
+	});
+}
+
+// Choose mode: the rider takes the best-ranked option after a short look at the options
+async function selectBest(
+	task: TaskHandle,
+	state: TaskState,
+	config: DemoConfig,
+): Promise<void> {
+	const [best] = state.options ?? [];
+	if (best === undefined) {
+		return;
+	}
+	await sleep(config.selectionDelayMs);
+	await task.select(best.optionId);
+}
+
+// An end phase, and for a completed or failed ride also the assigned taxi's final report
+function hasEnded({ phase, assignedAgent, progress }: Ride): boolean {
+	if (phase === undefined || !END_PHASES.has(phase)) {
+		return false;
+	}
+	const reportedByAgent = phase === "completed" || phase === "failed";
+	return !reportedByAgent || assignedAgent === undefined || progress === phase;
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Start
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Set up the network and the event stream, then run the ride
+async function main(): Promise<void> {
+	const config = DEFAULT_DEMO_CONFIG;
+	const headless = process.argv.includes("--headless");
+	const logFileArgument = process.argv.indexOf("--log");
+	const logFile =
+		logFileArgument === -1
+			? config.protocolLogFile
+			: process.argv[logFileArgument + 1];
+	const fleet = readJson<TaxiFleetConfig>(FLEET_FILE);
+	const scenario = readJson<DemoScenario>(SCENARIO_FILE);
+	const stream = new EventStream(config);
+	const names = new Map<string, string>();
+	const zoneNames = new Map<string, string>();
+	const stepNames = {
+		nameOf: (did: string) => names.get(did) ?? did,
+		zoneNameOf: (space: string) => zoneNames.get(space),
+	};
+	const protocolLog: ProtocolLogFile | undefined =
+		logFile === undefined ? undefined : openProtocolLogFile(logFile);
+	let anomalies = 0;
+
+	// Show a step on the maps and in the terminal
+	const show = (step: ProtocolStep) => {
+		const where = step.place === undefined ? step.kind : step.place;
+		const who = step.actor === undefined ? "" : `${step.actor}: `;
+		console.log(`[${where}] ${who}${step.summary}`);
+		stream.send({ type: "step", step });
+	};
+	// Every entry of the protocol log: into the file as it is, onto the maps in words
+	const onProtocolLog = (entry: ProtocolLogEntry) => {
+		protocolLog?.write(entry);
+		if (entry.type === "anomaly") {
+			anomalies++;
+		}
+		const step = stepOf(entry, stepNames);
+		if (step !== undefined) {
+			show(step);
+		}
+	};
+	const reportError = (error: unknown) => console.error("Demo error:", error);
+
+	// 1. The network: the coordinator with its protocol observer, then everyone else
+	const world = await startDemoNetwork(
+		fleet,
+		scenario,
+		config,
+		names as Map<Did, string>,
+		{
+			onMove: (did, position: GeoPoint) =>
+				stream.send({ type: "taxiMoved", did, position }),
+			onCall: (call) =>
+				show({ at: new Date().toISOString(), kind: "call", ...call }),
+			onProtocolLog,
+			onError: reportError,
+		},
+	);
+
+	// 2. The scene every map starts from; the zone's name for the steps in its feed space
+	const { declaration, uri } = world.zone;
+	zoneNames.set(
+		await feedSpaceRef(world.coordinator.did, uri),
+		declaration.displayName,
+	);
+	stream.setScene(
+		[
+			{
+				uri,
+				displayName: declaration.displayName,
+				coverage: declaration.coverage as Zone["coverage"],
+				access: declaration.access === "private" ? "private" : "public",
+			},
+		],
+		world.taxis.map(({ did, displayName, behavior }) => ({
+			did,
+			displayName,
+			operatorName: world.operator.displayName,
+			position: behavior.currentPosition,
+		})),
+	);
+
+	// 3. The ride: when the first map connects, or at once without one
+	const ride = () =>
+		runRide(world, scenario, config, stream).then((ended) => {
+			console.log(
+				`Ride ${ended.taskId} ended: ${ended.phase}; anomalies on the protocol: ${anomalies}`,
+			);
+			return ended;
+		});
+	if (headless) {
+		const ended = await ride();
+		await world.stop();
+		await protocolLog?.close();
+		process.exitCode = ended.phase === "completed" && anomalies === 0 ? 0 : 1;
+		return;
+	}
+	let started = false;
+	stream.listen(() => {
+		if (started) {
+			return;
+		}
+		started = true;
+		ride().then(
+			() => console.log("Press Ctrl+C to stop."),
+			(error) => console.error("The ride failed:", error),
+		);
+	});
+	console.log(
+		`Waiting for the map: run the view (view/), or: curl -N http://localhost:${config.eventsPort}${config.eventsPath}`,
+	);
+}
+
+// Read a JSON file relative to the repository root, where npm run demo runs
+function readJson<T>(relativePath: string): T {
+	return JSON.parse(
+		readFileSync(path.join(process.cwd(), relativePath), "utf8"),
+	) as T;
+}
+
+await main();
