@@ -384,6 +384,45 @@ describe("task runner: auto mode", () => {
 		task = await harness.stores.tasks.get(taskId);
 		assert.deepEqual(task?.offers, []);
 	});
+
+	test("an offer deleted while its eligibility is checked is neither stored nor ends collection", async () => {
+		const harness = await seededHarness();
+		const taskId = taskIdFor("deletedduring");
+		harness.spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		harness.spaces.pushOffer(created(TAXI_TWO, "d1", decline(taskId)));
+		await settle(harness);
+
+		// Hold taxi one's eligibility check (it reads the feed) until its offer is deleted
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { publicIndex } = harness.stores;
+		const getFeed = publicIndex.getFeed.bind(publicIndex);
+		let held = false;
+		publicIndex.getFeed = async (uri) => {
+			if (!held) {
+				held = true;
+				await gate;
+			}
+			return getFeed(uri);
+		};
+		harness.spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
+		await new Promise((resolve) => setImmediate(resolve));
+		harness.spaces.pushOffer(
+			deleted(TAXI_ONE, "com.hivemind-network.agent.offer", "o1"),
+		);
+		release();
+		await settle(harness);
+
+		// Only taxi two has answered, so the task still waits for respondBy
+		const task = await harness.stores.tasks.get(taskId);
+		assert.equal(task?.state.phase, "collecting");
+		assert.deepEqual(
+			task?.offers.map(({ agent }) => agent),
+			[TAXI_TWO],
+		);
+	});
 });
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -9,7 +9,7 @@ Components the coordinator calls that can be swapped without anything else break
 | `space_service/` | `SpaceService`: the intakes, feed spaces and task spaces on atproto Spaces | implemented |
 | `payment_service/` | not defined yet: charges operators, reports payment outcomes to billing | later |
 
-All three services are implemented, but `core/coordinator/main.ts` does not construct them yet (`selectServices` throws until C2, #35); tests pass their own implementations to `startCoordinator`.
+`selectServices()` in `core/coordinator/main.ts` constructs all three for `main()` and `startInMemoryCoordinator()`; tests may still pass their own implementations to `startCoordinator`.
 
 ## Rules
 

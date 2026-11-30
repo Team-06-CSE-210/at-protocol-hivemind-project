@@ -1,0 +1,31 @@
+// Settings of the demo runner (run_demo.ts) that are not part of the scenario: where the map
+// follows the demo, and how much history a map that connects late receives.
+// Used by: run_demo.ts
+
+export interface DemoConfig {
+	// Port of the event stream the map follows; the view's NEXT_PUBLIC_DEMO_EVENTS_URL must match
+	readonly eventsPort: number;
+	// Path of the event stream; every other path answers 404
+	readonly eventsPath: string;
+	// Protocol steps a map that connects late receives in its first snapshot
+	readonly maxStepsInSnapshot: number;
+	// Wait before a choose-mode rider picks the best option, so the options stay visible
+	readonly selectionDelayMs: number;
+	// Wait between a taxi's attempts to follow a task space it offered on (K5 stand-in)
+	readonly accessRetryMs: number;
+	// Wait between the protocol observer's attempts to follow a task space the coordinator has
+	// not created yet; short, so the observer's timings stay close on the in-memory network
+	readonly observerRetryMs: number;
+	// File the demo appends the protocol log to as JSON lines (npm run demo -- --log <file>
+	// overrides it); none: the log is only shown
+	readonly protocolLogFile?: string;
+}
+
+export const DEFAULT_DEMO_CONFIG: DemoConfig = {
+	eventsPort: 8787,
+	eventsPath: "/events",
+	maxStepsInSnapshot: 200,
+	selectionDelayMs: 2_000,
+	accessRetryMs: 250,
+	observerRetryMs: 10,
+};

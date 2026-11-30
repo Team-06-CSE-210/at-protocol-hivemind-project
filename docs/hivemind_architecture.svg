@@ -61,7 +61,7 @@
 <circle cx="112.0" cy="398.0" r="2.3" fill="#a5979d"/>
 <text x="122.0" y="402.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Shows the task: collecting → ranked options with headlines (choose) → assigned taxi → progress → result</text>
 <circle cx="112.0" cy="415.0" r="2.3" fill="#a5979d"/>
-<text x="122.0" y="419.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Planned stack (architecture doc): React + Leaflet</text>
+<text x="122.0" y="419.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Stack: Next.js (React) + Leaflet, in view/</text>
 </g>
 <g id="req_client">
 <rect x="96" y="450.0" width="894" height="160.0" rx="10" fill="#f8f8f9" stroke="#9c96a6" stroke-width="1.6" stroke-dasharray="7 5"/>
@@ -227,7 +227,7 @@
 <circle cx="112.0" cy="1823.0" r="2.3" fill="#a5979d"/>
 <text x="122.0" y="1827.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Zones = feed coverage (one feed space each), taxis moving (onMove), the phase of each task</text>
 <circle cx="112.0" cy="1840.0" r="2.3" fill="#a5979d"/>
-<text x="122.0" y="1844.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">React + Leaflet (architecture doc)</text>
+<text x="122.0" y="1844.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Next.js (React) + Leaflet; follows the demo runner's event stream (server-sent events)</text>
 </g>
 <g id="more_apps">
 <rect x="96" y="1875.0" width="894" height="90.0" rx="10" fill="#f9f8f9" stroke="#a5979d" stroke-width="1.6" stroke-dasharray="7 5"/>

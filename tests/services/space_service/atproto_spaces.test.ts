@@ -450,9 +450,126 @@ describe("AtprotoSpaces: setting up the intakes", () => {
 	});
 });
 
+// A coordinator with AtprotoSpaces and one declared feed. As the managing app, the coordinator lets
+// the taxi (an eligible agent) read feed spaces and nobody else in.
+async function feedSpaceWorld() {
+	const network = new AtProtocolNetwork();
+	network.registerService(coordinatorServiceId(COORDINATOR), {
+		checkUserAccess: async (space, user, access) =>
+			space.includes(SPACE_TYPES.feed) && user === TAXI && access === "read",
+	});
+	const gateway = new LocalSimGateway(network, COORDINATOR);
+	const spaces = new AtprotoSpaces(
+		{
+			coordinator: COORDINATOR,
+			gateway,
+			authority: new LocalSimSpaceAuthority(network, COORDINATOR),
+		},
+		await loadSpacePolicies(COORDINATOR),
+	);
+	const feed =
+		"at://did:example:feedowner/com.hivemind-network.feed.declaration/downtown" as AtUri;
+	const taskId = createTaskId();
+	const dispatch: Dispatch = {
+		$type: hivemind.coordinator.dispatch.$nsid,
+		taskId,
+		payload: rideRequest(taskId).payload,
+		respondBy: l.toDatetimeString(new Date(Date.now() + 30_000)),
+		createdAt: l.toDatetimeString(new Date()),
+	};
+	return {
+		spaces,
+		feed,
+		dispatch,
+		rider: new LocalSimGateway(network, RIDER),
+		taxi: new LocalSimGateway(network, TAXI),
+	};
+}
+
+describe("AtprotoSpaces: feed spaces", () => {
+	test("a feed's space is created at its address; setting it up again keeps its dispatches", async () => {
+		const { spaces, feed, dispatch, taxi } = await feedSpaceWorld();
+		const space = await spaces.setUpFeedSpace(feed);
+		assert.equal(space, await feedSpaceRef(COORDINATOR, feed));
+		await spaces.writeDispatch(feed, dispatch);
+		assert.equal(await spaces.setUpFeedSpace(feed), space);
+
+		const changes: RecordChange[] = [];
+		const stop = await taxi.watchSpace(space, (change) => changes.push(change));
+		stop();
+		assert.deepEqual(
+			changes.map(({ collection, rkey }) => ({ collection, rkey })),
+			[
+				{
+					collection: hivemind.coordinator.dispatch.$nsid,
+					rkey: dispatch.taskId,
+				},
+			],
+		);
+	});
+
+	test("an eligible agent reads the dispatch; others are refused", async (t) => {
+		const { spaces, feed, dispatch, rider, taxi } = await feedSpaceWorld();
+		const space = await spaces.setUpFeedSpace(feed);
+		const changes: RecordChange[] = [];
+		const stop = await taxi.watchSpace(space, (change) => changes.push(change));
+		t.after(stop);
+		await spaces.writeDispatch(feed, dispatch);
+		// Writing it again (a retry) replaces it
+		await spaces.writeDispatch(feed, dispatch);
+		await eventually(() =>
+			assert.deepEqual(
+				changes.map(({ action }) => action),
+				["create", "update"],
+			),
+		);
+		assert.equal(changes[0].author, COORDINATOR);
+		assert.deepEqual(changes[0].record, dispatch);
+
+		await assert.rejects(
+			rider.watchSpace(space, () => {}),
+			SpaceAccessDeniedError,
+		);
+	});
+
+	test("closing a dispatch deletes it; closing again, or one never written, changes nothing", async (t) => {
+		const { spaces, feed, dispatch, taxi } = await feedSpaceWorld();
+		const space = await spaces.setUpFeedSpace(feed);
+		await spaces.writeDispatch(feed, dispatch);
+		const changes: RecordChange[] = [];
+		const stop = await taxi.watchSpace(space, (change) => changes.push(change));
+		t.after(stop);
+
+		await spaces.closeDispatch(feed, dispatch.taskId);
+		await spaces.closeDispatch(feed, dispatch.taskId);
+		await spaces.closeDispatch(feed, createTaskId());
+		await eventually(() =>
+			assert.deepEqual(
+				changes.map(({ action }) => action),
+				["create", "delete"],
+			),
+		);
+		await settle();
+		assert.equal(changes.length, 2);
+	});
+});
+
 describe("AtprotoSpaces: intake policies", () => {
 	const gateway = { did: COORDINATOR } as unknown as AtprotoGateway;
 	const authority = {} as SpaceAuthority;
+
+	test("a feed policy managed by another app is refused", async () => {
+		const policies = await loadSpacePolicies(COORDINATOR);
+		const elsewhere = await loadSpacePolicies("did:example:someone-else");
+		assert.throws(
+			() =>
+				new AtprotoSpaces(
+					{ coordinator: COORDINATOR, gateway, authority },
+					{ ...policies, feed: elsewhere.feed },
+				),
+			/feed policy/,
+		);
+	});
 
 	test("an intake policy managed by another app is refused", async () => {
 		const policies = await loadSpacePolicies("did:example:someone-else");

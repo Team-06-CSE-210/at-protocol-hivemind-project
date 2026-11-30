@@ -1,0 +1,198 @@
+import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
+import type {
+	ObservedRecord,
+	ProtocolLogEntry,
+	ProtocolPlace,
+	TaskMilestone,
+} from "../../core/protocol/interfaces/internal/protocol_log.js";
+import type { ProtocolStep, StepPlace } from "./demo_events.js";
+
+// The coordinator's protocol log (core/coordinator/runtime/protocol_observer.ts) in words, for the
+// map and the terminal. Ride-specific: it reads ride requests and offers to say how many
+// passengers, how far away and at what price. The observer must log records (includeRecords).
+// Used by: run_demo.ts
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Constants
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+const FEED_DECLARATION = hivemind.feed.declaration.$nsid;
+const PROFILE = hivemind.agent.profile.$nsid;
+const REQUEST = hivemind.requester.request.$nsid;
+const SELECTION = hivemind.requester.selection.$nsid;
+const OFFER = hivemind.agent.offer.$nsid;
+const PROGRESS = hivemind.agent.progress.$nsid;
+const DISPATCH = hivemind.coordinator.dispatch.$nsid;
+const TASK_STATE = hivemind.coordinator.taskState.$nsid;
+const ASSIGNMENT = hivemind.coordinator.assignment.$nsid;
+
+// Ride offers carry seconds and minor units (mobility/ride.json); the steps show minutes and money
+const SECONDS_PER_MINUTE = 60;
+const MINOR_UNITS_PER_UNIT = 100;
+
+const PLACE_NAMES: Record<ProtocolPlace, StepPlace> = {
+	public: "public record",
+	requestIntake: "request intake",
+	offerIntake: "offer intake",
+	feed: "feed space",
+	task: "task space",
+};
+
+const MILESTONE_NAMES: Record<TaskMilestone, string> = {
+	requested: "request received",
+	dispatched: "call for offers posted",
+	firstAnswer: "first answer",
+	collected: "collection over",
+	assigned: "assigned",
+	ended: "task ended",
+};
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Steps
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Names for the steps: an account by DID, a zone by the feed space it is dispatched into
+export interface StepNames {
+	nameOf(did: string): string;
+	zoneNameOf(space: string): string | undefined;
+}
+
+// One entry as a step; undefined for a record not worth a line (e.g. a profile published again)
+export function stepOf(
+	entry: ProtocolLogEntry,
+	names: StepNames,
+): ProtocolStep | undefined {
+	const at = entry.observedAt;
+	const taskId = entry.taskId === undefined ? {} : { taskId: entry.taskId };
+	if (entry.type === "timing") {
+		const phase = entry.phase === undefined ? "" : ` (${entry.phase})`;
+		return {
+			at,
+			kind: "timing",
+			summary: `${MILESTONE_NAMES[entry.milestone]}${phase} after ${entry.sinceRequestMs} ms`,
+			...taskId,
+		};
+	}
+	if (entry.type === "anomaly") {
+		return {
+			at,
+			kind: "anomaly",
+			...(entry.author === undefined
+				? {}
+				: { actor: names.nameOf(entry.author) }),
+			summary: `${entry.rule}: ${entry.detail}`,
+			...taskId,
+		};
+	}
+	const summary = describeRecord(entry, names);
+	if (summary === undefined) {
+		return undefined;
+	}
+	return {
+		at,
+		kind: "record",
+		place: PLACE_NAMES[entry.place],
+		actor: names.nameOf(entry.author),
+		summary,
+		...taskId,
+	};
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Helpers
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// What a record says, by collection
+function describeRecord(
+	{ action, collection, record, space }: ObservedRecord,
+	names: StepNames,
+): string | undefined {
+	const zone = space === undefined ? undefined : names.zoneNameOf(space);
+	if (action === "delete") {
+		if (collection === DISPATCH) {
+			return `closed the call for offers in ${zone ?? "a zone"}`;
+		}
+		if (collection === REQUEST) {
+			return "deleted its request (cancels the task)";
+		}
+		return collection === OFFER
+			? "withdrew its offer"
+			: `deleted ${collection}`;
+	}
+	switch (collection) {
+		case FEED_DECLARATION: {
+			const declaration = hivemind.feed.declaration.main.safeParse(record);
+			return `declared the zone "${declaration.success ? declaration.value.displayName : "?"}"`;
+		}
+		case PROFILE:
+			// HivemindAgent.start() publishes the profile again: an update
+			return action === "update" ? undefined : "published its agent profile";
+		case REQUEST:
+			return describeRequest(record);
+		case DISPATCH:
+			return `called for offers in ${zone ?? "a zone"}, with the pickup coarsened`;
+		case OFFER:
+			return describeOffer(record);
+		case TASK_STATE: {
+			const state = hivemind.coordinator.taskState.main.safeParse(record);
+			if (!state.success) {
+				return "wrote the task state";
+			}
+			const { phase, options, assignedAgent } = state.value;
+			if (phase === "awaitingSelection") {
+				return `ranked ${options?.length ?? 0} options for the rider to choose`;
+			}
+			if (phase === "assigned" && assignedAgent !== undefined) {
+				return `set the task to assigned (${names.nameOf(assignedAgent)})`;
+			}
+			return `set the task to ${phase}`;
+		}
+		case ASSIGNMENT: {
+			const assignment = hivemind.coordinator.assignment.main.safeParse(record);
+			return assignment.success
+				? `signed the assignment for ${names.nameOf(assignment.value.agent)}`
+				: "wrote the assignment";
+		}
+		case SELECTION:
+			return "selected an option";
+		case PROGRESS: {
+			const progress = hivemind.agent.progress.main.safeParse(record);
+			return `reported ${progress.success ? progress.value.status : "progress"}`;
+		}
+		default:
+			return `wrote ${collection}`;
+	}
+}
+
+// A ride request: how many passengers, which selection mode
+function describeRequest(record: unknown): string {
+	const request = hivemind.requester.request.main.safeParse(record);
+	if (!request.success) {
+		return "wrote a request";
+	}
+	const ride = hivemind.mobility.ride.request.safeParse(request.value.payload);
+	const what = ride.success
+		? `a ride for ${ride.value.passengers} passengers`
+		: "a request";
+	return `wrote ${what} (${request.value.selectionMode ?? "auto"} mode)`;
+}
+
+// An answer: an accept with its pickup time and price, or a decline with its reason
+function describeOffer(record: unknown): string {
+	const offer = hivemind.agent.offer.main.safeParse(record);
+	if (!offer.success) {
+		return "answered";
+	}
+	const { decision, declineReason, payload } = offer.value;
+	if (decision !== "accept") {
+		return `declined (${declineReason ?? "no reason"})`;
+	}
+	const terms = hivemind.mobility.ride.offer.safeParse(payload);
+	if (!terms.success) {
+		return "offered";
+	}
+	const { pickupEtaSeconds, price } = terms.value;
+	const minutes = Math.round(pickupEtaSeconds / SECONDS_PER_MINUTE);
+	const amount = (price.amountMinor / MINOR_UNITS_PER_UNIT).toFixed(2);
+	return `offered: pickup in ${minutes} min, ${amount} ${price.currency}`;
+}
