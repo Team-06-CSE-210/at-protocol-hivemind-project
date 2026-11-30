@@ -13,6 +13,11 @@
 			"demo/**/*.ts",
 			"scripts/**/*.ts",
 			"tests/**/*.ts",
+			"view/**/*.ts",
+			"view/**/*.tsx",
+			"view/**/*.css",
+			"view/package.json",
+			"view/tsconfig.json",
 			"package.json",
 			"tsconfig.json",
 			"biome.json"
@@ -37,6 +42,17 @@
 			"quoteStyle": "double"
 		}
 	},
+	"overrides": [
+		{
+			"includes": ["view/**"],
+			"linter": {
+				"domains": {
+					"next": "recommended",
+					"react": "recommended"
+				}
+			}
+		}
+	],
 	"assist": {
 		"enabled": true,
 		"actions": {

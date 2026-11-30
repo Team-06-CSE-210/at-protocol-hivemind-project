@@ -14,7 +14,8 @@
 		"lint": "biome lint .",
 		"check": "biome check .",
 		"fix": "biome check --write .",
-		"lex:build": "node scripts/build_lexicons.ts"
+		"lex:build": "node scripts/build_lexicons.ts",
+		"demo": "npm run build && node dist/demo/autonomous_taxi/run_demo.js"
 	},
 	"repository": {
 		"type": "git",

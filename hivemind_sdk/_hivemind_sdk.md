@@ -89,8 +89,11 @@ prevents a pending answer from being written. Assignment verification and `onLos
 
 An agent holds at most one active task (ADR-008): the coordinator skips the offers of an agent that
 is assigned to another task. The router still answers every dispatch, so an agent may have open
-offers on several tasks. Once K5 sees that the agent won a task, it should withdraw the agent's
-other open offers with `withdraw(taskId)`, so those tasks can close early.
+offers on several tasks. Once K5 sees that the agent won a task, it should answer the agent's
+other open tasks again with a decline (`declineReason` `busy`), which replaces the accept, so those
+tasks can close early. `withdraw(taskId)` deletes the offer instead; the coordinator does not count
+a withdrawn offer as an answer, so the task waits for `respondBy`. The router has no method for a
+second answer yet; K5 adds it.
 
 Once every dispatch of a task is deleted and no decision or write is running, the router forgets
 the task, so a long-running agent keeps state only for open dispatches (`trackedTasks` counts

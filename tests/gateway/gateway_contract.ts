@@ -322,6 +322,42 @@ export function runGatewayContract(
 			assert.equal(deleted.record, undefined);
 		});
 
+		test("deleting a record that is not there succeeds and reaches nobody", async () => {
+			const space = await createTaskSpace();
+			const atRider = await watch(rider, space);
+
+			// Never written, then written and deleted twice: a repeated delete changes nothing
+			await coordinator.deleteSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"never",
+			);
+			await coordinator.putSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"self",
+				taskState("collecting"),
+			);
+			await eventually(() => assert.equal(atRider.changes.length, 1));
+			await coordinator.deleteSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"self",
+			);
+			await eventually(() => assert.equal(atRider.changes.length, 2));
+			await coordinator.deleteSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"self",
+			);
+			await world.settle();
+
+			assert.deepEqual(
+				atRider.changes.map(({ action, rkey }) => `${action} ${rkey}`),
+				["create self", "delete self"],
+			);
+		});
+
 		test("stop() ends deliveries", async () => {
 			const space = await createTaskSpace();
 			const atCoordinator = await watch(coordinator, space);

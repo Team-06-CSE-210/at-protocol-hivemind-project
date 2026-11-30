@@ -1,0 +1,26 @@
+{
+	"zone": {
+		"rkey": "central-san-diego",
+		"declaration": {
+			"displayName": "Central San Diego",
+			"coverage": {
+				"$type": "com.hivemind-network.defs#geoCircle",
+				"center": { "latE7": 327500000, "lonE7": -1171800000 },
+				"radiusMeters": 6000
+			},
+			"taskTypes": ["com.hivemind-network.mobility.ride"],
+			"access": "public",
+			"answerWindowMs": 3000
+		}
+	},
+	"operator": {
+		"displayName": "Hivemind Robotaxi Co."
+	},
+	"rider": {
+		"displayName": "Rider",
+		"pickup": { "latE7": 327480000, "lonE7": -1171640000 },
+		"dropoff": { "latE7": 327980000, "lonE7": -1172400000 },
+		"passengers": 2,
+		"selectionMode": "auto"
+	}
+}

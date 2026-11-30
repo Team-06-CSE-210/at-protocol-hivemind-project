@@ -34,11 +34,16 @@ import {
 	PdsSpaceAuthority,
 } from "../../core/protocol/communication/network/at_gateway_pds.js";
 import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
-import type { RecordChange } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
+import {
+	type RecordChange,
+	SpaceAccessDeniedError,
+} from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import type { CoordinatorApi } from "../../core/protocol/interfaces/internal/coordinator_api.js";
 import type { CoordinatorStores } from "../../core/protocol/interfaces/internal/stores.js";
 import type {
+	AtUri,
 	Did,
+	Dispatch,
 	SpaceRef,
 } from "../../core/protocol/interfaces/internal/types.js";
 import {
@@ -50,12 +55,19 @@ import { submitRequest } from "../../hivemind_sdk/hivemind_requester.js";
 import { AtprotoSpaces } from "../../services/space_service/atproto_spaces.js";
 import { eventually } from "../gateway/gateway_contract.js";
 import { loadSpacePolicies } from "../services/space_service/space_policies.js";
-import { FakeSpaceService, rideOffer } from "./fixtures.js";
+import {
+	agentProfile,
+	created,
+	FakeSpaceService,
+	feedDeclaration,
+	rideOffer,
+} from "./fixtures.js";
 
 // The coordinator's DID entries on a real PDS and PLC directory (@atproto/dev-env, frozen Spaces
 // alpha): the coordinator refuses to start without them, and with them the PDS reaches the
-// coordinator's XRPC server to decide who may write to a managed space: requests to the request
-// intake (S1) and offers to the offer intake (S2). About half a minute.
+// coordinator's XRPC server to decide who may use a managed space: requests to the request intake
+// (S1), offers to the offer intake (S2) and the dispatches agents read in a feed space (S3).
+// About half a minute.
 
 const PASSWORD = "password";
 const REGISTER = "com.hivemind-network.coordinator.register";
@@ -159,6 +171,7 @@ describe("coordinator identity: published with a PLC update", () => {
 	let intake: SpaceRef;
 	let offerIntake: SpaceRef;
 	let stores: CoordinatorStores;
+	let spaces: AtprotoSpaces;
 	// What the coordinator saw in its intakes, and the access decisions it was asked for
 	const intakeChanges: RecordChange[] = [];
 	const offerChanges: RecordChange[] = [];
@@ -212,7 +225,7 @@ describe("coordinator identity: published with a PLC update", () => {
 		);
 
 		// 3. Both intakes, set up and watched through AtprotoSpaces as the coordinator does
-		const spaces = new AtprotoSpaces(
+		spaces = new AtprotoSpaces(
 			{
 				coordinator,
 				gateway: gatewayFor(local.coordinatorAgent),
@@ -372,8 +385,8 @@ describe("coordinator identity: published with a PLC update", () => {
 	}
 
 	test("an active agent's offer reaches the offer intake", async (context) => {
-		const operator = await createAccount(local, "fleetowner");
-		const taxi = await createAccount(local, "taxi");
+		const operator = await createAccount(local, "offerowner");
+		const taxi = await createAccount(local, "offertaxi");
 		await admitAgent(operator.assertDid, taxi.assertDid);
 
 		const offer = rideOffer(createTaskId(), 180);
@@ -411,7 +424,7 @@ describe("coordinator identity: published with a PLC update", () => {
 	});
 
 	test("an offer from an account that is not an active agent stays invisible", async () => {
-		const outsider = await createAccount(local, "outsider");
+		const outsider = await createAccount(local, "offeroutsider");
 		await gatewayFor(outsider).putSpaceRecord(
 			offerIntake,
 			OFFER,
@@ -430,6 +443,90 @@ describe("coordinator identity: published with a PLC update", () => {
 		await new Promise((resolve) => setTimeout(resolve, 4 * POLL_INTERVAL_MS));
 		assert.ok(
 			!offerChanges.some((change) => change.author === outsider.assertDid),
+		);
+	});
+
+	test("an eligible agent reads a feed's dispatch until it is closed; others cannot follow the feed", async () => {
+		const coordinator = local.coordinatorDid;
+		const owner = await createAccount(local, "fleetowner");
+		const taxi = await createAccount(local, "taxi");
+		const outsider = await createAccount(local, "outsider");
+
+		// 1. The facts the coordinator decides feed access on, put straight into its store: agent
+		//    registration reads the agent's profile, which this server's stub gateway cannot
+		const registeredAt = l.toDatetimeString(new Date());
+		await stores.participants.put({
+			subject: owner.assertDid,
+			role: "operator",
+			status: "active",
+			registeredAt,
+		});
+		await stores.participants.put({
+			subject: taxi.assertDid,
+			role: "agent",
+			status: "active",
+			operator: owner.assertDid,
+			registeredAt,
+		});
+		const feed: AtUri = `at://${owner.assertDid}/com.hivemind-network.feed.declaration/downtown`;
+		await stores.publicIndex.apply(
+			created(owner.assertDid, "downtown", {
+				...feedDeclaration(),
+				coordinator,
+			}),
+		);
+		await stores.publicIndex.apply(
+			created(taxi.assertDid, "self", {
+				...agentProfile([feed]),
+				operator: owner.assertDid,
+			}),
+		);
+
+		// 2. The feed space, set up twice as the indexer may, and a dispatch in it
+		const space = await spaces.setUpFeedSpace(feed);
+		assert.equal(await spaces.setUpFeedSpace(feed), space);
+		const now = new Date();
+		const dispatch: Dispatch = {
+			$type: "com.hivemind-network.coordinator.dispatch",
+			taskId: createTaskId(),
+			payload: l.asUnknown$TypedObject(RIDE_PAYLOAD),
+			respondBy: l.toDatetimeString(new Date(now.getTime() + 30_000)),
+			createdAt: l.toDatetimeString(now),
+		};
+		await spaces.writeDispatch(feed, dispatch);
+
+		// 3. The taxi reads it; the outsider is refused
+		const atTaxi: RecordChange[] = [];
+		const stop = await gatewayFor(taxi).watchSpace(space, (change) =>
+			atTaxi.push(change),
+		);
+		stopWatches.push(stop);
+		await eventually(() => {
+			const change = atTaxi.find(
+				(change) => change.rkey === dispatch.taskId && change.record,
+			);
+			assert.ok(change, "Expected the taxi to read the dispatch");
+			assert.equal(change.author, coordinator);
+			assert.deepEqual(
+				hivemind.coordinator.dispatch.main.parse(change.record),
+				dispatch,
+			);
+		});
+		await assert.rejects(
+			gatewayFor(outsider).watchSpace(space, () => {}),
+			SpaceAccessDeniedError,
+		);
+
+		// 4. Closing removes it; closing again changes nothing
+		await spaces.closeDispatch(feed, dispatch.taskId);
+		await spaces.closeDispatch(feed, dispatch.taskId);
+		await eventually(() =>
+			assert.ok(
+				atTaxi.some(
+					(change) =>
+						change.action === "delete" && change.rkey === dispatch.taskId,
+				),
+			),
 		);
 	});
 });
