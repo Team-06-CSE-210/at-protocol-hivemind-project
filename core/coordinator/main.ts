@@ -26,6 +26,7 @@ import type {
 import type { AttestationSigner } from "../protocol/interfaces/internal/attestation.js";
 import type { CoordinatorApi } from "../protocol/interfaces/internal/coordinator_api.js";
 import type { MatchingEngine } from "../protocol/interfaces/internal/matching_engine.js";
+import type { ProtocolLogEntry } from "../protocol/interfaces/internal/protocol_log.js";
 import type { RequestRouter } from "../protocol/interfaces/internal/request_router.js";
 import type { SpaceService } from "../protocol/interfaces/internal/space_service.js";
 import type { CoordinatorStores } from "../protocol/interfaces/internal/stores.js";
@@ -52,6 +53,10 @@ import {
 	type IdentityConfig,
 } from "./config/identity_config.js";
 import {
+	DEFAULT_OBSERVER_CONFIG,
+	type ObserverConfig,
+} from "./config/observer_config.js";
+import {
 	DEFAULT_RUNTIME_CONFIG,
 	type RuntimeConfig,
 } from "./config/runtime_config.js";
@@ -65,6 +70,10 @@ import { type Clock, systemClock } from "./library/clock.js";
 import { readSecrets } from "./library/environment.js";
 import { CoordinatorApiHandlers } from "./runtime/api_handlers.js";
 import { BillingRuntime } from "./runtime/billing.js";
+import {
+	openProtocolLogFile,
+	ProtocolObserver,
+} from "./runtime/protocol_observer.js";
 import { PublicIndexer } from "./runtime/public_indexer.js";
 import { TaskRunner } from "./runtime/task_runner.js";
 import {
@@ -98,6 +107,7 @@ export interface CoordinatorConfigs {
 	readonly runtime: RuntimeConfig;
 	readonly data: DataConfig;
 	readonly environment: EnvironmentConfig;
+	readonly observer: ObserverConfig;
 }
 
 export const DEFAULT_COORDINATOR_CONFIGS: CoordinatorConfigs = {
@@ -107,6 +117,7 @@ export const DEFAULT_COORDINATOR_CONFIGS: CoordinatorConfigs = {
 	runtime: DEFAULT_RUNTIME_CONFIG,
 	data: DEFAULT_DATA_CONFIG,
 	environment: DEFAULT_ENVIRONMENT_CONFIG,
+	observer: DEFAULT_OBSERVER_CONFIG,
 };
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -302,8 +313,37 @@ export async function main(
 	}
 	console.log(`Coordinator ${coordinator} listening on port ${server.port}`);
 
-	// 5. Stop cleanly on Ctrl+C or a stop signal
+	// 5. The protocol log, if configured: the observer gets a gateway without a revision store,
+	//    so it reads every space from the start, and the feeds the index knows already
+	const { logFile } = configs.observer;
+	let observer: ProtocolObserver | undefined;
+	let protocolLog: ReturnType<typeof openProtocolLogFile> | undefined;
+	if (logFile !== undefined) {
+		protocolLog = openProtocolLogFile(logFile);
+		observer = new ProtocolObserver(
+			{
+				gateway: new PdsGateway({
+					agent,
+					didResolver,
+					firehoseService: runtime.firehoseUrl,
+					pollIntervalMs: runtime.spacePollIntervalMs,
+					onError: (error) => console.error(error),
+				}),
+				coordinator,
+				clock: systemClock,
+				onEntry: protocolLog.write,
+				feeds: (await stores.publicIndex.listFeeds()).map(({ uri }) => uri),
+			},
+			configs.observer,
+		);
+		await observer.start();
+		console.log(`Protocol log: ${logFile}`);
+	}
+
+	// 6. Stop cleanly on Ctrl+C or a stop signal
 	const shutDown = async () => {
+		observer?.stop();
+		await protocolLog?.close();
 		await server.close();
 		await running.stop();
 		stores.close();
@@ -330,6 +370,10 @@ export interface InMemoryCoordinator {
 	// The coordinator's gateway; as the space authority it may read every one of its spaces
 	gateway: AtprotoGateway;
 	running: RunningCoordinator;
+	// The protocol observer, when onProtocolLog was given
+	observer?: ProtocolObserver;
+	// Stop the protocol observer, if one runs, and the coordinator
+	stop(): Promise<void>;
 }
 
 export interface InMemoryCoordinatorOptions {
@@ -337,6 +381,9 @@ export interface InMemoryCoordinatorOptions {
 	clock?: Clock;
 	// Failures in background work; defaults to console.error
 	onError?: (error: unknown) => void;
+	// Receive the protocol log: a ProtocolObserver starts with the coordinator, before anything
+	// else is written, with configs.observer
+	onProtocolLog?: (entry: ProtocolLogEntry) => void;
 }
 
 // Start a coordinator on the in-memory network with the services main() uses, memory stores and a
@@ -351,6 +398,7 @@ export async function startInMemoryCoordinator(
 ): Promise<InMemoryCoordinator> {
 	const gateway = new LocalSimGateway(network, coordinator);
 	const authority = new LocalSimSpaceAuthority(network, coordinator);
+	const clock = options.clock ?? systemClock;
 	const keypair = await P256Keypair.create({ exportable: true });
 	const signer = await P256AttestationSigner.fromPrivateKeyHex(
 		Buffer.from(await keypair.export()).toString("hex"),
@@ -363,7 +411,7 @@ export async function startInMemoryCoordinator(
 			stores: createMemoryStores(coordinator),
 			services: await selectServices({ coordinator, gateway, authority }),
 			signer,
-			clock: options.clock ?? systemClock,
+			clock,
 			onError: options.onError,
 		},
 		configs,
@@ -372,7 +420,32 @@ export async function startInMemoryCoordinator(
 		coordinatorServiceId(coordinator),
 		toLocalSimService(running.api),
 	);
-	return { did: coordinator, gateway, running };
+
+	// The observer reads with a gateway of its own, so its watches stay apart from the coordinator's
+	let observer: ProtocolObserver | undefined;
+	if (options.onProtocolLog !== undefined) {
+		observer = new ProtocolObserver(
+			{
+				gateway: new LocalSimGateway(network, coordinator),
+				coordinator,
+				clock,
+				onEntry: options.onProtocolLog,
+				onError: options.onError,
+			},
+			configs.observer,
+		);
+		await observer.start();
+	}
+	return {
+		did: coordinator,
+		gateway,
+		running,
+		...(observer === undefined ? {} : { observer }),
+		stop: async () => {
+			observer?.stop();
+			await running.stop();
+		},
+	};
 }
 
 // Runs when started directly: node dist/core/coordinator/main.js
