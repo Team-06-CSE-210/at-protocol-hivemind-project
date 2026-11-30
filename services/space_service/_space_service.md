@@ -23,7 +23,7 @@ Known limit: an intake that already exists keeps the policy it was created with.
 
 The space layout itself (space types, policies, addresses) is protocol and stays in `core/protocol/`.
 
-Tests: `tests/services/space_service/atproto_spaces.test.ts` on the in-memory network. How the coordinator uses the service is tested in `tests/coordinator/runtime/` (`task_runner.test.ts`, `offer_routing.test.ts`).
+Tests: `tests/services/space_service/atproto_spaces.test.ts` on the in-memory network; both intakes on a real PDS, with the coordinator's access check, in `tests/coordinator/published_identity.test.ts`. How the coordinator uses the service is tested in `tests/coordinator/runtime/` (`task_runner.test.ts`, `offer_routing.test.ts`).
 
 `watchOfferIntake(onChange)` follows the coordinator's canonical offer inbox using its Gateway,
 replaying current offers and forwarding later creates, updates and deletions. It filters unrelated

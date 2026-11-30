@@ -37,8 +37,8 @@ import { loadSpacePolicies } from "./space_policies.js";
 
 // AtprotoSpaces on the in-memory network: task spaces (S6), the request intake (S1) and the offer
 // intake (S2). How the coordinator uses them is tested in tests/coordinator/runtime/
-// (task_runner, offer_routing); the request intake on a real PDS, with the coordinator's own
-// access check, in tests/coordinator/published_identity.test.ts.
+// (task_runner, offer_routing); both intakes on a real PDS, with the coordinator's own access
+// check, in tests/coordinator/published_identity.test.ts.
 
 const COORDINATOR = "did:example:coordinator" as Did;
 const RIDER = "did:example:rider" as Did;
@@ -256,6 +256,133 @@ describe("AtprotoSpaces: offer intake", () => {
 		// A timer turn flushes the local network's queued deliveries
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		assert.equal(changes.length, 3);
+	});
+});
+
+// A coordinator with AtprotoSpaces, and a rider and a taxi. As the managing app, the coordinator
+// lets the taxi (an active agent) write to its offer intake and nobody else in.
+async function offerIntakeWorld() {
+	const network = new AtProtocolNetwork();
+	network.registerService(coordinatorServiceId(COORDINATOR), {
+		checkUserAccess: async (_space, user, access) =>
+			user === TAXI && access === "write",
+	});
+	const gateway = new LocalSimGateway(network, COORDINATOR);
+	const authority = new LocalSimSpaceAuthority(network, COORDINATOR);
+	const spaces = new AtprotoSpaces(
+		{ coordinator: COORDINATOR, gateway, authority },
+		await loadSpacePolicies(COORDINATOR),
+	);
+	await spaces.setUpIntakes();
+	return {
+		network,
+		spaces,
+		intake: offerIntakeSpaceRef(COORDINATOR),
+		rider: new LocalSimGateway(network, RIDER),
+		taxi: new LocalSimGateway(network, TAXI),
+	};
+}
+
+const OFFER = hivemind.agent.offer.$nsid;
+
+// An offer for a new task, typed as a record for putSpaceRecord
+const offerRecord = () =>
+	l.asUnknown$TypedObject(rideOffer(createTaskId(), 120));
+
+// Follows the offer intake and collects what arrives
+async function watchOffers(spaces: AtprotoSpaces) {
+	const changes: RecordChange[] = [];
+	const stop = await spaces.watchOfferIntake((change) => changes.push(change));
+	return { changes, stop };
+}
+
+describe("AtprotoSpaces: offer intake access", () => {
+	test("an offer written by an active agent after the watch started arrives as a RecordChange", async () => {
+		const { spaces, intake, taxi } = await offerIntakeWorld();
+		const { changes, stop } = await watchOffers(spaces);
+
+		const offer = offerRecord();
+		await taxi.putSpaceRecord(intake, OFFER, "o1", offer);
+		await settle();
+		stop();
+
+		assert.equal(changes.length, 1);
+		const [change] = changes;
+		assert.equal(change.action, "create");
+		assert.equal(change.space, intake);
+		assert.equal(change.author, TAXI);
+		assert.equal(change.collection, OFFER);
+		assert.equal(change.rkey, "o1");
+		assert.deepEqual(change.record, offer);
+	});
+
+	test("an offer from someone the coordinator does not admit stays hidden", async () => {
+		const { network, spaces, intake, rider } = await offerIntakeWorld();
+		const { changes, stop } = await watchOffers(spaces);
+
+		await rider.putSpaceRecord(intake, OFFER, "o1", offerRecord());
+		await settle();
+		stop();
+
+		assert.deepEqual(changes, []);
+		assert.equal(network.hiddenWrites.length, 1);
+		assert.equal(network.hiddenWrites[0].author, RIDER);
+	});
+
+	test("only the coordinator can read the offer intake", async () => {
+		const { intake, rider, taxi } = await offerIntakeWorld();
+
+		await assert.rejects(
+			rider.watchSpace(intake, () => {}),
+			SpaceAccessDeniedError,
+		);
+		// Agents write offers but cannot read each other's
+		await assert.rejects(
+			taxi.watchSpace(intake, () => {}),
+			SpaceAccessDeniedError,
+		);
+	});
+
+	test("changes from another space are not passed on", async () => {
+		// A gateway whose subscription also delivers offers from other spaces
+		const intake = offerIntakeSpaceRef(COORDINATOR);
+		const gateway = {
+			did: COORDINATOR,
+			watchSpace: async (
+				_space: string,
+				onChange: (change: RecordChange) => void,
+			) => {
+				const base = {
+					action: "create",
+					author: TAXI,
+					collection: OFFER,
+					record: offerRecord(),
+				} as const;
+				onChange({
+					...base,
+					rkey: "elsewhere",
+					space: taskSpaceRef(COORDINATOR, createTaskId()),
+				});
+				onChange({
+					...base,
+					rkey: "request-inbox",
+					space: requestIntakeSpaceRef(COORDINATOR),
+				});
+				onChange({ ...base, rkey: "here", space: intake });
+				return () => {};
+			},
+		} as unknown as AtprotoGateway;
+		const spaces = new AtprotoSpaces(
+			{ coordinator: COORDINATOR, gateway, authority: {} as SpaceAuthority },
+			await loadSpacePolicies(COORDINATOR),
+		);
+
+		const { changes, stop } = await watchOffers(spaces);
+		stop();
+		assert.deepEqual(
+			changes.map((change) => change.rkey),
+			["here"],
+		);
 	});
 });
 
