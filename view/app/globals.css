@@ -25,3 +25,41 @@ body {
 	font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 	-webkit-font-smoothing: antialiased;
 }
+
+/* Page: a status line above the map */
+
+.demo-page {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+	height: 100vh;
+}
+
+.demo-status {
+	display: flex;
+	gap: 16px;
+	justify-content: space-between;
+	padding: 8px 12px;
+	font-size: 14px;
+	border-bottom: 1px solid #e5e7eb;
+}
+
+.demo-status .is-connected {
+	color: #166534;
+}
+
+.demo-status .is-disconnected {
+	color: #b4540a;
+}
+
+.demo-map-area {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+}
+
+.demo-map {
+	flex: 1;
+	height: 100%;
+}
