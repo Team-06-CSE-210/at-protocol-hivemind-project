@@ -10,7 +10,7 @@ The coordinator keeps the phase in `coordinator.taskState` (record key `self`) i
 
 | Phase | Entered when | Coordinator does | Leaves to |
 | --- | --- | --- | --- |
-| `collecting` | The coordinator reads a valid `requester.request` in the request intake space and at least one feed matches. | Creates the task space with the requester as member, writes `taskState`, writes one `coordinator.dispatch` per matched feed. | `awaitingSelection` (choose mode) or `assigned` (auto mode) once `respondBy` passes or every eligible agent has answered; `noOffers` if no offer was accepted or no agent that accepted is free. |
+| `collecting` | The coordinator reads a valid `requester.request` in the request intake space and at least one feed matches. | Creates the task space with the requester as member, writes `taskState`, writes one `coordinator.dispatch` per matched feed. | `awaitingSelection` (choose mode) or `assigned` (auto mode) once `respondBy` passes or every eligible agent has answered; `noOffers` if no offer was accepted or no agent that accepted is free; `failed` if the accepted offers cannot be ranked. |
 | `awaitingSelection` | Ranking is done in choose mode. | Writes the ranked `options` and `selectBy` into `taskState`, leaving out agents that hold another task. | `assigned` on a valid `requester.selection`; `noOffers` if no option's agent is free by then; `expired` once `selectBy` passes. |
 | `assigned` | The best offer (auto) or the selected one (choose) wins, from an agent that holds no other active task (see [One task per agent](#one-task-per-agent)). | Writes `coordinator.assignment`, adds the winning agent to the task space, clears `options`, sets `assignedAgent`, deletes all dispatches of the task. | `completed` or `failed` when the assigned agent writes `agent.progress` with that status. |
 
@@ -22,7 +22,8 @@ End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expir
 | `noOffers` | The answer window closed without an accepted offer, or every agent that accepted holds another task when the coordinator assigns. |
 | `expired` | Choose mode, and the requester did not select before `selectBy`. |
 | `cancelled` | The requester deleted its `requester.request` before an end phase. |
-| `completed`, `failed` | Reported by the assigned agent. |
+| `completed` | Reported by the assigned agent. |
+| `failed` | Reported by the assigned agent, or the coordinator could not rank the accepted offers (invalid criteria or feature values). |
 
 ## Deadlines
 

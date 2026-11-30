@@ -154,7 +154,7 @@ Press Ctrl+C in each terminal, starting with the fleet, then the coordinator, th
 
 | Part | Needed for | State |
 | --- | --- | --- |
-| `services/` | step 6 | stubs and placeholders; `selectServices` in `core/coordinator/main.ts` throws until they exist |
+| `services/` | step 6 | routing and matching are implemented; the space service still lacks the feed spaces (S3), so `selectServices` in `core/coordinator/main.ts` throws |
 | local coordinator configuration | step 6 | `main()` only has the production defaults |
 | demo setup (accounts, zone) | steps 7, 8 | not started |
 | `hivemind_sdk/` | steps 9, 10, 11 | the requester, agent and organization clients are empty files; the agent needs an `AttestationVerifier` |

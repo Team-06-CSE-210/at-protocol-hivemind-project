@@ -28,7 +28,7 @@ The Hivemind coordinator: it registers participants, answers the access checks o
 2. **Routing.** The routing service picks the feeds by task type and coverage; the coordinator then drops private feeds the requester is not allowlisted for.
 3. **Dispatch.** Task space, `collecting` state and one coarsened dispatch per feed; the deadline is `respondBy`.
 4. **Offer intake.** Offers from eligible agents only, before `respondBy`. An offer change that cannot be stored is tried again with the delays of ADR-007 while it can still matter (ADR-009); an answer from the same agent for the same task that arrives later supersedes a pending retry. Collection ends early once every eligible agent has answered.
-5. **Ranking.** The matching service ranks the accepted offers with the task type's default criteria.
+5. **Ranking.** The matching service ranks the accepted offers with the task type's default criteria. If the ranking throws, the task ends in `failed` and the error is reported.
 6. **Assignment.** An agent holds at most one active task, so the last step before assigning checks that the agent is still free and reserves it (ADR-008). Auto mode assigns the best offer from a free agent; choose mode lists only free agents and waits for the requester's selection until `selectBy`, assigning the next free option if the chosen agent took another task meanwhile. With no free agent the task ends in `noOffers`. The reservations are kept in memory and rebuilt from the stored tasks at start. The assignment is signed (`authentication/attestation_signer.ts`) and counted once for billing.
 7. **Result.** The assigned agent's `completed` or `failed` progress ends the task; deleting the request cancels it.
 
@@ -64,7 +64,7 @@ The account password and the attestation key come from environment variables (`c
 
 ## Not finished
 
-- `main()` cannot start a real coordinator until `services/` has implementations; `selectServices` says so. Tests pass their own services to `startCoordinator`.
+- `main()` cannot start a real coordinator until the space service has feed spaces (S3); `selectServices` says so. Tests pass their own services to `startCoordinator`.
 - Feed declarations cannot carry scoring weights yet, so the task type's default criteria always apply (`library/scoring.ts` already handles feed weights).
 - The firehose delivers new changes only. Records written before the coordinator started reach the index when they change, or when `register` and `setFeedMember` read them directly. Records carry no revision in the index, so such a direct read can replace a newer firehose change with an older copy. Both go away once the coordinator saves its firehose position and resumes from it.
 - The SDK's `AttestationVerifier` must encode assignments exactly like `attestedBytes` in `authentication/attestation_signer.ts`.

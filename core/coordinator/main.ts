@@ -165,8 +165,9 @@ export async function startCoordinator(
 	};
 }
 
-// What services/ will provide. Nothing is implemented there yet, so the real coordinator cannot
-// start; tests pass their own services to startCoordinator.
+// What services/ provides. Routing and matching are implemented; the space service still lacks
+// the feed spaces (S3), so the real coordinator cannot start yet. Tests pass their own services to
+// startCoordinator.
 interface ServiceContext {
 	coordinator: Did;
 	gateway: AtprotoGateway;
@@ -174,13 +175,13 @@ interface ServiceContext {
 }
 
 function selectServices(_context: ServiceContext): CoordinatorServices {
-	// Once services/ has implementations, construct them here, e.g.
+	// Once the space service has feed spaces (S3), construct the services here:
 	// router: new CoverageRouting(), matching: new WeightedRanking(),
 	// spaces: new AtprotoSpaces(context, policies), where policies holds task.json,
 	// request_intake.json and offer_intake.json from
 	// core/protocol/type_definition/policy_types/ with {coordinator} filled in
 	throw new Error(
-		"services/ has no implementations yet (see services/_services.md)",
+		"selectServices: the space service has no feed spaces yet (S3, see services/_services.md)",
 	);
 }
 

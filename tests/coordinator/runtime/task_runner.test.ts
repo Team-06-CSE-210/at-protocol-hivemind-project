@@ -13,8 +13,13 @@ import {
 	LocalSimSpaceAuthority,
 } from "../../../core/protocol/communication/in_memory/at_gateway_localsim.js";
 import { AtProtocolNetwork } from "../../../core/protocol/communication/in_memory/at_protocol_network.js";
+import type { MatchingEngine } from "../../../core/protocol/interfaces/internal/matching_engine.js";
 import type { CoordinatorStores } from "../../../core/protocol/interfaces/internal/stores.js";
 import { taskSpaceRef } from "../../../core/protocol/protocol_config/space_definition.js";
+import {
+	RankingInputError,
+	WeightedRanking,
+} from "../../../services/matching_service/weighted_ranking.js";
 import { AtprotoSpaces } from "../../../services/space_service/atproto_spaces.js";
 import { eventually } from "../../gateway/gateway_contract.js";
 import { loadSpacePolicies } from "../../services/space_service/space_policies.js";
@@ -56,6 +61,8 @@ async function startHarness(
 	stores: CoordinatorStores = createMemoryStores(COORDINATOR),
 	spaces = new FakeSpaceService(),
 	clock = new ManualClock(START),
+	matching: MatchingEngine = fakeMatching,
+	reportError?: (error: unknown) => void,
 ): Promise<Harness> {
 	const errors: unknown[] = [];
 	const runner = new TaskRunner(
@@ -63,11 +70,14 @@ async function startHarness(
 			stores,
 			spaces,
 			router: fakeRouter,
-			matching: fakeMatching,
+			matching,
 			signer: fakeSigner,
 			billing: new BillingRuntime(stores, DEFAULT_BILLING_CONFIG),
 			clock,
-			onError: (error) => errors.push(error),
+			onError: (error) => {
+				errors.push(error);
+				reportError?.(error);
+			},
 		},
 		DEFAULT_TASKS_CONFIG,
 	);
@@ -75,10 +85,13 @@ async function startHarness(
 	return { stores, spaces, clock, runner, errors };
 }
 
-async function seededHarness(): Promise<Harness> {
+async function seededHarness(
+	matching: MatchingEngine = fakeMatching,
+	reportError?: (error: unknown) => void,
+): Promise<Harness> {
 	const stores = createMemoryStores(COORDINATOR);
 	await seedParticipants(stores);
-	return startHarness(stores);
+	return startHarness(stores, undefined, undefined, matching, reportError);
 }
 
 // Moves the clock and lets the steps the timers queued run
@@ -95,6 +108,158 @@ async function settle(harness: Harness): Promise<void> {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Collecting and assigning
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+describe("task runner: weighted ranking", () => {
+	for (const mode of ["auto", "choose"] as const) {
+		test(`${mode} uses all ride criteria to rank accepted offers`, async (context) => {
+			const harness = await seededHarness(new WeightedRanking());
+			context.after(() => harness.runner.stop());
+			const { spaces } = harness;
+			const taskId = taskIdFor(`weighted${mode}`);
+			spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId, mode)));
+			await settle(harness);
+
+			// Equal pickup ETAs leave price and trip time to decide the winner.
+			const expensive = rideOffer(taskId, 120);
+			assert.ok(expensive.payload);
+			const expensivePayload = {
+				...expensive.payload,
+				price: { amountMinor: 2_000, currency: "USD" },
+			};
+			expensive.payload = expensivePayload;
+			const cheap = rideOffer(taskId, 120);
+			assert.ok(cheap.payload);
+			const cheapPayload = {
+				...cheap.payload,
+				price: { amountMinor: 1_000, currency: "USD" },
+				tripDurationSeconds: 900,
+			};
+			cheap.payload = cheapPayload;
+			spaces.pushOffer(created(TAXI_ONE, "o1", expensive));
+			spaces.pushOffer(created(TAXI_TWO, "o2", cheap));
+			await settle(harness);
+
+			if (mode === "auto") {
+				assert.equal(spaces.phaseOf(taskId), "assigned");
+				assert.equal(spaces.assignments.get(taskId)?.agent, TAXI_TWO);
+			} else {
+				assert.equal(spaces.phaseOf(taskId), "awaitingSelection");
+				assert.deepEqual(
+					spaces
+						.lastState(taskId)
+						?.options?.map(({ optionId, agent, score }) => ({
+							optionId,
+							agent,
+							score,
+						})),
+					[
+						{ optionId: "option-2", agent: TAXI_TWO, score: 900 },
+						{ optionId: "option-1", agent: TAXI_ONE, score: 600 },
+					],
+				);
+			}
+		});
+	}
+
+	test("auto assigns the first arrival when real weighted scores tie", async (context) => {
+		const harness = await seededHarness(new WeightedRanking());
+		context.after(() => harness.runner.stop());
+		const { spaces } = harness;
+		const taskId = taskIdFor("weightedtie");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await settle(harness);
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 120)));
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 120)));
+		await settle(harness);
+		assert.equal(spaces.phaseOf(taskId), "assigned");
+		assert.equal(spaces.assignments.get(taskId)?.agent, TAXI_TWO);
+	});
+
+	test("a ranking that throws ends the task as failed instead of leaving it collecting", async (context) => {
+		const failingMatching: MatchingEngine = {
+			rank: async () => {
+				throw new RankingInputError(
+					"Scoring criteria must have positive total weight",
+				);
+			},
+		};
+		const harness = await seededHarness(failingMatching);
+		context.after(() => harness.runner.stop());
+		const { spaces } = harness;
+		const taskId = taskIdFor("rankingfails");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await settle(harness);
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 120)));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 300)));
+		await harness.runner.settled();
+
+		// The requester sees the end phase, the dispatches close and the error is reported
+		assert.equal(spaces.phaseOf(taskId), "failed");
+		assert.deepEqual(spaces.closedDispatches, [`${DOWNTOWN_FEED} ${taskId}`]);
+		assert.equal(harness.errors.length, 1);
+		assert.ok(harness.errors[0] instanceof RankingInputError);
+		assert.equal(harness.clock.pendingTimers, 0);
+	});
+
+	test("the task still fails when reporting the ranking error throws", async (context) => {
+		const rankingError = new RankingInputError("Invalid scoring criteria");
+		const reportingError = new Error("Could not report ranking error");
+		const failingMatching: MatchingEngine = {
+			rank: async () => {
+				throw rankingError;
+			},
+		};
+		const harness = await seededHarness(failingMatching, (error) => {
+			if (error === rankingError) {
+				throw reportingError;
+			}
+		});
+		context.after(() => harness.runner.stop());
+		const { spaces, stores } = harness;
+		const taskId = taskIdFor("rankreport");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await settle(harness);
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 120)));
+		await settle(harness);
+
+		await advance(harness, 30_000);
+
+		assert.equal((await stores.tasks.get(taskId))?.state.phase, "failed");
+		assert.equal(spaces.phaseOf(taskId), "failed");
+		assert.deepEqual(spaces.closedDispatches, [`${DOWNTOWN_FEED} ${taskId}`]);
+		assert.deepEqual(harness.errors, [rankingError, reportingError]);
+		assert.equal(harness.clock.pendingTimers, 0);
+	});
+
+	test("the ranking error is still reported when storing the failed phase fails", async (context) => {
+		const rankingError = new RankingInputError("Invalid scoring criteria");
+		const storageError = new Error("database offline");
+		const failingMatching: MatchingEngine = {
+			rank: async () => {
+				throw rankingError;
+			},
+		};
+		const harness = await seededHarness(failingMatching);
+		context.after(() => harness.runner.stop());
+		const { spaces, stores } = harness;
+		const put = stores.tasks.put.bind(stores.tasks);
+		stores.tasks.put = async (task) => {
+			if (task.state.phase === "failed") {
+				throw storageError;
+			}
+			await put(task);
+		};
+		const taskId = taskIdFor("rankstore");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await settle(harness);
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 120)));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 300)));
+		await harness.runner.settled();
+
+		// Both reach onError: the ranking error first, then the failed write
+		assert.deepEqual(harness.errors, [rankingError, storageError]);
+	});
+});
 
 describe("task runner: auto mode", () => {
 	test("dispatches, ends early once both taxis answered, and assigns the best offer", async () => {
