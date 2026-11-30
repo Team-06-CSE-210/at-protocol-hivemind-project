@@ -17,6 +17,7 @@ import type {
 	TaskState,
 	TypedObject,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import {
 	requestIntakeSpaceRef,
 	SPACE_TYPES,
@@ -128,18 +129,18 @@ test("submitRequest rejects a task type the coordinator does not support", async
 	assert.equal(writes.length, 0);
 });
 
-const REQUEST = "com.hivemind-network.requester.request";
-const STATE = "com.hivemind-network.coordinator.taskState";
-const ASSIGNMENT = "com.hivemind-network.coordinator.assignment";
-const PROGRESS = "com.hivemind-network.agent.progress";
-const SELECTION = "com.hivemind-network.requester.selection";
+const REQUEST = hivemind.requester.request.$nsid;
+const STATE = hivemind.coordinator.taskState.$nsid;
+const ASSIGNMENT = hivemind.coordinator.assignment.$nsid;
+const PROGRESS = hivemind.agent.progress.$nsid;
+const SELECTION = hivemind.requester.selection.$nsid;
 const payload = rideRequest(taskIdFor("test")).payload;
 const timestamp = () => l.toDatetimeString(new Date());
 
-test("keeps retrying task-space access beyond the former ten-second window", async (t) => {
+// The coordinator repeats a failed task-space write until it lands (ADR-007), so access can come
+// late; the handle keeps trying, at most once per maxRetryDelayMs (1 s)
+test("keeps retrying task-space access until the coordinator grants it", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
-	let elapsedMs = 0;
-	t.mock.method(performance, "now", () => elapsedMs);
 
 	const gateway = new LocalSimGateway(new AtProtocolNetwork(), RIDER);
 	t.mock.method(gateway, "putSpaceRecord", async () => {});
@@ -161,7 +162,6 @@ test("keeps retrying task-space access beyond the former ten-second window", asy
 
 	for (let attempt = 0; attempt < 12; attempt += 1) {
 		await setImmediate();
-		elapsedMs += 1_000;
 		t.mock.timers.tick(1_000);
 	}
 	await setImmediate();
@@ -247,7 +247,7 @@ async function startRide(t: TestContext, mode: "auto" | "choose") {
 	const rider = new LocalSimGateway(network, RIDER);
 	const taxi = new LocalSimGateway(network, TAXI_ONE);
 	const other = new LocalSimGateway(network, TAXI_TWO);
-	network.registerService(`${COORDINATOR}#hivemind_coordinator`, {
+	network.registerService(coordinatorServiceId(COORDINATOR), {
 		checkUserAccess: async (_space, did, access) =>
 			did === RIDER && access === "write",
 		procedures: {
