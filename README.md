@@ -11,7 +11,7 @@
 | `services/` | swappable parts the coordinator calls: `matching_service/`, `routing_service/`, `space_service/`, `payment_service/` (see `services/_services.md`) |
 | `hivemind_sdk/` | the SDK requesters, agents and organizations use to take part |
 | `demo/` | the autonomous taxi demo |
-| `view/` | empty so far |
+| `view/` | the demo's map: Next.js (React) and Leaflet, fed by the demo runner (see `view/_view.md`) |
 | `tests/` | tests, in folders named after what they test |
 | `scripts/` | build scripts (`build_lexicons.ts`) and identity tools (`generate_attestation_key.ts`, `did_document.ts`) |
 | `docs/` | decisions (`ADR.md`), conventions, the style sheet, glossary |
@@ -152,7 +152,7 @@ What happens next (`core/coordinator/_coordinator.md`, How a task runs):
 
 The rider follows all of this through the task handle that `request()` returned: `onState` (collecting, then the ranked options in choose mode, assigned, completed), `onAssignment` and `onProgress`; in choose mode it picks an option with `select` (`hivemind_sdk/_hivemind_sdk.md`, Requests and task handles).
 
-A map in `view/` (empty so far) will show the zones and the moving taxis; `TaxiBehavior` already reports every position (`onMove`).
+The map in `view/` shows the zones, the moving taxis, the ride as the rider's app sees it and every protocol step; it follows the demo runner's event stream (`view/_view.md`).
 
 ### 12. Stop
 
@@ -167,7 +167,7 @@ Press Ctrl+C in each terminal, starting with the fleet, then the coordinator, th
 | demo setup (accounts, zone) | steps 7, 8 | not started |
 | `hivemind_sdk/` | steps 9, 10, 11 | onboarding (`HivemindOrganization`, `HivemindAgent.publishProfile`), offers (`HivemindAgent.start`) and the requester client with its task handle (`HivemindRequester`) exist; missing are feed declarations (K2) and assignment handling with an `AttestationVerifier` (K5) |
 | demo runner | steps 7 to 11 | `npm run demo` runs them on the in-memory network (`demo/autonomous_taxi/`); on the local PDS it needs the coordinator's local configuration (C2) |
-| `view/` | step 11 | empty |
+| `view/` | step 11 | shows the ride from `npm run demo`; following a ride on the local PDS comes with the demo runner there |
 
 ## Keys and passwords
 
