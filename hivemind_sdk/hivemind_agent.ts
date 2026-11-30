@@ -8,6 +8,7 @@ import type {
 } from "../core/protocol/interfaces/internal/atproto_gateway.js";
 import type {
 	AgentBehavior,
+	AgentClient,
 	AgentClientOptions,
 } from "../core/protocol/interfaces/internal/client_lib.js";
 import type {
@@ -34,6 +35,9 @@ import {
 // The offer portion of AgentClient (K4): follow feed spaces, ask the operator's behavior once
 // per task, and write its answer into the coordinator's offer intake. Onboarding and assignment
 // execution plug in separately. Only AtprotoGateway is used, so either implementation fits.
+
+// Record key of the agent's profile: one profile per agent (agent/profile.json, key literal:self)
+const PROFILE_RKEY = "self";
 
 export interface AgentOfferRouterDependencies {
 	// Use the agent's account to follow feeds and write or withdraw an offer
@@ -397,22 +401,52 @@ export class AgentOfferRouter {
 	}
 }
 
-export class HivemindAgent {
-	constructor(private readonly options: AgentClientOptions) {}
+// The agent's side of Hivemind (AgentClient, client_lib.ts): its public profile for onboarding
+// (K1) and its answers to dispatches through AgentOfferRouter (K4). Verifying and carrying out
+// assignments (K5) plugs in here later.
+export class HivemindAgent implements AgentClient {
+	private readonly router: AgentOfferRouter;
 
-	async start(): Promise<void> {
-		const { gateway, profile } = this.options;
+	constructor(private readonly options: AgentClientOptions) {
+		const { gateway, coordinator, profile, behavior, onError, now } = options;
+		this.router = new AgentOfferRouter({
+			gateway,
+			coordinator,
+			feeds: profile.feeds ?? [],
+			behavior,
+			onError: (error) => onError(error),
+			now,
+		});
+	}
+
+	// Publish or replace the public profile (rkey self) that the coordinator indexes
+	// -> the operator can enroll the agent once it is published: enrollment checks that it names
+	//    the operator (com.hivemind-network.coordinator.register, role agent)
+	async publishProfile(): Promise<AtUri> {
+		const { gateway, profile, now } = this.options;
 		const collection = hivemind.agent.profile.$nsid;
 		const record = hivemind.agent.profile.main.parse({
 			...profile,
 			$type: collection,
-			createdAt: l.toDatetimeString(new Date()),
+			createdAt: l.toDatetimeString(now?.() ?? new Date()),
 		});
-
-		await gateway.putRecord(
+		return gateway.putRecord(
 			collection,
-			"self",
+			PROFILE_RKEY,
 			l.asUnknown$TypedObject(record),
 		);
+	}
+
+	// Publish the profile, then follow the feeds it lists and answer their dispatches
+	// -> rejects if a feed space cannot be followed, e.g. before the operator enrolled the agent;
+	//    the profile is published first either way, so enrollment can go ahead
+	async start(): Promise<void> {
+		await this.publishProfile();
+		await this.router.start();
+	}
+
+	// Stop following the feeds and wait for answers already being written
+	async stop(): Promise<void> {
+		await this.router.stop();
 	}
 }

@@ -22,7 +22,6 @@ import {
 	START,
 	TAXI_ONE,
 } from "../coordinator/fixtures.js";
-import { eventually } from "../gateway/gateway_contract.js";
 
 test("an active operator can enroll an agent after its profile is published and indexed", async (t) => {
 	const network = new AtProtocolNetwork();
@@ -63,6 +62,7 @@ test("an active operator can enroll an agent after its profile is published and 
 		taskTypes: ["com.hivemind-network.mobility.ride"],
 		feeds: [DOWNTOWN_FEED],
 	};
+	const agentErrors: unknown[] = [];
 	const agent = new HivemindAgent({
 		gateway: new LocalSimGateway(network, TAXI_ONE),
 		coordinator: COORDINATOR,
@@ -72,6 +72,7 @@ test("an active operator can enroll an agent after its profile is published and 
 			onDispatch: async () => ({ decision: "decline" }),
 			onAssignment: async () => {},
 		},
+		onError: (error) => agentErrors.push(error),
 	});
 
 	const initialRegistration = await organization.registerAsOperator();
@@ -82,23 +83,24 @@ test("an active operator can enroll an agent after its profile is published and 
 	await billing.applyPaymentEvent(OPERATOR, "paymentSucceeded");
 	assert.equal((await organization.registerAsOperator()).status, "active");
 
-	await agent.start();
+	// The profile comes first: enrollment checks that it names this operator
+	await agent.publishProfile();
 
-	// Check that the firehose indexed the profile before enrollment reads it.
-	await eventually(async () => {
-		const indexedProfile = await stores.publicIndex.getAgentProfile(TAXI_ONE);
-		assert.ok(indexedProfile);
-		assert.equal(indexedProfile.operator, profile.operator);
-		assert.deepEqual(indexedProfile.taskTypes, profile.taskTypes);
-		assert.deepEqual(indexedProfile.feeds, profile.feeds);
-	});
-
+	// Enrollment reads the profile from the agent's repo and indexes it, so it need not wait for
+	// the firehose
 	const agentRegistration = await organization.enrollAgent(TAXI_ONE);
 	assert.equal(agentRegistration.subject, TAXI_ONE);
 	assert.equal(agentRegistration.role, "agent");
 	assert.equal(agentRegistration.operator, OPERATOR);
 	assert.equal(agentRegistration.status, "active");
 	assert.deepEqual(await stores.participants.get(TAXI_ONE), agentRegistration);
+
+	const indexedProfile = await stores.publicIndex.getAgentProfile(TAXI_ONE);
+	assert.ok(indexedProfile);
+	assert.equal(indexedProfile.operator, profile.operator);
+	assert.deepEqual(indexedProfile.taskTypes, profile.taskTypes);
+	assert.deepEqual(indexedProfile.feeds, profile.feeds);
+	assert.deepEqual(agentErrors, []);
 });
 
 test("registration calls the coordinator through its service identifier, as PdsGateway requires", async () => {
