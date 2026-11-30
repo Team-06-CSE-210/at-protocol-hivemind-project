@@ -5,18 +5,37 @@ The main interface for building and simulating applications with the Hivemind pr
 | File | What it is | Status |
 | --- | --- | --- |
 | `hivemind_requester.ts` | `submitRequest(dependencies, payload, options)`: checks a request against the lexicon and its task type's module, writes it into the coordinator's request intake through the requester's own PDS, and returns the task ID and the record key. `RequesterClient` (register, request, task handle) builds on it. | `submitRequest` done; the rest is K3 (#22) and K6 (#40) |
-| `hivemind_organization.ts` | `OrganizationClient`: register as operator, enroll agents, declare feeds, manage private allowlists | empty: K1 (#37), K2 (#38) |
-| `hivemind_agent.ts` | `AgentOfferRouter`: follows the feeds listed in an agent's profile, asks `AgentBehavior.onDispatch`, writes offers and declines, and withdraws offers | offer routing implemented: K4 (#26); onboarding K1 (#37) and assignment handling K5 (#39) remain separate |
+| `hivemind_organization.ts` | `HivemindOrganization` (`OrganizationClient`): registers as operator and enrolls agents through the coordinator's `register` procedure; later declares feeds and manages private allowlists | registration done: K1 (#37); `declareFeed` and `setFeedMember` are K2 (#38) |
+| `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, and withdraws offers | profile and offers done: K1 (#37), K4 (#26); assignment handling is K5 (#39) |
 | `offer_routing_config.ts` | `OfferRoutingConfig`, `DEFAULT_OFFER_ROUTING_CONFIG`: bounded write retry count and delay | used by `AgentOfferRouter` |
+
+## Onboarding
+
+An agent can only follow feed spaces once its operator has enrolled it, and enrollment needs the
+agent's published profile, so onboarding runs in this order:
+
+1. `organization.registerAsOperator()` returns `pendingPayment`; once billing reports a payment,
+   the same call returns `active`.
+2. `agent.publishProfile()` writes the agent's `agent.profile` (rkey `self`): its operator, task
+   types and feeds.
+3. `organization.enrollAgent(agentDid)`: the coordinator reads the profile from the agent's repo,
+   indexes it and checks that it names the operator; it rejects with `NotOperator` or
+   `OperatorMismatch` otherwise.
+4. `agent.start()` publishes the profile again and follows its feeds; before step 3 it rejects,
+   because the feed spaces refuse the agent.
+
+The SDK calls the coordinator at its service identifier, `coordinatorServiceId(coordinator)`
+(`did#hivemind_coordinator`, `core/protocol/protocol_config/coordinator_service.ts`), which
+`PdsGateway.callProcedure` requires. Registrations are checked with their lexicon.
 
 ## Offer routing
 
 `Feed space -> AgentOfferRouter -> offer intake -> AtprotoSpaces.watchOfferIntake -> TaskRunner.handleOfferChange`
 
-Create `AgentOfferRouter` with the agent's Gateway, coordinator DID, profile's feed declaration URIs,
-behavior and an `onError` callback, then call `start()`. The caller must first register the agent and
-its operator, publish the profile, and arrange access to the feed spaces. Those onboarding operations
-belong to K1. The router derives addresses with `feedSpaceRef` and `offerIntakeSpaceRef`.
+`HivemindAgent.start()` creates the router from its options: the agent's Gateway, the coordinator
+DID, the feed declaration URIs of its profile, the behavior and `onError`. The router can also be
+used on its own, after the onboarding above. It derives addresses with `feedSpaceRef` and
+`offerIntakeSpaceRef`.
 
 The router accepts only coordinator-authored dispatches, validates their envelopes with generated
 lexicons, and asks the behavior once per task. Duplicate feed deliveries share the same decision.
