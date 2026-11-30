@@ -11,7 +11,7 @@ Stack: Next.js (React) with Leaflet through `react-leaflet`. The page is rendere
 | `components/demo_view.tsx` | Follows the event stream and lays out the page: status line, map, sidebar |
 | `components/demo_map.tsx` | The Leaflet map: zones (circle or polygon, public dashed, private dotted), taxis, pickup, destination, and the serving taxi's course |
 | `components/ride_panel.tsx` | The rider app: the ride's steps, ranked options in choose mode, the assigned taxi's latest progress |
-| `components/protocol_steps.tsx` | The protocol steps, newest last |
+| `components/protocol_steps.tsx` | The protocol steps, newest last: records and calls, timings (in grey) and anomalies (marked), from the coordinator's protocol log; the sidebar counts the anomalies above them |
 | `library/demo_state.ts` | The map's state, built from the events by one reducer |
 | `view_config.ts` | `ViewConfig`: event stream URL, kept steps, start view, map tiles |
 

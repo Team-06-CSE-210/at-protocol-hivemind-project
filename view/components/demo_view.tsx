@@ -83,8 +83,17 @@ export default function DemoView() {
 					>
 						<h2 id="protocol-heading">On the protocol</h2>
 						<p className="panel-note">
-							Every record and call, seen with the coordinator's access. Only
-							the demo sees all of it.
+							Every record and call, the task's timings and any broken rule,
+							from the coordinator's protocol log. Only the demo sees all of it.
+						</p>
+						<p
+							className={
+								state.anomalies > 0 ? "anomaly-count is-bad" : "anomaly-count"
+							}
+						>
+							{state.anomalies === 0
+								? "No anomalies"
+								: `${state.anomalies} anomal${state.anomalies === 1 ? "y" : "ies"}`}
 						</p>
 						<ProtocolSteps steps={state.steps} />
 					</section>

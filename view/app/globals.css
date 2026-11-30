@@ -180,3 +180,26 @@ body {
 	color: #546872;
 	white-space: nowrap;
 }
+
+/* Protocol steps: timings quieter, anomalies marked */
+
+.protocol-steps li.step-timing {
+	color: #6b7280;
+	font-style: italic;
+}
+
+.protocol-steps li.step-anomaly {
+	color: #9a3412;
+	background: #fff7ed;
+}
+
+.anomaly-count {
+	margin-bottom: 6px;
+	color: #166534;
+	font-size: 13px;
+}
+
+.anomaly-count.is-bad {
+	color: #9a3412;
+	font-weight: 600;
+}

@@ -25,6 +25,8 @@ export interface DemoState {
 	steps: ListedStep[];
 	// Key of the next step that arrives
 	nextStepKey: number;
+	// Anomalies on the protocol: in the snapshot's steps, and every one since
+	anomalies: number;
 }
 
 export const EMPTY_DEMO_STATE: DemoState = {
@@ -32,6 +34,7 @@ export const EMPTY_DEMO_STATE: DemoState = {
 	taxis: [],
 	steps: [],
 	nextStepKey: 0,
+	anomalies: 0,
 };
 
 // Apply one event. A snapshot replaces everything, so a reconnect starts from the runner's state.
@@ -47,7 +50,14 @@ export function applyDemoEvent(
 			const listed = steps
 				.slice(-maxSteps)
 				.map((step, key) => ({ ...step, key }));
-			return { zones, taxis, ride, steps: listed, nextStepKey: listed.length };
+			return {
+				zones,
+				taxis,
+				ride,
+				steps: listed,
+				nextStepKey: listed.length,
+				anomalies: steps.filter(({ kind }) => kind === "anomaly").length,
+			};
 		}
 		case "taxiMoved":
 			return {
@@ -66,6 +76,7 @@ export function applyDemoEvent(
 					{ ...event.step, key: state.nextStepKey },
 				].slice(-maxSteps),
 				nextStepKey: state.nextStepKey + 1,
+				anomalies: state.anomalies + (event.step.kind === "anomaly" ? 1 : 0),
 			};
 	}
 }
