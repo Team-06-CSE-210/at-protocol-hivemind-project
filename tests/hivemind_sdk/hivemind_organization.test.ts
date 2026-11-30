@@ -13,12 +13,18 @@ import type { AgentClientOptions } from "../../core/protocol/interfaces/internal
 import type { RegisterInput } from "../../core/protocol/interfaces/internal/coordinator_api.js";
 import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import { HivemindAgent } from "../../hivemind_sdk/hivemind_agent.js";
-import { HivemindOrganization } from "../../hivemind_sdk/hivemind_organization.js";
+import {
+	FeedDeclarationError,
+	HivemindOrganization,
+} from "../../hivemind_sdk/hivemind_organization.js";
 import {
 	COORDINATOR,
 	DOWNTOWN_FEED,
 	FakeSpaceService,
+	FEED_OWNER,
+	feedDeclaration,
 	OPERATOR,
+	PRIVATE_FEED,
 	START,
 	TAXI_ONE,
 } from "../coordinator/fixtures.js";
@@ -152,4 +158,95 @@ test("rejects an answer from the coordinator that is not a registration", async 
 	});
 
 	await assert.rejects(organization.registerAsOperator(), /status/);
+});
+
+// The feed owner's view of K2: declare a zone, and the coordinator's indexer turns it into a feed
+// with its own feed space
+test("a declared feed is indexed by the coordinator and gets its feed space", async (t) => {
+	const network = new AtProtocolNetwork();
+	const stores = createMemoryStores(COORDINATOR);
+	const spaces = new FakeSpaceService();
+	const indexer = new PublicIndexer({
+		gateway: new LocalSimGateway(network, COORDINATOR),
+		publicIndex: stores.publicIndex,
+		spaces,
+	});
+	await indexer.start();
+	t.after(() => indexer.stop());
+	const owner = new HivemindOrganization({
+		gateway: new LocalSimGateway(network, FEED_OWNER),
+		coordinator: COORDINATOR,
+	});
+	const { $type, createdAt, ...draft } = feedDeclaration();
+
+	const uri = await owner.declareFeed("downtown", draft);
+	assert.equal(
+		uri,
+		`at://${FEED_OWNER}/com.hivemind-network.feed.declaration/downtown`,
+	);
+	// The firehose delivers on a later turn of the event loop
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	await indexer.settled();
+	const feeds = await stores.publicIndex.listFeeds();
+	assert.deepEqual(
+		feeds.map((feed) => feed.uri),
+		[uri],
+	);
+	assert.deepEqual([...spaces.feedSpaces], [uri]);
+
+	// Declaring it again under the same key updates the feed instead of adding one
+	await owner.declareFeed("downtown", { ...draft, answerWindowMs: 20_000 });
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	await indexer.settled();
+	const [updated] = await stores.publicIndex.listFeeds();
+	assert.equal(updated.declaration.answerWindowMs, 20_000);
+	assert.equal((await stores.publicIndex.listFeeds()).length, 1);
+});
+
+test("declareFeed refuses a declaration for another coordinator or one its lexicon refuses", async () => {
+	const written: unknown[] = [];
+	const gateway = {
+		putRecord: async (...args: unknown[]) => {
+			written.push(args);
+			return "at://unused";
+		},
+	} as unknown as AtprotoGateway;
+	const owner = new HivemindOrganization({ gateway, coordinator: COORDINATOR });
+	const { $type, createdAt, ...draft } = feedDeclaration();
+
+	await assert.rejects(
+		owner.declareFeed("downtown", {
+			...draft,
+			coordinator: "did:example:other-coordinator",
+		}),
+		FeedDeclarationError,
+	);
+	await assert.rejects(
+		owner.declareFeed("downtown", { ...draft, taskTypes: undefined } as never),
+	);
+	assert.deepEqual(written, []);
+});
+
+test("setFeedMember calls the coordinator's setFeedMember with the allowlist entry", async () => {
+	const calls: Array<{ service: string; method: string; input: unknown }> = [];
+	const gateway = {
+		callProcedure: async (service: string, method: string, input: unknown) => {
+			calls.push({ service, method, input });
+			return undefined;
+		},
+	} as unknown as AtprotoGateway;
+	const owner = new HivemindOrganization({ gateway, coordinator: COORDINATOR });
+
+	await owner.setFeedMember({
+		feed: PRIVATE_FEED,
+		subject: TAXI_ONE,
+		allowed: true,
+	});
+	assert.deepEqual(calls, [
+		{
+			service: `${COORDINATOR}#hivemind_coordinator`,
+			method: "com.hivemind-network.coordinator.setFeedMember",
+			input: { feed: PRIVATE_FEED, subject: TAXI_ONE, allowed: true },
+		},
+	]);
 });
