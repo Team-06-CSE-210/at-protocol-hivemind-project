@@ -366,7 +366,7 @@ describe("coordinator identity: published with a PLC update", () => {
 
 	// Agent registration reads the agent's profile from its repository, which this server's stub
 	// gateway cannot; the operator and agent registrations go straight into the store instead.
-	// What is tested is the PDS asking the coordinator, and the offer reaching its watch.
+	// What is tested is the PDS asking the coordinator, and the record reaching whoever watches.
 	async function admitAgent(operator: Did, agent: Did): Promise<void> {
 		const registeredAt = l.toDatetimeString(new Date());
 		await stores.participants.put({
@@ -452,22 +452,8 @@ describe("coordinator identity: published with a PLC update", () => {
 		const taxi = await createAccount(local, "taxi");
 		const outsider = await createAccount(local, "outsider");
 
-		// 1. The facts the coordinator decides feed access on, put straight into its store: agent
-		//    registration reads the agent's profile, which this server's stub gateway cannot
-		const registeredAt = l.toDatetimeString(new Date());
-		await stores.participants.put({
-			subject: owner.assertDid,
-			role: "operator",
-			status: "active",
-			registeredAt,
-		});
-		await stores.participants.put({
-			subject: taxi.assertDid,
-			role: "agent",
-			status: "active",
-			operator: owner.assertDid,
-			registeredAt,
-		});
+		// 1. The facts the coordinator decides feed access on, put straight into its store
+		await admitAgent(owner.assertDid, taxi.assertDid);
 		const feed: AtUri = `at://${owner.assertDid}/com.hivemind-network.feed.declaration/downtown`;
 		await stores.publicIndex.apply(
 			created(owner.assertDid, "downtown", {

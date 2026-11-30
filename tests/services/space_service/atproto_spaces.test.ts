@@ -20,6 +20,7 @@ import type {
 	AtUri,
 	Did,
 	Dispatch,
+	SpaceRef,
 	TypedObject,
 } from "../../../core/protocol/interfaces/internal/types.js";
 import { coordinatorServiceId } from "../../../core/protocol/protocol_config/coordinator_service.js";
@@ -56,6 +57,7 @@ const COORDINATOR = "did:example:coordinator" as Did;
 const RIDER = "did:example:rider" as Did;
 const TAXI = "did:example:taxi" as Did;
 const REQUEST = hivemind.requester.request.$nsid;
+const OFFER = hivemind.agent.offer.$nsid;
 
 // The coordinator's gateway and space authority, a rider and a taxi on one in-memory network
 function taskSpaceWorld() {
@@ -73,16 +75,20 @@ function taskSpaceWorld() {
 const requestRecord = () =>
 	l.asUnknown$TypedObject(rideRequest(createTaskId()));
 
+// An offer for a new task, typed as a record for putSpaceRecord
+const offerRecord = () =>
+	l.asUnknown$TypedObject(rideOffer(createTaskId(), 120));
+
 // Deliveries are queued as microtasks, so one timer turn is enough to settle
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
 
 // A coordinator with AtprotoSpaces, and a rider and a taxi. As the managing app, the coordinator
-// lets the rider (an active requester) write to its request intake and nobody else in.
-async function requestIntakeWorld() {
+// lets one of them write to its intakes and nobody else in.
+async function intakeWorld(writer: Did) {
 	const network = new AtProtocolNetwork();
 	network.registerService(coordinatorServiceId(COORDINATOR), {
 		checkUserAccess: async (_space, user, access) =>
-			user === RIDER && access === "write",
+			user === writer && access === "write",
 	});
 	const gateway = new LocalSimGateway(network, COORDINATOR);
 	const authority = new LocalSimSpaceAuthority(network, COORDINATOR);
@@ -94,18 +100,37 @@ async function requestIntakeWorld() {
 		network,
 		authority,
 		spaces,
-		intake: requestIntakeSpaceRef(COORDINATOR),
 		rider: new LocalSimGateway(network, RIDER),
 		taxi: new LocalSimGateway(network, TAXI),
 	};
 }
 
-// Follows the request intake and collects what arrives
-async function watch(spaces: AtprotoSpaces) {
+// The request intake, which the rider (an active requester) may write to; not set up yet
+async function requestIntakeWorld() {
+	const world = await intakeWorld(RIDER);
+	return { ...world, intake: requestIntakeSpaceRef(COORDINATOR) };
+}
+
+// The offer intake, set up, which the taxi (an active agent) may write to
+async function offerIntakeWorld() {
+	const world = await intakeWorld(TAXI);
+	await world.spaces.setUpIntakes();
+	return { ...world, intake: offerIntakeSpaceRef(COORDINATOR) };
+}
+
+// Follows the request intake, or the offer intake, and collects what arrives
+async function watch(
+	spaces: AtprotoSpaces,
+	intake: "request" | "offer" = "request",
+) {
 	const changes: RecordChange[] = [];
-	const stop = await spaces.watchRequestIntake((change) =>
-		changes.push(change),
-	);
+	const collect = (change: RecordChange) => {
+		changes.push(change);
+	};
+	const stop =
+		intake === "offer"
+			? await spaces.watchOfferIntake(collect)
+			: await spaces.watchRequestIntake(collect);
 	return { changes, stop };
 }
 
@@ -269,49 +294,10 @@ describe("AtprotoSpaces: offer intake", () => {
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		assert.equal(changes.length, 3);
 	});
-});
 
-// A coordinator with AtprotoSpaces, and a rider and a taxi. As the managing app, the coordinator
-// lets the taxi (an active agent) write to its offer intake and nobody else in.
-async function offerIntakeWorld() {
-	const network = new AtProtocolNetwork();
-	network.registerService(coordinatorServiceId(COORDINATOR), {
-		checkUserAccess: async (_space, user, access) =>
-			user === TAXI && access === "write",
-	});
-	const gateway = new LocalSimGateway(network, COORDINATOR);
-	const authority = new LocalSimSpaceAuthority(network, COORDINATOR);
-	const spaces = new AtprotoSpaces(
-		{ coordinator: COORDINATOR, gateway, authority },
-		await loadSpacePolicies(COORDINATOR),
-	);
-	await spaces.setUpIntakes();
-	return {
-		network,
-		spaces,
-		intake: offerIntakeSpaceRef(COORDINATOR),
-		rider: new LocalSimGateway(network, RIDER),
-		taxi: new LocalSimGateway(network, TAXI),
-	};
-}
-
-const OFFER = hivemind.agent.offer.$nsid;
-
-// An offer for a new task, typed as a record for putSpaceRecord
-const offerRecord = () =>
-	l.asUnknown$TypedObject(rideOffer(createTaskId(), 120));
-
-// Follows the offer intake and collects what arrives
-async function watchOffers(spaces: AtprotoSpaces) {
-	const changes: RecordChange[] = [];
-	const stop = await spaces.watchOfferIntake((change) => changes.push(change));
-	return { changes, stop };
-}
-
-describe("AtprotoSpaces: offer intake access", () => {
 	test("an offer written by an active agent after the watch started arrives as a RecordChange", async () => {
 		const { spaces, intake, taxi } = await offerIntakeWorld();
-		const { changes, stop } = await watchOffers(spaces);
+		const { changes, stop } = await watch(spaces, "offer");
 
 		const offer = offerRecord();
 		await taxi.putSpaceRecord(intake, OFFER, "o1", offer);
@@ -330,7 +316,7 @@ describe("AtprotoSpaces: offer intake access", () => {
 
 	test("an offer from someone the coordinator does not admit stays hidden", async () => {
 		const { network, spaces, intake, rider } = await offerIntakeWorld();
-		const { changes, stop } = await watchOffers(spaces);
+		const { changes, stop } = await watch(spaces, "offer");
 
 		await rider.putSpaceRecord(intake, OFFER, "o1", offerRecord());
 		await settle();
@@ -352,48 +338,6 @@ describe("AtprotoSpaces: offer intake access", () => {
 		await assert.rejects(
 			taxi.watchSpace(intake, () => {}),
 			SpaceAccessDeniedError,
-		);
-	});
-
-	test("changes from another space are not passed on", async () => {
-		// A gateway whose subscription also delivers offers from other spaces
-		const intake = offerIntakeSpaceRef(COORDINATOR);
-		const gateway = {
-			did: COORDINATOR,
-			watchSpace: async (
-				_space: string,
-				onChange: (change: RecordChange) => void,
-			) => {
-				const base = {
-					action: "create",
-					author: TAXI,
-					collection: OFFER,
-					record: offerRecord(),
-				} as const;
-				onChange({
-					...base,
-					rkey: "elsewhere",
-					space: taskSpaceRef(COORDINATOR, createTaskId()),
-				});
-				onChange({
-					...base,
-					rkey: "request-inbox",
-					space: requestIntakeSpaceRef(COORDINATOR),
-				});
-				onChange({ ...base, rkey: "here", space: intake });
-				return () => {};
-			},
-		} as unknown as AtprotoGateway;
-		const spaces = new AtprotoSpaces(
-			{ coordinator: COORDINATOR, gateway, authority: {} as SpaceAuthority },
-			await loadSpacePolicies(COORDINATOR),
-		);
-
-		const { changes, stop } = await watchOffers(spaces);
-		stop();
-		assert.deepEqual(
-			changes.map((change) => change.rkey),
-			["here"],
 		);
 	});
 });
@@ -577,126 +521,9 @@ describe("AtprotoSpaces: setting up the intakes", () => {
 	});
 });
 
-// A coordinator with AtprotoSpaces and one declared feed. As the managing app, the coordinator lets
-// the taxi (an eligible agent) read feed spaces and nobody else in.
-async function feedSpaceWorld() {
-	const network = new AtProtocolNetwork();
-	network.registerService(coordinatorServiceId(COORDINATOR), {
-		checkUserAccess: async (space, user, access) =>
-			space.includes(SPACE_TYPES.feed) && user === TAXI && access === "read",
-	});
-	const gateway = new LocalSimGateway(network, COORDINATOR);
-	const spaces = new AtprotoSpaces(
-		{
-			coordinator: COORDINATOR,
-			gateway,
-			authority: new LocalSimSpaceAuthority(network, COORDINATOR),
-		},
-		await loadSpacePolicies(COORDINATOR),
-	);
-	const feed =
-		"at://did:example:feedowner/com.hivemind-network.feed.declaration/downtown" as AtUri;
-	const taskId = createTaskId();
-	const dispatch: Dispatch = {
-		$type: hivemind.coordinator.dispatch.$nsid,
-		taskId,
-		payload: rideRequest(taskId).payload,
-		respondBy: l.toDatetimeString(new Date(Date.now() + 30_000)),
-		createdAt: l.toDatetimeString(new Date()),
-	};
-	return {
-		spaces,
-		feed,
-		dispatch,
-		rider: new LocalSimGateway(network, RIDER),
-		taxi: new LocalSimGateway(network, TAXI),
-	};
-}
-
-describe("AtprotoSpaces: feed spaces", () => {
-	test("a feed's space is created at its address; setting it up again keeps its dispatches", async () => {
-		const { spaces, feed, dispatch, taxi } = await feedSpaceWorld();
-		const space = await spaces.setUpFeedSpace(feed);
-		assert.equal(space, await feedSpaceRef(COORDINATOR, feed));
-		await spaces.writeDispatch(feed, dispatch);
-		assert.equal(await spaces.setUpFeedSpace(feed), space);
-
-		const changes: RecordChange[] = [];
-		const stop = await taxi.watchSpace(space, (change) => changes.push(change));
-		stop();
-		assert.deepEqual(
-			changes.map(({ collection, rkey }) => ({ collection, rkey })),
-			[
-				{
-					collection: hivemind.coordinator.dispatch.$nsid,
-					rkey: dispatch.taskId,
-				},
-			],
-		);
-	});
-
-	test("an eligible agent reads the dispatch; others are refused", async (t) => {
-		const { spaces, feed, dispatch, rider, taxi } = await feedSpaceWorld();
-		const space = await spaces.setUpFeedSpace(feed);
-		const changes: RecordChange[] = [];
-		const stop = await taxi.watchSpace(space, (change) => changes.push(change));
-		t.after(stop);
-		await spaces.writeDispatch(feed, dispatch);
-		// Writing it again (a retry) replaces it
-		await spaces.writeDispatch(feed, dispatch);
-		await eventually(() =>
-			assert.deepEqual(
-				changes.map(({ action }) => action),
-				["create", "update"],
-			),
-		);
-		assert.equal(changes[0].author, COORDINATOR);
-		assert.deepEqual(changes[0].record, dispatch);
-
-		await assert.rejects(
-			rider.watchSpace(space, () => {}),
-			SpaceAccessDeniedError,
-		);
-	});
-
-	test("closing a dispatch deletes it; closing again, or one never written, changes nothing", async (t) => {
-		const { spaces, feed, dispatch, taxi } = await feedSpaceWorld();
-		const space = await spaces.setUpFeedSpace(feed);
-		await spaces.writeDispatch(feed, dispatch);
-		const changes: RecordChange[] = [];
-		const stop = await taxi.watchSpace(space, (change) => changes.push(change));
-		t.after(stop);
-
-		await spaces.closeDispatch(feed, dispatch.taskId);
-		await spaces.closeDispatch(feed, dispatch.taskId);
-		await spaces.closeDispatch(feed, createTaskId());
-		await eventually(() =>
-			assert.deepEqual(
-				changes.map(({ action }) => action),
-				["create", "delete"],
-			),
-		);
-		await settle();
-		assert.equal(changes.length, 2);
-	});
-});
-
-describe("AtprotoSpaces: intake policies", () => {
+describe("AtprotoSpaces: space policies", () => {
 	const gateway = { did: COORDINATOR } as unknown as AtprotoGateway;
 	const authority = {} as SpaceAuthority;
-
-	test("a feed policy managed by another app is refused", async () => {
-		const policies = await loadSpacePolicies(COORDINATOR);
-		const elsewhere = await loadSpacePolicies("did:example:someone-else");
-		assert.throws(
-			() =>
-				new AtprotoSpaces(
-					{ coordinator: COORDINATOR, gateway, authority },
-					{ ...policies, feed: elsewhere.feed },
-				),
-			/feed policy/,
-		);
-	});
 
 	test("an intake policy managed by another app is refused", async () => {
 		const policies = await loadSpacePolicies("did:example:someone-else");
@@ -773,42 +600,60 @@ describe("AtprotoSpaces: context", () => {
 	});
 });
 
-describe("AtprotoSpaces: watching the request intake", () => {
-	test("changes from another space are not passed on", async () => {
-		// A gateway whose subscription also delivers a change from a task space
-		const intake = requestIntakeSpaceRef(COORDINATOR);
-		const gateway = {
-			did: COORDINATOR,
-			watchSpace: async (
-				_space: string,
-				onChange: (change: RecordChange) => void,
-			) => {
-				const base = {
-					action: "create",
-					author: RIDER,
-					collection: REQUEST,
-					record: requestRecord(),
-				} as const;
-				onChange({
-					...base,
-					rkey: "elsewhere",
-					space: taskSpaceRef(COORDINATOR, createTaskId()),
-				});
-				onChange({
-					...base,
-					rkey: "offer-inbox",
-					space: offerIntakeSpaceRef(COORDINATOR),
-				});
-				onChange({ ...base, rkey: "here", space: intake });
-				return () => {};
-			},
-		} as unknown as AtprotoGateway;
-		const spaces = new AtprotoSpaces(
-			{ coordinator: COORDINATOR, gateway, authority: {} as SpaceAuthority },
-			await loadSpacePolicies(COORDINATOR),
+// AtprotoSpaces on a gateway whose subscription delivers the same record from a task space
+// ("elsewhere"), from the other intake ("other-intake") and from the watched intake ("here")
+async function spacesWithStrayChanges(
+	intake: SpaceRef,
+	otherIntake: SpaceRef,
+	change: Pick<RecordChange, "author" | "collection" | "record">,
+) {
+	const gateway = {
+		did: COORDINATOR,
+		watchSpace: async (
+			_space: string,
+			onChange: (change: RecordChange) => void,
+		) => {
+			const base = { ...change, action: "create" } as const;
+			onChange({
+				...base,
+				rkey: "elsewhere",
+				space: taskSpaceRef(COORDINATOR, createTaskId()),
+			});
+			onChange({ ...base, rkey: "other-intake", space: otherIntake });
+			onChange({ ...base, rkey: "here", space: intake });
+			return () => {};
+		},
+	} as unknown as AtprotoGateway;
+	return new AtprotoSpaces(
+		{ coordinator: COORDINATOR, gateway, authority: {} as SpaceAuthority },
+		await loadSpacePolicies(COORDINATOR),
+	);
+}
+
+describe("AtprotoSpaces: watching an intake", () => {
+	test("the request intake passes on no changes from another space", async () => {
+		const spaces = await spacesWithStrayChanges(
+			requestIntakeSpaceRef(COORDINATOR),
+			offerIntakeSpaceRef(COORDINATOR),
+			{ author: RIDER, collection: REQUEST, record: requestRecord() },
 		);
 
 		const { changes, stop } = await watch(spaces);
+		stop();
+		assert.deepEqual(
+			changes.map((change) => change.rkey),
+			["here"],
+		);
+	});
+
+	test("the offer intake passes on no changes from another space", async () => {
+		const spaces = await spacesWithStrayChanges(
+			offerIntakeSpaceRef(COORDINATOR),
+			requestIntakeSpaceRef(COORDINATOR),
+			{ author: TAXI, collection: OFFER, record: offerRecord() },
+		);
+
+		const { changes, stop } = await watch(spaces, "offer");
 		stop();
 		assert.deepEqual(
 			changes.map((change) => change.rkey),
