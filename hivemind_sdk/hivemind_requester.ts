@@ -365,8 +365,11 @@ export class RequesterTask implements TaskHandle {
 		// so only the caller can decide when it has seen enough and close this exceptional case.
 		if (state.phase === "cancelled" && state.assignedAgent !== undefined)
 			return;
+		// The assigned agent reports completed or failed; wait until that report has arrived. A task
+		// the coordinator failed before any assignment (ranking failed) has no report to wait for.
 		if (
 			(state.phase === "completed" || state.phase === "failed") &&
+			state.assignedAgent !== undefined &&
 			this.progress?.status !== state.phase
 		) {
 			return;

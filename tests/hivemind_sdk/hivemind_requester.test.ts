@@ -412,6 +412,23 @@ test("follows collecting, assignment and completion across separately synced wri
 	task.onProgress(({ status }) => assert.equal(status, "completed"));
 });
 
+// The coordinator ends a task as failed when it cannot rank the offers (task_lifecycle.md). No
+// agent was assigned, so no agent progress will ever arrive.
+test("stops following a task that failed before an agent was assigned", async (t) => {
+	const { task, space, stops, coordinator } = await startRide(t, "auto");
+	const phases: string[] = [];
+	task.onState(({ phase }) => phases.push(phase));
+
+	await writeRecord(coordinator, space, "self", {
+		$type: STATE,
+		phase: "failed",
+		updatedAt: timestamp(),
+	});
+	await setImmediate();
+	assert.deepEqual(phases, ["collecting", "failed"]);
+	assert.equal(stops.mock.callCount(), 1);
+});
+
 test("does not drop delayed progress when an assigned task is cancelled", async (t) => {
 	const { task, space, stops, coordinator, authority, taxi, terms } =
 		await startRide(t, "auto");
