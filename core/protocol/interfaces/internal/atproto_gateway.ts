@@ -57,10 +57,13 @@ export interface AtprotoGateway {
 	): Promise<void>;
 
 	// Following a space -> onChange called for every record already in it
-	// -> resolves after the initial replay has been delivered to onChange
+	// -> resolves once that first sync has reached onChange, so the caller knows the space's
+	//    current records right after awaiting it
+	// -> exception: with a revision store (PdsGatewayOptions.revisionStore), a writer synced
+	//    before a restart resumes from its stored revision, so its older records are not replayed
 	// -> later changes arrive in order per writer (not across writers); if a record changes
 	//    several times between two syncs, only its latest state may arrive
-	// -> returns SpaceAccessDeniedError if account may not read the space
+	// -> rejects with SpaceAccessDeniedError if the account may not read the space
 	// -> this method is used for notifying an agent that it did not win a task
 	// Further error msg deliverable by an authority: UserNotAuthorized, NotAuthorized, SpaceNotFound
 	watchSpace(
