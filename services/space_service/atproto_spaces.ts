@@ -74,6 +74,7 @@ export class AtprotoSpaces implements SpaceService {
 	private readonly gateway: AtprotoGateway;
 	private readonly authority: SpaceAuthority;
 
+	// Check the context and the policies up front; the constructor creates no space
 	constructor(
 		{ coordinator, gateway, authority }: AtprotoSpacesContext,
 		private readonly policies: AtprotoSpacePolicies,
@@ -95,6 +96,10 @@ export class AtprotoSpaces implements SpaceService {
 		this.gateway = gateway;
 		this.authority = authority;
 	}
+
+	// * * * * * * * * * * * * * * * * * *
+	// Intakes (S1, S2)
+	// * * * * * * * * * * * * * * * * * *
 
 	// Create the request intake and the offer intake if they do not exist yet.
 	// An intake that exists keeps the policy it was created with (see _space_service.md).
@@ -140,7 +145,8 @@ export class AtprotoSpaces implements SpaceService {
 		);
 	}
 
-	// Deliver existing and later offers to TaskRunner; it owns validation and collection rules
+	// Follow the offer intake: the offers already in it, then new, changed and deleted ones.
+	// TaskRunner validates the offers, checks the agents and the deadlines.
 	watchOfferIntake(
 		onChange: (change: RecordChange) => void,
 	): Promise<() => void> {
@@ -151,6 +157,7 @@ export class AtprotoSpaces implements SpaceService {
 		);
 	}
 
+	// Follow one intake and pass on its own collection only
 	private watchIntake(
 		space: SpaceRef,
 		collection: string,
@@ -163,6 +170,10 @@ export class AtprotoSpaces implements SpaceService {
 			}
 		});
 	}
+
+	// * * * * * * * * * * * * * * * * * *
+	// Feed spaces (S3)
+	// * * * * * * * * * * * * * * * * * *
 
 	// Create the space behind a feed declaration if it does not exist yet. Agents compute the same
 	// address from the declaration URI in their profile; who may read is the coordinator's answer
@@ -198,6 +209,11 @@ export class AtprotoSpaces implements SpaceService {
 		);
 	}
 
+	// * * * * * * * * * * * * * * * * * *
+	// Task spaces (S6)
+	// * * * * * * * * * * * * * * * * * *
+
+	// Create a task's space with its requester as a member who reads and writes (the selection)
 	async createTaskSpace(taskId: TaskId, requester: Did): Promise<SpaceRef> {
 		const space = taskSpaceRef(this.coordinator, taskId);
 
@@ -216,6 +232,7 @@ export class AtprotoSpaces implements SpaceService {
 		return space;
 	}
 
+	// Let the assigned agent into the task space, then write the assignment it acts on
 	async assign(taskId: TaskId, assignment: Assignment): Promise<void> {
 		const space = taskSpaceRef(this.coordinator, taskId);
 		const collection = hivemind.coordinator.assignment.$nsid;
@@ -233,6 +250,7 @@ export class AtprotoSpaces implements SpaceService {
 		);
 	}
 
+	// Write or replace the task's state, which the requester and the agent follow
 	async writeTaskState(taskId: TaskId, state: TaskState): Promise<void> {
 		const space = taskSpaceRef(this.coordinator, taskId);
 		const collection = hivemind.coordinator.taskState.$nsid;
@@ -245,6 +263,7 @@ export class AtprotoSpaces implements SpaceService {
 		);
 	}
 
+	// Follow a task space: the requester's selection and the agent's progress
 	watchTaskSpace(
 		taskId: TaskId,
 		onChange: (change: RecordChange) => void,
