@@ -49,11 +49,27 @@ export interface AgentClientOptions {
 	behavior: AgentBehavior;
 	/** Coordinators whose assignments this agent accepts. */
 	trustedCoordinators: Did[];
+	/** Failures in background work, e.g. a dispatch that could not be answered. */
+	onError(error: unknown): void;
+	/** Inject time for tests and simulations; defaults to the system clock. */
+	now?: () => Date;
 }
 
+/**
+ * Onboarding happens in this order: the agent publishes its profile, its operator enrolls it
+ * (`OrganizationClient.enrollAgent`, which checks that the profile names the operator), and then
+ * the agent starts. Feed spaces only let an enrolled agent in.
+ */
 export interface AgentClient {
-	/** Publish the profile, follow the feed spaces it lists and answer dispatches through the behavior. */
+	/** Publish or replace the agent's public profile (rkey `self`) and return its AT-URI. */
+	publishProfile(): Promise<AtUri>;
+	/**
+	 * Publish the profile, follow the feed spaces it lists and answer dispatches through the behavior.
+	 * Rejects if a feed space cannot be followed, e.g. before the operator enrolled the agent; the
+	 * profile is published first either way.
+	 */
 	start(): Promise<void>;
+	/** Stop following the feeds and wait for answers already being written. */
 	stop(): Promise<void>;
 }
 
@@ -62,6 +78,8 @@ export interface AgentClient {
 export interface RequesterClientOptions {
 	gateway: AtprotoGateway;
 	coordinator: Did;
+	/** Inject time for tests and simulations; defaults to the system clock. */
+	now?: () => Date;
 }
 
 export interface RequesterClient {
@@ -75,13 +93,25 @@ export interface RequesterClient {
 
 export interface TaskHandle {
 	readonly taskId: TaskId;
+	/** Resolves after the task space's first sync; rejects if following fails for a reason other than the space not being ready yet. */
+	readonly ready: Promise<void>;
 	/** Each listener returns a function that removes it. */
 	onState(listener: (state: TaskState) => void): () => void;
 	onAssignment(listener: (assignment: Assignment) => void): () => void;
 	onProgress(listener: (progress: AgentProgress) => void): () => void;
+	/**
+	 * Write `requester.selection` for one of the ranked options (choose mode). Rejects unless the task
+	 * awaits a selection, the option is one of its options and `selectBy` has not passed.
+	 */
 	select(optionId: string): Promise<void>;
 	/** Delete the request, which cancels the task. */
 	cancel(): Promise<void>;
+	/**
+	 * Stop following the task and release the space watch. Cached values remain available to new
+	 * listeners. The handle closes itself once the task ended and its last records arrived, except
+	 * a task cancelled after assignment, whose agent may still report progress.
+	 */
+	close(): void;
 }
 
 // Organization side (operators and feed owners)

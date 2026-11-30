@@ -21,6 +21,7 @@ import type {
 	TaskId,
 	TaskState,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import {
 	INTAKE_SPACE_KEY,
 	offerIntakeSpaceRef,
@@ -52,7 +53,7 @@ function assertCoordinatorManaged(
 	policy: SpacePolicy,
 	coordinator: Did,
 ): void {
-	const managingApp = `${coordinator}#hivemind_coordinator`;
+	const managingApp = coordinatorServiceId(coordinator);
 	if (
 		policy.$type !== "com.atproto.managedspace.policy" ||
 		policy.managingApp !== managingApp

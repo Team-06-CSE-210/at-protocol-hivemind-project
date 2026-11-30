@@ -10,7 +10,7 @@ The coordinator keeps the phase in `coordinator.taskState` (record key `self`) i
 
 | Phase | Entered when | Coordinator does | Leaves to |
 | --- | --- | --- | --- |
-| `collecting` | The coordinator reads a valid `requester.request` in the request intake space and at least one feed matches. | Creates the task space with the requester as member, writes `taskState`, writes one `coordinator.dispatch` per matched feed. | `awaitingSelection` (choose mode) or `assigned` (auto mode) once `respondBy` passes or every eligible agent has answered; `noOffers` if no offer was accepted or no agent that accepted is free. |
+| `collecting` | The coordinator reads a valid `requester.request` in the request intake space and at least one feed matches. | Creates the task space with the requester as member, writes `taskState`, writes one `coordinator.dispatch` per matched feed. | `awaitingSelection` (choose mode) or `assigned` (auto mode) once `respondBy` passes or every eligible agent has answered; `noOffers` if no offer was accepted or no agent that accepted is free; `failed` if the accepted offers cannot be ranked. |
 | `awaitingSelection` | Ranking is done in choose mode. | Writes the ranked `options` and `selectBy` into `taskState`, leaving out agents that hold another task. | `assigned` on a valid `requester.selection`; `noOffers` if no option's agent is free by then; `expired` once `selectBy` passes. |
 | `assigned` | The best offer (auto) or the selected one (choose) wins, from an agent that holds no other active task (see [One task per agent](#one-task-per-agent)). | Writes `coordinator.assignment`, adds the winning agent to the task space, clears `options`, sets `assignedAgent`, deletes all dispatches of the task. | `completed` or `failed` when the assigned agent writes `agent.progress` with that status. |
 
@@ -22,12 +22,13 @@ End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expir
 | `noOffers` | The answer window closed without an accepted offer, or every agent that accepted holds another task when the coordinator assigns. |
 | `expired` | Choose mode, and the requester did not select before `selectBy`. |
 | `cancelled` | The requester deleted its `requester.request` before an end phase. |
-| `completed`, `failed` | Reported by the assigned agent. |
+| `completed` | Reported by the assigned agent. |
+| `failed` | Reported by the assigned agent, or the coordinator could not rank the accepted offers (invalid criteria or feature values). |
 
 ## Deadlines
 
 - `respondBy` = dispatch time + the longest `answerWindowMs` among the matched feeds, capped by the request's `maxWaitMs`.
-- Collection ends early once every eligible agent has written an offer (accept or decline).
+- Collection ends early once every eligible agent has written an offer (accept or decline). A withdrawn (deleted) offer is no answer.
 - `selectBy` = ranking time + the coordinator's selection window (a coordinator setting, not part of the protocol).
 
 ## Who learns what
@@ -53,7 +54,7 @@ An agent holds at most one active task: from its assignment until the task reach
 - Auto mode: the best offer from an agent that is still free wins. Offers from agents busy with another task are skipped.
 - Choose mode: the options leave out agents that hold another task when ranking ends. If the selected agent has taken another task since, the next free option in ranked order is assigned instead.
 - With no free agent left, the task ends in `noOffers`.
-- An agent may offer on several tasks at once. Once it is assigned one, its other offers are skipped; it should also withdraw them, so the tasks they were for can close early.
+- An agent may offer on several tasks at once. Once it is assigned one, its other offers are skipped. It should also answer those tasks again with a decline (`declineReason` `busy`), which replaces its accept: a decline counts as an answer, so the tasks can close early. Deleting the offer instead only withdraws it, and the task then waits for the agent's answer until `respondBy`.
 
 ## Failed writes
 

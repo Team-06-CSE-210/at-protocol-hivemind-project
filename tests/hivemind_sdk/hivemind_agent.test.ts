@@ -2,9 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { l } from "@atproto/lex";
 import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
-import { SpaceAccessDeniedError } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
+import {
+	type RecordChange,
+	SpaceAccessDeniedError,
+} from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import type { OfferAnswer } from "../../core/protocol/interfaces/internal/client_lib.js";
-import type { AgentOffer } from "../../core/protocol/interfaces/internal/types.js";
+import type {
+	AgentOffer,
+	AtUri,
+} from "../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import {
 	feedKeyOf,
 	feedSpaceRef,
@@ -13,6 +20,7 @@ import {
 import {
 	AgentOfferRouter,
 	type AgentOfferRouterDependencies,
+	HivemindAgent,
 } from "../../hivemind_sdk/hivemind_agent.js";
 import {
 	agentProfile,
@@ -21,6 +29,7 @@ import {
 	DOWNTOWN_FEED,
 	FEED_OWNER,
 	feedDeclaration,
+	OPERATOR,
 	PRIVATE_FEED,
 	rideOffer,
 	START,
@@ -348,7 +357,7 @@ test("drops dispatches whose writer is not the configured coordinator", async (t
 	const world = await harness();
 	t.after(() => world.router.stop());
 	// Deliberately permit a rogue feed write to check the SDK's own author filter
-	world.network.registerService(`${COORDINATOR}#hivemind_coordinator`, {
+	world.network.registerService(coordinatorServiceId(COORDINATOR), {
 		checkUserAccess: async () => true,
 	});
 	await world.router.start();
@@ -662,4 +671,72 @@ test("forgets a task whose dispatch closes while the operator decides", async (t
 	await world.router.settled();
 	assert.equal(world.router.trackedTasks, 0);
 	assert.equal(world.sent.length, 0);
+});
+
+// HivemindAgent (AgentClient) on the same world: the taxi is already enrolled there
+function agentClient(
+	world: Awaited<ReturnType<typeof createOfferRoutingWorld>>,
+	feeds: AtUri[],
+	errors: unknown[],
+): HivemindAgent {
+	return new HivemindAgent({
+		gateway: world.taxi,
+		coordinator: COORDINATOR,
+		profile: {
+			displayName: "Taxi one",
+			operator: OPERATOR,
+			taskTypes: ["com.hivemind-network.mobility.ride"],
+			feeds,
+		},
+		trustedCoordinators: [COORDINATOR],
+		behavior: {
+			onDispatch: async (dispatch) => {
+				const { payload } = rideOffer(dispatch.taskId, 180);
+				assert.ok(payload);
+				return { decision: "accept", payload };
+			},
+			onAssignment: async () => {},
+		},
+		onError: (error) => errors.push(error),
+		now: () => world.clock.now(),
+	});
+}
+
+const TAXI_ONE_PROFILE =
+	`at://${TAXI_ONE}/com.hivemind-network.agent.profile/self` as AtUri;
+
+test("HivemindAgent publishes its profile, then answers the dispatches of its feeds", async (t) => {
+	const world = await createOfferRoutingWorld();
+	const errors: unknown[] = [];
+	const offers: RecordChange[] = [];
+	const unwatch = await world.spaces.watchOfferIntake((change) => {
+		offers.push(change);
+	});
+	const agent = agentClient(world, [DOWNTOWN_FEED], errors);
+	t.after(async () => {
+		unwatch();
+		await agent.stop();
+	});
+
+	await agent.start();
+	const profile = hivemind.agent.profile.main.parse(
+		await world.taxi.getRecord(TAXI_ONE_PROFILE),
+	);
+	assert.equal(profile.displayName, "Taxi one");
+
+	await world.publish();
+	await eventually(() => assert.equal(offers.length, 1));
+	assert.equal(offers[0].author, TAXI_ONE);
+	assert.deepEqual(errors, []);
+});
+
+test("HivemindAgent.start rejects for a feed it cannot follow, after publishing the profile", async () => {
+	const world = await createOfferRoutingWorld();
+	const errors: unknown[] = [];
+	// The private feed has no space in this world, as before the coordinator set it up
+	const agent = agentClient(world, [PRIVATE_FEED], errors);
+
+	await assert.rejects(agent.start(), SpaceAccessDeniedError);
+	assert.ok(await world.taxi.getRecord(TAXI_ONE_PROFILE));
+	await agent.stop();
 });

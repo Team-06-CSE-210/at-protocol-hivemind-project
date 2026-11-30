@@ -4,19 +4,83 @@ The main interface for building and simulating applications with the Hivemind pr
 
 | File | What it is | Status |
 | --- | --- | --- |
-| `hivemind_requester.ts` | `submitRequest(dependencies, payload, options)`: checks a request against the lexicon and its task type's module, writes it into the coordinator's request intake through the requester's own PDS, and returns the task ID and the record key. `RequesterClient` (register, request, task handle) builds on it. | `submitRequest` done; the rest is K3 (#22) and K6 (#40) |
-| `hivemind_organization.ts` | `OrganizationClient`: register as operator, enroll agents, declare feeds, manage private allowlists | empty: K1 (#37), K2 (#38) |
-| `hivemind_agent.ts` | `AgentOfferRouter`: follows the feeds listed in an agent's profile, asks `AgentBehavior.onDispatch`, writes offers and declines, and withdraws offers | offer routing implemented: K4 (#26); onboarding K1 (#37) and assignment handling K5 (#39) remain separate |
+| `hivemind_requester.ts` | `HivemindRequester` (`RequesterClient`): registers as requester and writes requests with `submitRequest`, which checks a request against the lexicon and its task type's module and writes it into the coordinator's request intake through the requester's own PDS. `request()` returns a `RequesterTask` (`TaskHandle`) that follows the task space. | done: K3 (#22), K6 (#40) |
+| `hivemind_organization.ts` | `HivemindOrganization` (`OrganizationClient`): registers as operator and enrolls agents through the coordinator's `register` procedure; later declares feeds and manages private allowlists | registration done: K1 (#37); `declareFeed` and `setFeedMember` are K2 (#38) |
+| `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, and withdraws offers | profile and offers done: K1 (#37), K4 (#26); assignment handling is K5 (#39) |
 | `offer_routing_config.ts` | `OfferRoutingConfig`, `DEFAULT_OFFER_ROUTING_CONFIG`: bounded write retry count and delay | used by `AgentOfferRouter` |
+| `task_following_config.ts` | `TaskFollowingConfig`, `DEFAULT_TASK_FOLLOWING_CONFIG`: waits between attempts to follow a task space the requester cannot read yet | used by `RequesterTask` |
+
+## Onboarding
+
+An agent can only follow feed spaces once its operator has enrolled it, and enrollment needs the
+agent's published profile, so onboarding runs in this order:
+
+1. `organization.registerAsOperator()` returns `pendingPayment`; once billing reports a payment,
+   the same call returns `active`.
+2. `agent.publishProfile()` writes the agent's `agent.profile` (rkey `self`): its operator, task
+   types and feeds.
+3. `organization.enrollAgent(agentDid)`: the coordinator reads the profile from the agent's repo,
+   indexes it and checks that it names the operator; it rejects with `NotOperator` or
+   `OperatorMismatch` otherwise.
+4. `agent.start()` publishes the profile again and follows its feeds; before step 3 it rejects,
+   because the feed spaces refuse the agent.
+
+The SDK calls the coordinator at its service identifier, `coordinatorServiceId(coordinator)`
+(`did#hivemind_coordinator`, `core/protocol/protocol_config/coordinator_service.ts`), which
+`PdsGateway.callProcedure` requires. Registrations are checked with their lexicon.
+
+## Requests and task handles
+
+`HivemindRequester.request -> request intake -> TaskRunner -> task space -> RequesterTask`
+
+1. `requester.register()` registers with the role `requester`; once active, the request intake
+   accepts the requester's writes.
+2. `requester.request(payload, { selectionMode, maxWaitMs })` writes the request and returns a
+   `RequesterTask` that already follows `taskSpaceRef(coordinator, taskId)`.
+3. `task.onState`, `onAssignment` and `onProgress` report the task; in choose mode
+   `task.select(optionId)` picks an option before `selectBy`; `task.cancel()` deletes the request.
+
+What callers can rely on:
+
+- **Access comes late.** The request write can finish before the coordinator has created the task
+  space and added the requester. The handle retries `SpaceAccessDeniedError` with a doubling wait
+  (`TaskFollowingConfig`: 50 ms up to 1 s) until it gets in or `close()` is called. It does not give
+  up on its own, because the coordinator repeats a failed write until it lands (ADR-007). Any
+  other failure rejects `task.ready`. A request from a requester that is not registered stays
+  invisible (writes without access, `_communication.md`), so its task space never appears and
+  `ready` stays pending: register first.
+- **`ready` means the current state is there.** It resolves after the task space's first sync has
+  reached the handle (the `watchSpace` contract). A gateway with a revision store
+  (`PdsGatewayOptions.revisionStore`) does not replay writers it synced before, so re-following a
+  task after a restart (`RequesterTask.follow` with the stored task ID and request record key)
+  needs a gateway without one.
+- **Listeners get the latest value at once**, then every new one.
+- **Records from the wrong writer are dropped:** state and assignment only from the coordinator
+  (record key `self`), the assignment only if it names this task and this requester, progress only
+  from the assigned agent (record key a TID).
+- **Order holds per writer only.** Progress that arrives before the assignment names the agent is
+  held back and released once it does.
+- **`select` checks first, the coordinator decides.** The handle checks the phase, the option and
+  `selectBy` on the requester's clock (the `now` option) before it writes `requester.selection`.
+- **The handle closes itself** once the task reached an end phase and the records it still needs
+  have arrived: the assignment if an agent was assigned, and for `completed` or `failed` from an
+  agent that agent's final progress. A task cancelled after assignment stays open, because the
+  agent's last progress may still be on its way and no sync round is visible; the caller closes it.
+  `close()` ends the watch or a pending retry; the last values stay available to new listeners.
+- **Not checked:** the assignment's attestation. The agent verifies it before acting (K5).
+
+`tests/hivemind_sdk/hivemind_requester.test.ts` tests the handle against records written by hand;
+`tests/coordinator/runtime/task_following.test.ts` runs the requester SDK against `TaskRunner` and
+`AtprotoSpaces` in both selection modes.
 
 ## Offer routing
 
 `Feed space -> AgentOfferRouter -> offer intake -> AtprotoSpaces.watchOfferIntake -> TaskRunner.handleOfferChange`
 
-Create `AgentOfferRouter` with the agent's Gateway, coordinator DID, profile's feed declaration URIs,
-behavior and an `onError` callback, then call `start()`. The caller must first register the agent and
-its operator, publish the profile, and arrange access to the feed spaces. Those onboarding operations
-belong to K1. The router derives addresses with `feedSpaceRef` and `offerIntakeSpaceRef`.
+`HivemindAgent.start()` creates the router from its options: the agent's Gateway, the coordinator
+DID, the feed declaration URIs of its profile, the behavior and `onError`. The router can also be
+used on its own, after the onboarding above. It derives addresses with `feedSpaceRef` and
+`offerIntakeSpaceRef`.
 
 The router accepts only coordinator-authored dispatches, validates their envelopes with generated
 lexicons, and asks the behavior once per task. Duplicate feed deliveries share the same decision.
@@ -25,8 +89,11 @@ prevents a pending answer from being written. Assignment verification and `onLos
 
 An agent holds at most one active task (ADR-008): the coordinator skips the offers of an agent that
 is assigned to another task. The router still answers every dispatch, so an agent may have open
-offers on several tasks. Once K5 sees that the agent won a task, it should withdraw the agent's
-other open offers with `withdraw(taskId)`, so those tasks can close early.
+offers on several tasks. Once K5 sees that the agent won a task, it should answer the agent's
+other open tasks again with a decline (`declineReason` `busy`), which replaces the accept, so those
+tasks can close early. `withdraw(taskId)` deletes the offer instead; the coordinator does not count
+a withdrawn offer as an answer, so the task waits for `respondBy`. The router has no method for a
+second answer yet; K5 adds it.
 
 Once every dispatch of a task is deleted and no decision or write is running, the router forgets
 the task, so a long-running agent keeps state only for open dispatches (`trackedTasks` counts

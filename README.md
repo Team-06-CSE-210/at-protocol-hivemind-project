@@ -127,13 +127,14 @@ The feed owner publishes a feed declaration for a zone (its coverage area). The 
 
 ### 9. Start the taxi fleet (terminal 3) (tbd)
 
-1. The operator registers (`register` with role `operator`) and then registers each vehicle as its agent (role `agent`).
-2. Each vehicle publishes its agent profile, naming the zones it serves.
-3. The agent client runs one `TaxiBehavior` per vehicle (`demo/autonomous_taxi/simulation/taxi_behavior.ts`, exists). Its offer-routing portion is `AgentOfferRouter` in `hivemind_sdk/hivemind_agent.ts`; onboarding and assignment execution still need to be connected. With `timeScale` 10 from the fleet config, a 10-minute ride takes one minute.
+1. The operator registers (`HivemindOrganization.registerAsOperator`, role `operator`); once its payment is recorded, it is `active`.
+2. Each vehicle publishes its agent profile, naming its operator and the zones it serves (`HivemindAgent.publishProfile`).
+3. The operator enrolls each vehicle as its agent (`enrollAgent`, role `agent`); the coordinator checks that the profile names the operator. The order matters: enrollment needs the profile, and feed spaces only let enrolled agents in.
+4. The agent client runs one `TaxiBehavior` per vehicle (`demo/autonomous_taxi/simulation/taxi_behavior.ts`, exists): `HivemindAgent.start()` follows the zones' feeds and answers dispatches through it. Assignment execution (K5) still needs to be connected. With `timeScale` 10 from the fleet config, a 10-minute ride takes one minute.
 
 ### 10. Request a ride (terminal 4) (tbd)
 
-The rider registers (role `requester`) and writes a ride request into the request intake with the requester client (`hivemind_sdk/hivemind_requester.ts`, empty so far). Before the request lands, the PDS asks the coordinator whether the rider may write there. This part already works (step 2).
+The rider registers (role `requester`) and writes a ride request into the request intake with the requester client (`HivemindRequester.register` and `request`, `hivemind_sdk/hivemind_requester.ts`). Before the request lands, the PDS asks the coordinator whether the rider may write there. This part already works (step 2).
 
 ### 11. Watch the ride (tbd)
 
@@ -143,6 +144,8 @@ What happens next (`core/coordinator/_coordinator.md`, How a task runs):
 2. The taxis answer with offers in the offer intake before the deadline.
 3. The coordinator ranks the offers and assigns the best one, signed with the attestation key.
 4. The assigned taxi checks the signature against `#hivemind_attestation`, drives to the pickup and the dropoff, and reports the ride completed.
+
+The rider follows all of this through the task handle that `request()` returned: `onState` (collecting, then the ranked options in choose mode, assigned, completed), `onAssignment` and `onProgress`; in choose mode it picks an option with `select` (`hivemind_sdk/_hivemind_sdk.md`, Requests and task handles).
 
 A map in `view/` (empty so far) will show the zones and the moving taxis; `TaxiBehavior` already reports every position (`onMove`).
 
@@ -154,10 +157,10 @@ Press Ctrl+C in each terminal, starting with the fleet, then the coordinator, th
 
 | Part | Needed for | State |
 | --- | --- | --- |
-| `services/` | step 6 | stubs and placeholders; `selectServices` in `core/coordinator/main.ts` throws until they exist |
+| `services/` | step 6 | routing and matching are implemented; the space service still lacks the feed spaces (S3), so `selectServices` in `core/coordinator/main.ts` throws |
 | local coordinator configuration | step 6 | `main()` only has the production defaults |
 | demo setup (accounts, zone) | steps 7, 8 | not started |
-| `hivemind_sdk/` | steps 9, 10, 11 | the requester, agent and organization clients are empty files; the agent needs an `AttestationVerifier` |
+| `hivemind_sdk/` | steps 9, 10, 11 | onboarding (`HivemindOrganization`, `HivemindAgent.publishProfile`), offers (`HivemindAgent.start`) and the requester client with its task handle (`HivemindRequester`) exist; missing are feed declarations (K2) and assignment handling with an `AttestationVerifier` (K5) |
 | demo runner | steps 9, 10 | nothing starts the fleet or sends a request yet |
 | `view/` | step 11 | empty |
 
