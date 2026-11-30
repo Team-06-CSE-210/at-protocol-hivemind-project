@@ -5,7 +5,7 @@ One ride end to end (D1, #41), shown on the map in `view/` (D2, #21). `npm run d
 | File | What it is |
 | --- | --- |
 | `run_demo.ts` | Entry point (`npm run demo`): sets up the network, serves the event stream, requests the ride and follows it through the rider's task handle, shows the protocol log |
-| `demo_network.ts` | The participants and their onboarding in the order of README steps 6 to 10: `startInMemoryCoordinator` with the protocol observer, the zone, the operator and its taxis, the rider; and the K5 stand-in (`AssignmentStandIn`) |
+| `demo_network.ts` | The participants and their onboarding in the order of README steps 6 to 10: `startInMemoryCoordinator` with the protocol observer, the zone, the operator and its taxis (each a `HivemindAgent` that verifies its assignments against the coordinator's attestation key), the rider |
 | `protocol_steps.ts` | The coordinator's protocol log in words, for the map and the terminal |
 | `demo_events.ts` | The event format between the runner and the map (type-only) |
 | `config/scenario.json` | The zone (a feed declaration), the operator, and the rider's pickup, dropoff, passengers and selection mode |
@@ -46,7 +46,6 @@ The parts that do not exist yet are stood in for in the demo only. Each goes awa
 | --- | --- | --- |
 | The zone owner writes its `feed.declaration` with `putRecord` | `demo_network.ts` | K2 (#38) |
 | The operator's payment is recorded directly (`BillingRuntime.applyPaymentEvent`) | `demo_network.ts` | the payment service (`services/payment_service/`) |
-| After an accept, the taxi follows the task space; once the coordinator lets it in, it reads its assignment and reports progress. The attestation is not verified, and the taxi does not decline its other open tasks. | `AssignmentStandIn` in `demo_network.ts` | K5 (#39) |
 
 Running the same demo on the local PDS (README steps 5 to 11) needs the coordinator's local configuration (C2, #35).
 

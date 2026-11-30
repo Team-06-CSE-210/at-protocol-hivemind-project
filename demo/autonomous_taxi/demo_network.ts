@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { TID } from "@atproto/common-web";
+import type { DidDocument } from "@atproto/identity";
 import { l } from "@atproto/lex";
-import { DEFAULT_TASKS_CONFIG } from "../../core/coordinator/config/tasks_config.js";
+import { attestationKeyId } from "../../core/coordinator/authentication/did_document.js";
 import {
 	DEFAULT_COORDINATOR_CONFIGS,
 	type InMemoryCoordinator,
@@ -10,31 +10,19 @@ import {
 import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
 import { AtProtocolNetwork } from "../../core/protocol/communication/in_memory/at_protocol_network.js";
 import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
-import {
-	type RecordChange,
-	SpaceAccessDeniedError,
-} from "../../core/protocol/interfaces/internal/atproto_gateway.js";
-import type {
-	AgentBehavior,
-	OfferAnswer,
-	ProgressReporter,
-} from "../../core/protocol/interfaces/internal/client_lib.js";
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
 import type {
-	AgentProgress,
-	Assignment,
 	AtUri,
 	Did,
-	Dispatch,
-	Draft,
 	FeedDeclaration,
 	GeoPoint,
-	SpaceRef,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import {
-	feedSpaceRef,
-	taskSpaceRef,
-} from "../../core/protocol/protocol_config/space_definition.js";
+	type AssignmentConfig,
+	DEFAULT_ASSIGNMENT_CONFIG,
+} from "../../hivemind_sdk/assignment_config.js";
+import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
 import { HivemindAgent } from "../../hivemind_sdk/hivemind_agent.js";
 import { HivemindOrganization } from "../../hivemind_sdk/hivemind_organization.js";
 import { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
@@ -50,11 +38,11 @@ import {
 // has its own account and Gateway and uses the SDK, so the same steps later run on a local PDS by
 // swapping the Gateway (AtprotoGateway, ADR-005).
 // The coordinator is the real one with the real services (startInMemoryCoordinator in
-// core/coordinator/main.ts), with its protocol observer on. Stand-ins, each to be replaced by its
-// work package:
+// core/coordinator/main.ts), with its protocol observer on; each taxi is a HivemindAgent that
+// verifies and carries out its assignments (K5). Stand-ins, each to be replaced by its work
+// package:
 // - the zone owner writes its feed.declaration directly, without an SDK call (K2)
 // - the operator's payment is recorded directly (payment service, later)
-// - the winning taxi follows its task space and reports progress itself (K5): AssignmentStandIn
 // Used by: run_demo.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -66,12 +54,6 @@ const COORDINATOR: Did = "did:plc:demo-coordinator";
 const ZONE_OWNER: Did = "did:plc:demo-zone-owner";
 const OPERATOR: Did = "did:plc:demo-operator";
 const RIDER: Did = "did:plc:demo-rider";
-
-const PROGRESS_COLLECTION = hivemind.agent.progress.$nsid;
-const ASSIGNMENT_COLLECTION = hivemind.coordinator.assignment.$nsid;
-
-// Record key of the assignment in the task space (coordinator/assignment.json: key literal:self)
-const SELF_RKEY = "self";
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Scenario
@@ -101,7 +83,7 @@ export interface DemoNetworkHooks {
 	onCall(step: Omit<ProtocolStep, "at" | "kind">): void;
 	// The coordinator's protocol log, from before the first record is written
 	onProtocolLog(entry: ProtocolLogEntry): void;
-	// Failures in background work: coordinator, agents, the K5 stand-in
+	// Failures in background work: coordinator and agents
 	onError(error: unknown): void;
 }
 
@@ -122,7 +104,7 @@ export interface DemoNetwork {
 	operator: { did: Did; displayName: string };
 	taxis: DemoTaxi[];
 	rider: { did: Did; displayName: string; client: HivemindRequester };
-	// Stop the agents, the K5 stand-ins and the coordinator
+	// Stop the agents and the coordinator
 	stop(): Promise<void>;
 }
 
@@ -200,10 +182,34 @@ export async function startDemoNetwork(
 		summary: `registered again after its payment: ${active.status}`,
 	});
 
-	// 4. The taxis (steps 9.2 to 9.4): profile, enrollment by the operator, then the feeds
+	// 4. The taxis (steps 9.2 to 9.4): profile, enrollment by the operator, then the feeds. They
+	//    check assignments against the coordinator's DID document as a PLC directory would serve
+	//    it, since the in-memory network resolves none, and look at a task space they offered on
+	//    every accessRetryMs, so the winner starts soon
+	const coordinatorDocument: DidDocument = {
+		id: COORDINATOR,
+		verificationMethod: [
+			{
+				id: attestationKeyId(COORDINATOR, DEFAULT_COORDINATOR_CONFIGS.identity),
+				type: "Multikey",
+				controller: COORDINATOR,
+				publicKeyMultibase: coordinator.attestationDidKey.slice(
+					"did:key:".length,
+				),
+			},
+		],
+	};
+	const verifier = new DidAttestationVerifier({
+		resolveDidDocument: async (did) =>
+			did === COORDINATOR ? coordinatorDocument : null,
+	});
+	const assignmentConfig: AssignmentConfig = {
+		...DEFAULT_ASSIGNMENT_CONFIG,
+		retryDelayMs: config.accessRetryMs,
+		maxAccessRetryDelayMs: config.accessRetryMs,
+	};
 	const taxis: DemoTaxi[] = [];
 	const agents: HivemindAgent[] = [];
-	const standIns: AssignmentStandIn[] = [];
 	for (const vehicle of fleet.vehicles) {
 		const did = `did:plc:demo-${vehicle.id}` as Did;
 		names.set(did, vehicle.displayName);
@@ -214,26 +220,22 @@ export async function startDemoNetwork(
 			roadDistanceFactor: fleet.roadDistanceFactor,
 			onMove: (position) => hooks.onMove(did, position),
 		});
-		const standIn = new AssignmentStandIn(
-			behavior,
-			gateway,
-			COORDINATOR,
-			config.accessRetryMs,
-			hooks.onError,
-		);
-		const agent = new HivemindAgent({
-			gateway,
-			coordinator: COORDINATOR,
-			profile: {
-				displayName: vehicle.displayName,
-				operator: OPERATOR,
-				taskTypes: declaration.taskTypes,
-				feeds: [zoneUri],
+		const agent = new HivemindAgent(
+			{
+				gateway,
+				coordinator: COORDINATOR,
+				profile: {
+					displayName: vehicle.displayName,
+					operator: OPERATOR,
+					taskTypes: declaration.taskTypes,
+					feeds: [zoneUri],
+				},
+				behavior,
+				trustedCoordinators: [COORDINATOR],
+				onError: hooks.onError,
 			},
-			behavior: standIn,
-			trustedCoordinators: [COORDINATOR],
-			onError: hooks.onError,
-		});
+			{ verifier, assignmentConfig },
+		);
 		await agent.publishProfile();
 		await organization.enrollAgent(did);
 		hooks.onCall({
@@ -244,7 +246,6 @@ export async function startDemoNetwork(
 		await agent.start();
 		taxis.push({ did, displayName: vehicle.displayName, behavior });
 		agents.push(agent);
-		standIns.push(standIn);
 	}
 
 	// 5. The rider (step 10): registers; the request follows when the ride starts
@@ -270,9 +271,6 @@ export async function startDemoNetwork(
 			client: rider,
 		},
 		stop: async () => {
-			for (const standIn of standIns) {
-				standIn.stop();
-			}
 			for (const agent of agents) {
 				await agent.stop();
 			}
@@ -286,125 +284,4 @@ export async function startDemoNetwork(
 async function indexed(coordinator: InMemoryCoordinator): Promise<void> {
 	await sleep(0);
 	await coordinator.running.indexer.settled();
-}
-
-// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// Assignment handling (K5)
-// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-// STAND-IN for K5 (#39): HivemindAgent does not act on assignments yet. This behavior answers
-// dispatches through TaxiBehavior and, after an accept, does what K5 will: it follows the task's
-// space. The coordinator lets only the winner in (task_lifecycle.md, Who learns what), which then
-// reads its assignment and reports progress there. Not done here: verifying the attestation
-// (AttestationVerifier), declining the taxi's other open tasks, onLost.
-class AssignmentStandIn implements AgentBehavior {
-	private stopped = false;
-	private readonly stopWatches: (() => void)[] = [];
-
-	// Answer and drive with the taxi; follow task spaces with its gateway
-	constructor(
-		private readonly taxi: TaxiBehavior,
-		private readonly gateway: LocalSimGateway,
-		private readonly coordinator: Did,
-		private readonly accessRetryMs: number,
-		private readonly onError: (error: unknown) => void,
-	) {}
-
-	// Answer through the taxi; after an accept, wait to learn whether it won
-	async onDispatch(dispatch: Dispatch): Promise<OfferAnswer> {
-		const answer = await this.taxi.onDispatch(dispatch);
-		if (answer.decision === "accept") {
-			this.waitForAccess(dispatch).catch(this.onError);
-		}
-		return answer;
-	}
-
-	// Carry out an assignment with the taxi
-	onAssignment(
-		assignment: Assignment,
-		report: ProgressReporter,
-	): Promise<void> {
-		return this.taxi.onAssignment(assignment, report);
-	}
-
-	// Stop waiting for access and stop following task spaces
-	stop(): void {
-		this.stopped = true;
-		for (const stopWatch of this.stopWatches) {
-			stopWatch();
-		}
-	}
-
-	// Try to follow the task space until the coordinator could still assign: respondBy, plus the
-	// selection window in choose mode (tasks_config.ts). A refusal means not (yet) the winner.
-	private async waitForAccess(dispatch: Dispatch): Promise<void> {
-		const space = taskSpaceRef(this.coordinator, dispatch.taskId);
-		const giveUpAt =
-			Date.parse(dispatch.respondBy) + DEFAULT_TASKS_CONFIG.selectionWindowMs;
-		let started = false;
-		while (!this.stopped && Date.now() < giveUpAt) {
-			try {
-				const stopWatch = await this.gateway.watchSpace(space, (change) => {
-					// Act on the coordinator's assignment for this taxi, once
-					const assignment = assignmentIn(change, this.coordinator);
-					if (
-						started ||
-						assignment === undefined ||
-						assignment.agent !== this.gateway.did
-					) {
-						return;
-					}
-					started = true;
-					this.taxi
-						.onAssignment(assignment, (progress) =>
-							this.report(space, progress),
-						)
-						.catch(this.onError);
-				});
-				this.stopWatches.push(stopWatch);
-				return;
-			} catch (error) {
-				if (!(error instanceof SpaceAccessDeniedError)) {
-					throw error;
-				}
-				await sleep(this.accessRetryMs);
-			}
-		}
-	}
-
-	// Write one agent.progress record (record key a TID) into the task space
-	private async report(
-		space: SpaceRef,
-		draft: Draft<AgentProgress>,
-	): Promise<void> {
-		const progress = hivemind.agent.progress.main.parse({
-			$type: PROGRESS_COLLECTION,
-			...draft,
-			createdAt: l.toDatetimeString(new Date()),
-		});
-		await this.gateway.putSpaceRecord(
-			space,
-			PROGRESS_COLLECTION,
-			TID.nextStr(),
-			l.asUnknown$TypedObject(progress),
-		);
-	}
-}
-
-// The assignment in a task-space change, if the coordinator wrote a valid one
-function assignmentIn(
-	change: RecordChange,
-	coordinator: Did,
-): Assignment | undefined {
-	const { action, author, collection, rkey, record } = change;
-	if (
-		action === "delete" ||
-		author !== coordinator ||
-		collection !== ASSIGNMENT_COLLECTION ||
-		rkey !== SELF_RKEY
-	) {
-		return undefined;
-	}
-	const parsed = hivemind.coordinator.assignment.main.safeParse(record);
-	return parsed.success ? parsed.value : undefined;
 }

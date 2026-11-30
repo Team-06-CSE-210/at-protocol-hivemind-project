@@ -367,6 +367,9 @@ export async function main(
 
 export interface InMemoryCoordinator {
 	did: Did;
+	// did:key of its attestation key (#hivemind_attestation). The in-memory network resolves no
+	// DID documents, so an agent's AttestationVerifier is given this key directly
+	attestationDidKey: string;
 	// The coordinator's gateway; as the space authority it may read every one of its spaces
 	gateway: AtprotoGateway;
 	running: RunningCoordinator;
@@ -438,6 +441,7 @@ export async function startInMemoryCoordinator(
 	}
 	return {
 		did: coordinator,
+		attestationDidKey: signer.publicDidKey(),
 		gateway,
 		running,
 		...(observer === undefined ? {} : { observer }),
