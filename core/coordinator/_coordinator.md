@@ -5,11 +5,11 @@ The Hivemind coordinator: it registers participants, answers the access checks o
 | Folder or file | What it holds |
 | --- | --- |
 | `config/` | Parameters only, as config objects: a type `<Context>Config` and its defaults `DEFAULT_<CONTEXT>_CONFIG` (style sheet, section 6). |
-| `library/` | Functions only: the rules (task lifecycle, access, registration, scoring, billing), the clock and reading secrets. No network, no storage. |
+| `library/` | Functions only: the rules (task lifecycle, access, registration, scoring, billing, what the protocol observer reads from records), the clock and reading secrets. No network, no storage. |
 | `authentication/` | Who is calling and who the coordinator is: login, service-auth verification, the attestation signer, the DID document. |
 | `data/` | Storage behind the interfaces in `stores.ts`: SQLite for running, memory for tests, one contract test for both. |
-| `runtime/` | The running parts: task runner, public-record indexer, API handlers, XRPC server, billing. |
-| `main.ts` | Entry point: `startCoordinator()` wires everything from what it is given; `main()` builds the real dependencies. |
+| `runtime/` | The running parts: task runner, public-record indexer, API handlers, XRPC server, billing, and the protocol observer. |
+| `main.ts` | Entry point: `startCoordinator()` wires everything from what it is given; `selectServices()` picks the services from `services/`; `main()` builds the real dependencies; `startInMemoryCoordinator()` starts a coordinator on the in-memory network (demo, tests). |
 
 ## Config and library
 
@@ -21,6 +21,7 @@ The Hivemind coordinator: it registers participants, answers the access checks o
 | `runtime_config.ts` | poll interval, firehose, XRPC port |
 | `data_config.ts` | database file |
 | `environment_config.ts` | names of the environment variables holding the secrets (`library/environment.ts`) |
+| `observer_config.ts` | the protocol log: file, whether records are logged, retry and grace periods (`library/observation_rules.ts`) |
 
 ## How a task runs
 
@@ -28,11 +29,28 @@ The Hivemind coordinator: it registers participants, answers the access checks o
 2. **Routing.** The routing service picks the feeds by task type and coverage; the coordinator then drops private feeds the requester is not allowlisted for.
 3. **Dispatch.** Task space, `collecting` state and one coarsened dispatch per feed; the deadline is `respondBy`.
 4. **Offer intake.** Offers from eligible agents only, before `respondBy`. An offer change that cannot be stored is tried again with the delays of ADR-007 while it can still matter (ADR-009); an answer from the same agent for the same task that arrives later supersedes a pending retry. Collection ends early once every eligible agent has answered.
-5. **Ranking.** The matching service ranks the accepted offers with the task type's default criteria.
+5. **Ranking.** The matching service ranks the accepted offers with the task type's default criteria. If the ranking throws, the task ends in `failed` and the error is reported.
 6. **Assignment.** An agent holds at most one active task, so the last step before assigning checks that the agent is still free and reserves it (ADR-008). Auto mode assigns the best offer from a free agent; choose mode lists only free agents and waits for the requester's selection until `selectBy`, assigning the next free option if the chosen agent took another task meanwhile. With no free agent the task ends in `noOffers`. The reservations are kept in memory and rebuilt from the stored tasks at start. The assignment is signed (`authentication/attestation_signer.ts`) and counted once for billing.
 7. **Result.** The assigned agent's `completed` or `failed` progress ends the task; deleting the request cancels it.
 
 Every phase change is stored first, marked as not yet published, and then published: the space writes and the billing it implies. All of them can be repeated, so a write that fails is simply tried again, after `firstRetryDelayMs` and then with a doubling delay up to `maxRetryDelayMs` (`config/tasks_config.ts`), and again after a restart, until it succeeds. Deadlines run on the stored phase and do not wait for the spaces. After a restart, running tasks are written again in full and their deadlines re-armed; ended tasks only get the writes they still owe (`core/protocol/interfaces/external/task_lifecycle.md`, Failed writes; ADR-007).
+
+## Protocol log
+
+`runtime/protocol_observer.ts` follows what is written on the protocol with the coordinator's account, which as the space authority may read every space: the public records (feed declarations, agent profiles), both intakes, every feed space and every task space. It only reads, and the coordinator does not depend on it. It reports a protocol log (`core/protocol/interfaces/internal/protocol_log.ts`), one entry each:
+
+| Entry | What it says |
+| --- | --- |
+| `record` | a record created, changed or deleted: place, space, author, collection, record key, task, the author's own timestamp, and the record itself only if `includeRecords` is on |
+| `timing` | a task reached a step (`requested`, `dispatched`, `firstAnswer`, `collected`, `assigned`, `ended`), with the milliseconds since the observer received the request |
+| `anomaly` | a record that breaks a rule: `invalidRecord` (not its lexicon), `wrongWriter` (a role that may not write it there), `afterEnd` (a phase or progress after the end phase), `lateOffer` (dated at or after `respondBy`), `agentBusy` (assigned while holding another active task, ADR-008), `dispatchLeftOpen` (still open after the task stopped collecting) |
+
+- **Where it runs.** `main()` starts one when `ObserverConfig.logFile` is set and appends the log there as JSON lines; it is off by default. The observer gets its own gateway without a revision store, so it reads every space from the start and its watches do not move the coordinator's. `startInMemoryCoordinator()` starts one when given `onProtocolLog`; the taxi demo shows the log on its map.
+- **Timing.** `sinceRequestMs` is measured on the observer's clock and is only as fine as its gateway: on a PDS each space is polled (2 s by default), on the in-memory network deliveries are immediate. Every record also carries its author's own timestamp (`writtenAt`), from which exact durations can be computed afterwards, on the authors' clocks.
+- **Following spaces.** A task space or feed space the coordinator has not created yet refuses the observer; it tries again every `spaceRetryMs` until `spaceTimeoutMs`, and a task space at once when its first dispatch shows it exists. `whenFollowing(space)` resolves once a space is followed.
+- **Cross-space rules wait.** Spaces sync separately, so a dispatch's deletion or an agent's previous end phase can arrive after the record that depends on it. `dispatchLeftOpen` and `agentBusy` are reported only after `crossSpaceGraceMs`.
+- **Personal data.** Requests and assignments carry exact pickups and dropoffs, so records stay out of the log unless `includeRecords` is on (the demo turns it on).
+- **Not seen:** calls (`register`, `checkUserAccess`) are not records, and records the space host hides (writes without access) never reach anyone.
 
 ## Calls
 
@@ -64,7 +82,7 @@ The account password and the attestation key come from environment variables (`c
 
 ## Not finished
 
-- `main()` cannot start a real coordinator until `services/` has implementations; `selectServices` says so. Tests pass their own services to `startCoordinator`.
+- `main()` builds the real services but has no local configuration yet (C2, #35): it starts only with the production identity and runtime values. `startInMemoryCoordinator()` runs the same services on the in-memory network.
 - Feed declarations cannot carry scoring weights yet, so the task type's default criteria always apply (`library/scoring.ts` already handles feed weights).
 - The firehose delivers new changes only. Records written before the coordinator started reach the index when they change, or when `register` and `setFeedMember` read them directly. Records carry no revision in the index, so such a direct read can replace a newer firehose change with an older copy. Both go away once the coordinator saves its firehose position and resumes from it.
 - The SDK's `AttestationVerifier` must encode assignments exactly like `attestedBytes` in `authentication/attestation_signer.ts`.

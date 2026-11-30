@@ -188,7 +188,7 @@ Each task was ranked and assigned on its own, and nothing compared an agent's ta
 
 - The first task to close gets the agent. The coordinator does not look for the best pairing of several tasks at once.
 - The check assumes one coordinator process per coordinator DID. Several processes would need it in the database (at most one assigned task per agent).
-- Agents may still offer on several tasks. An agent that wins one should withdraw its other open offers (K5); until then the coordinator skips them.
+- Agents may still offer on several tasks. An agent that wins one should answer its other open tasks again with a decline (K5); until then the coordinator skips its offers. (Corrected 2026-11-30: a decline, not a withdrawal. A withdrawn offer is no answer, so it does not let the task close early.)
 - In choose mode a requester can be assigned another agent than the one selected, when the selected one is busy.
 - Tasks one agent can serve together (a robot carrying several parcels) would need a capacity per task type or per agent profile.
 
@@ -208,5 +208,5 @@ Before PR #49, an offer the coordinator failed to store was reported and lost un
 
 ### Consequences
 
-- A database outage shorter than the answer window loses no offers.
+- An offer change is kept if one of its retries succeeds while its task still collects. An outage shorter than the answer window usually allows that, but not always: the delay doubles up to a minute, so a database that recovers late in the window may see the next retry only after collection ended.
 - An outage as long as the answer window reports one error per attempt, about fifteen per offer change.

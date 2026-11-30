@@ -32,6 +32,7 @@ Defined as TypeScript interfaces, because lexicons describe data and HTTP method
 | `atproto_gateway.ts` | `AtprotoGateway`, `SpaceAuthority` | `core/protocol/communication/network/at_gateway_pds.ts` (real PDS), `core/protocol/communication/in_memory/at_gateway_localsim.ts` (in-memory) | coordinator, SDK |
 | `attestation.ts` | `AttestationSigner`, `AttestationVerifier` | coordinator, SDK | coordinator, agents |
 | `client_lib.ts` | `AgentBehavior`, `AgentClient`, `RequesterClient`, `OrganizationClient` | SDK in `hivemind_sdk/` (operators implement `AgentBehavior`) | demo, view, operators |
+| `protocol_log.ts` | `ProtocolLogEntry`: observed records, task timings, anomalies | `core/coordinator/runtime/protocol_observer.ts` | coordinator (log file), demo |
 
 If an internal interface ever crosses a process boundary (e.g. the matching engine as a Java service), it gets an XRPC lexicon under `internal.hivemind.*` built from the same message types.
 

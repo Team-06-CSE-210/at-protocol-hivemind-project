@@ -6,6 +6,7 @@ import { createMemoryStores } from "../../../core/coordinator/data/memory_stores
 import { ManualClock } from "../../../core/coordinator/library/clock.js";
 import { BillingRuntime } from "../../../core/coordinator/runtime/billing.js";
 import { TaskRunner } from "../../../core/coordinator/runtime/task_runner.js";
+import type { AttestationSigner } from "../../../core/protocol/interfaces/internal/attestation.js";
 import type { CoordinatorStores } from "../../../core/protocol/interfaces/internal/stores.js";
 import type {
 	Did,
@@ -45,6 +46,7 @@ async function startRunner(
 	stores: CoordinatorStores,
 	spaces: FakeSpaceService,
 	clock: ManualClock,
+	signer: AttestationSigner = fakeSigner,
 ): Promise<World> {
 	const errors: unknown[] = [];
 	const runner = new TaskRunner(
@@ -53,7 +55,7 @@ async function startRunner(
 			spaces,
 			router: fakeRouter,
 			matching: fakeMatching,
-			signer: fakeSigner,
+			signer,
 			billing: new BillingRuntime(stores, DEFAULT_BILLING_CONFIG),
 			clock,
 			onError: (error) => errors.push(error),
@@ -64,10 +66,15 @@ async function startRunner(
 	return { stores, spaces, clock, runner, errors };
 }
 
-async function seededWorld(): Promise<World> {
+async function seededWorld(signer?: AttestationSigner): Promise<World> {
 	const stores = createMemoryStores(COORDINATOR);
 	await seedParticipants(stores);
-	return startRunner(stores, new FakeSpaceService(), new ManualClock(START));
+	return startRunner(
+		stores,
+		new FakeSpaceService(),
+		new ManualClock(START),
+		signer,
+	);
 }
 
 // Record keys only need to be unique per author
@@ -240,6 +247,37 @@ describe("one active task per agent", () => {
 		assert.equal(assignedAgent(world, first), undefined);
 		world.errors.length = 0;
 
+		request(world, second, "auto");
+		await settle(world);
+		offer(world, TAXI_ONE, second, 60);
+		offer(world, TAXI_TWO, second, 300);
+		await settle(world);
+		assert.equal(assignedAgent(world, second), TAXI_ONE);
+	});
+
+	test("an assignment that fails to sign leaves the agent free", async () => {
+		let failSigning = true;
+		const world = await seededWorld({
+			sign: async (assignment) => {
+				if (failSigning) {
+					failSigning = false;
+					throw new Error("attestation key unavailable");
+				}
+				return fakeSigner.sign(assignment);
+			},
+		});
+		const first = taskIdFor("failedsign");
+		const second = taskIdFor("failedsignb");
+		request(world, first, "auto");
+		await settle(world);
+		offer(world, TAXI_ONE, first, 60);
+		offer(world, TAXI_TWO, first, 300);
+		await world.runner.settled();
+		assert.equal(world.errors.length, 1);
+		assert.equal(assignedAgent(world, first), undefined);
+		world.errors.length = 0;
+
+		// Taxi one is still the best offer for the next task, and free to take it
 		request(world, second, "auto");
 		await settle(world);
 		offer(world, TAXI_ONE, second, 60);
