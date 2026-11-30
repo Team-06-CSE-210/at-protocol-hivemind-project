@@ -9,7 +9,7 @@ The Hivemind coordinator: it registers participants, answers the access checks o
 | `authentication/` | Who is calling and who the coordinator is: login, service-auth verification, the attestation signer, the DID document. |
 | `data/` | Storage behind the interfaces in `stores.ts`: SQLite for running, memory for tests, one contract test for both. |
 | `runtime/` | The running parts: task runner, public-record indexer, API handlers, XRPC server, billing. |
-| `main.ts` | Entry point: `startCoordinator()` wires everything from what it is given; `main()` builds the real dependencies. |
+| `main.ts` | Entry point: `startCoordinator()` wires everything from what it is given; `selectServices()` picks the services from `services/`; `main()` builds the real dependencies; `startInMemoryCoordinator()` starts a coordinator on the in-memory network (demo, tests). |
 
 ## Config and library
 
@@ -64,7 +64,7 @@ The account password and the attestation key come from environment variables (`c
 
 ## Not finished
 
-- `main()` cannot start a real coordinator until the space service has feed spaces (S3); `selectServices` says so. Tests pass their own services to `startCoordinator`.
+- `main()` builds the real services but has no local configuration yet (C2, #35): it starts only with the production identity and runtime values. `startInMemoryCoordinator()` runs the same services on the in-memory network.
 - Feed declarations cannot carry scoring weights yet, so the task type's default criteria always apply (`library/scoring.ts` already handles feed weights).
 - The firehose delivers new changes only. Records written before the coordinator started reach the index when they change, or when `register` and `setFeedMember` read them directly. Records carry no revision in the index, so such a direct read can replace a newer firehose change with an older copy. Both go away once the coordinator saves its firehose position and resumes from it.
 - The SDK's `AttestationVerifier` must encode assignments exactly like `attestedBytes` in `authentication/attestation_signer.ts`.

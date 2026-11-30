@@ -104,7 +104,7 @@ Every start is a new PDS with a new DID. Its data goes to a randomly named folde
 
 ### 6. Start the coordinator (terminal 2) (tbd)
 
-`core/coordinator/main.ts` exists, but cannot start until `services/` is implemented, and has no way yet to take the local values from step 5 (account `coordinator.test`, the PDS and PLC URLs). Once it starts, it:
+`core/coordinator/main.ts` builds the real services (`selectServices`), but has no way yet to take the local values from step 5 (account `coordinator.test`, the PDS and PLC URLs; C2). Once it can, it:
 
 1. logs in as `coordinator.test` and checks that its DID document carries both entries (it refuses to start otherwise),
 2. opens its SQLite store and starts watching the request and offer intakes and the public records (profiles, feed declarations),
@@ -157,7 +157,7 @@ Press Ctrl+C in each terminal, starting with the fleet, then the coordinator, th
 
 | Part | Needed for | State |
 | --- | --- | --- |
-| `services/` | step 6 | routing and matching are implemented; the space service still lacks the feed spaces (S3), so `selectServices` in `core/coordinator/main.ts` throws |
+| `services/` | step 6 | implemented; `selectServices` in `core/coordinator/main.ts` constructs them |
 | local coordinator configuration | step 6 | `main()` only has the production defaults |
 | demo setup (accounts, zone) | steps 7, 8 | not started |
 | `hivemind_sdk/` | steps 9, 10, 11 | onboarding (`HivemindOrganization`, `HivemindAgent.publishProfile`), offers (`HivemindAgent.start`) and the requester client with its task handle (`HivemindRequester`) exist; missing are feed declarations (K2) and assignment handling with an `AttestationVerifier` (K5) |
