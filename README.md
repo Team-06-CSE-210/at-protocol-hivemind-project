@@ -30,7 +30,7 @@ Every folder has an overview doc named `_<folder>.md`. Imports point toward `cor
 | `npm run fix` | applies Biome's fixes |
 | `npm run demo` | builds and runs the taxi demo on the in-memory network, with its protocol log (`demo/autonomous_taxi/_autonomous_taxi.md`) |
 
-The [CI workflow](.github/workflows/ci.yml) runs `npm ci`, `npm run check`, and `npm test` with the Node version in `.nvmrc` on pull requests and pushes to `develop` and `main`. Keep shared TypeScript module tests under `tests/` so the repository check runs them automatically. Add a separate job when a module needs a different toolchain or infrastructure.
+The [CI workflow](.github/workflows/ci.yml) runs `npm ci`, `npm run check`, and `npm test` with the Node version in `.nvmrc` on pull requests and pushes to `develop` and `main`. Keep shared TypeScript module tests under `tests/` so the repository check runs them automatically. Add a separate job when a module needs a different toolchain or infrastructure, as the view (`view/`, Next.js) has: it installs and builds the view on its own.
 
 Offer routing (K4 and S2) uses the existing Gateway interface: feed dispatch -> agent behavior ->
 offer intake -> coordinator collector. See [the SDK overview](hivemind_sdk/_hivemind_sdk.md#offer-routing)
