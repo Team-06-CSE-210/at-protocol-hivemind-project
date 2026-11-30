@@ -15,6 +15,7 @@ import type {
 	Did,
 	Nsid,
 	OfferOption,
+	RankedOption,
 	RequesterRequest,
 	TaskId,
 	TaskState,
@@ -569,10 +570,26 @@ export class TaskRunner {
 			task.matchedFeeds.map(() => undefined),
 			module.defaultCriteria,
 		);
-		const ranked =
-			candidates.length === 0
-				? []
-				: await matching.rank(criteria, toRankCandidates(candidates, module));
+		// A ranking that throws (invalid criteria or feature values) ends the task as failed. The
+		// collection timer is already cancelled, so the task would otherwise stay collecting forever.
+		let ranked: RankedOption[] = [];
+		if (candidates.length > 0) {
+			try {
+				ranked = await matching.rank(
+					criteria,
+					toRankCandidates(candidates, module),
+				);
+			} catch (error) {
+				// Store the end phase before calling the error reporter, which may throw. The ranking
+				// error is reported even if storing fails; that error then reaches onError on its own
+				try {
+					await this.finish(task, "failed");
+				} finally {
+					this.onError(error);
+				}
+				return;
+			}
+		}
 		const now = clock.now();
 		const phase = phaseAfterCollection(
 			task.request.selectionMode,
