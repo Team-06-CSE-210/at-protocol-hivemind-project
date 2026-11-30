@@ -9,17 +9,34 @@ The Hivemind coordinator: it registers participants, answers the access checks o
 | `authentication/` | Who is calling and who the coordinator is: login, service-auth verification, the attestation signer, the DID document. |
 | `data/` | Storage behind the interfaces in `stores.ts`: SQLite for running, memory for tests, one contract test for both. |
 | `runtime/` | The running parts: task runner, public-record indexer, API handlers, XRPC server, billing, and the protocol observer. |
-| `main.ts` | Entry point: `startCoordinator()` wires everything from what it is given; `selectServices()` picks the services from `services/`; `main()` builds the real dependencies; `startInMemoryCoordinator()` starts a coordinator on the in-memory network (demo, tests) and returns its attestation key (`attestationDidKey`), since that network resolves no DID documents. |
+| `main.ts` | Entry point: `startCoordinator()` wires everything from what it is given; `selectServices()` picks the services from `services/`; `startNetworkCoordinator()` builds the real dependencies and starts it on a PDS, and `main()` does that with the secrets from the environment until Ctrl+C; `startInMemoryCoordinator()` starts a coordinator on the in-memory network (demo, tests) and returns its attestation key (`attestationDidKey`), since that network resolves no DID documents. |
+
+## Starting it
+
+```
+npm run coordinator -- [--local] [--config <file>] [--log <file>]
+```
+
+| Flag | Configs |
+| --- | --- |
+| none | the production values (`DEFAULT_COORDINATOR_CONFIGS`) |
+| `--local` | the local Hivemind PDS of `npm run pds:local`: `coordinator.test`, PDS on 2583, PLC on 2582, service on 2590, data in memory, operators active without payment (`LOCAL_COORDINATOR_CONFIGS`) |
+| `--config <file>` | a JSON file whose sections (`identity`, `runtime`, `data`, `observer`, `tasks`, `billing`) override single values, after `--local` if both are given; an unknown setting or a value of the wrong type stops the start. A `demo` section is the demo runner's. The deployment's file is `deploy/hivemind.example.json`. |
+| `--log <file>` | write the protocol log there (`ObserverConfig.logFile`) |
+
+The secrets always come from the environment (Secrets, below); `npm run coordinator` reads `.env` if there is one.
 
 ## Config and library
 
 | Config | Read by |
 | --- | --- |
 | `identity_config.ts` | account, PDS, PLC directory, did:web domain, service and key fragments |
-| `tasks_config.ts` | answer-window bounds, the selection window and the retry delays for failed writes (`library/task_rules.ts`) |
-| `billing_config.ts` | pricing (`library/billing_rules.ts`) |
+| `tasks_config.ts` | answer-window bounds, the selection window, the assigned agent's start window (ADR-010) and the retry delays for failed writes (`library/task_rules.ts`) |
+| `billing_config.ts` | pricing (`library/billing_rules.ts`), and whether operators wait for a payment before they are active (`paymentRequired`; false without the payment service) |
 | `runtime_config.ts` | poll interval, firehose, XRPC port |
 | `data_config.ts` | database file |
+
+`identity_config.ts`, `runtime_config.ts` and `data_config.ts` also hold the local values (`LOCAL_*_CONFIG`) that `--local` uses.
 | `environment_config.ts` | names of the environment variables holding the secrets (`library/environment.ts`) |
 | `observer_config.ts` | the protocol log: file, whether records are logged, retry and grace periods (`library/observation_rules.ts`) |
 
@@ -31,7 +48,7 @@ The Hivemind coordinator: it registers participants, answers the access checks o
 4. **Offer intake.** Offers from eligible agents only, before `respondBy`. An offer change that cannot be stored is tried again with the delays of ADR-007 while it can still matter (ADR-009); an answer from the same agent for the same task that arrives later supersedes a pending retry. Collection ends early once every eligible agent has answered.
 5. **Ranking.** The matching service ranks the accepted offers with the task type's default criteria. If the ranking throws, the task ends in `failed` and the error is reported.
 6. **Assignment.** An agent holds at most one active task, so the last step before assigning checks that the agent is still free and reserves it (ADR-008). Auto mode assigns the best offer from a free agent; choose mode lists only free agents and waits for the requester's selection until `selectBy`, assigning the next free option if the chosen agent took another task meanwhile. With no free agent the task ends in `noOffers`. The reservations are kept in memory and rebuilt from the stored tasks at start. The assignment is signed (`authentication/attestation_signer.ts`) and counted once for billing.
-7. **Result.** The assigned agent's `completed` or `failed` progress ends the task; deleting the request cancels it.
+7. **Result.** The assigned agent's `completed` or `failed` progress ends the task; deleting the request cancels it. An agent that reports no progress at all within `startWindowMs` (60 s) of its assignment has not started, crashed or refused it: the task ends in `failed` and the agent is free again (ADR-010). After a restart the window counts again from the start.
 
 Every phase change is stored first, marked as not yet published, and then published: the space writes and the billing it implies. All of them can be repeated, so a write that fails is simply tried again, after `firstRetryDelayMs` and then with a doubling delay up to `maxRetryDelayMs` (`config/tasks_config.ts`), and again after a restart, until it succeeds. Deadlines run on the stored phase and do not wait for the spaces. After a restart, running tasks are written again in full and their deadlines re-armed; ended tasks only get the writes they still owe (`core/protocol/interfaces/external/task_lifecycle.md`, Failed writes; ADR-007).
 
@@ -74,6 +91,7 @@ The coordinator's DID document must carry two entries besides the PDS's own (ADR
 `main()` checks both at startup and refuses to start if one is missing or outdated (`identityProblems` in `authentication/did_document.ts`).
 
 - Locally, `core/hivemind_pds/start_local.ts` publishes them in the coordinator's did:plc.
+- In the demo deployment the coordinator is a did:plc too (ADR-011); `scripts/set_up_coordinator.ts` creates its account and publishes them (`deploy/_deploy.md`).
 - In production, `scripts/did_document.ts` builds the did:web document; the web host serves it at `https://<webDomain>/.well-known/did.json`. Run it again after rotating the attestation key or changing `serviceUrl`.
 
 ## Secrets
@@ -82,7 +100,7 @@ The account password and the attestation key come from environment variables (`c
 
 ## Not finished
 
-- `main()` builds the real services but has no local configuration yet (C2, #35): it starts only with the production identity and runtime values. `startInMemoryCoordinator()` runs the same services on the in-memory network.
+- An agent that goes silent after its first progress still holds its task: a deadline for that needs regular progress from agents, which the protocol does not ask for yet (ADR-010).
 - Feed declarations cannot carry scoring weights yet, so the task type's default criteria always apply (`library/scoring.ts` already handles feed weights).
 - The firehose delivers new changes only. Records written before the coordinator started reach the index when they change, or when `register` and `setFeedMember` read them directly. Records carry no revision in the index, so such a direct read can replace a newer firehose change with an older copy. Both go away once the coordinator saves its firehose position and resumes from it.
 - The SDK's `AttestationVerifier` must encode assignments exactly like `attestedBytes` in `authentication/attestation_signer.ts`.

@@ -6,7 +6,7 @@ The main interface for building and simulating applications with the Hivemind pr
 | --- | --- | --- |
 | `attestation_verifier.ts` | `DidAttestationVerifier`: checks an assignment's attestation against `#hivemind_attestation` in a trusted coordinator's DID document, with the same encoding as `attestedBytes` in the coordinator's signer. An agent acts only on an assignment it accepts. | done: K5 (#39); used by `AgentAssignmentRunner` in `hivemind_agent.ts` |
 | `hivemind_requester.ts` | `HivemindRequester` (`RequesterClient`): registers as requester and writes requests with `submitRequest`, which checks a request against the lexicon and its task type's module and writes it into the coordinator's request intake through the requester's own PDS. `request()` returns a `RequesterTask` (`TaskHandle`) that follows the task space. | done: K3 (#22), K6 (#40) |
-| `hivemind_organization.ts` | `HivemindOrganization` (`OrganizationClient`): registers as operator and enrolls agents through the coordinator's `register` procedure; later declares feeds and manages private allowlists | registration done: K1 (#37); `declareFeed` and `setFeedMember` are K2 (#38) |
+| `hivemind_organization.ts` | `HivemindOrganization` (`OrganizationClient`): registers as operator and enrolls agents through the coordinator's `register` procedure, declares feeds (`declareFeed`) and manages private allowlists (`setFeedMember`) | done: K1 (#37), K2 (#38) |
 | `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, withdraws offers, and declines the agent's other open tasks once it has won one (`declineOthers`). `AgentAssignmentRunner`: once an accepted task's collection ends, opens its task space, acts on a verified assignment through `AgentBehavior.onAssignment` and writes its progress, or calls `onLost` | profile and offers done: K1 (#37), K4 (#26); assignments: K5 (#39), run by `HivemindAgent` |
 | `assignment_config.ts` | `AssignmentConfig`, `DEFAULT_ASSIGNMENT_CONFIG`: how long an agent looks for the task space of an accepted task (the access window), and the retries of verifications and progress writes | used by `AgentAssignmentRunner` |
 | `offer_routing_config.ts` | `OfferRoutingConfig`, `DEFAULT_OFFER_ROUTING_CONFIG`: bounded write retry count and delay | used by `AgentOfferRouter` |
@@ -18,7 +18,9 @@ An agent can only follow feed spaces once its operator has enrolled it, and enro
 agent's published profile, so onboarding runs in this order:
 
 1. `organization.registerAsOperator()` returns `pendingPayment`; once billing reports a payment,
-   the same call returns `active`.
+   the same call returns `active`. A coordinator without the payment service
+   (`BillingConfig.paymentRequired` false, as `--local` and the demo deployment run it) answers
+   `active` right away.
 2. `agent.publishProfile()` writes the agent's `agent.profile` (rkey `self`): its operator, task
    types and feeds.
 3. `organization.enrollAgent(agentDid)`: the coordinator reads the profile from the agent's repo,
@@ -26,6 +28,14 @@ agent's published profile, so onboarding runs in this order:
    `OperatorMismatch` otherwise.
 4. `agent.start()` publishes the profile again and follows its feeds; before step 3 it rejects,
    because the feed spaces refuse the agent.
+
+A feed owner needs no registration: `owner.declareFeed(rkey, declaration)` publishes a
+`feed.declaration` under the feed's short name in the owner's public repo, checked with its lexicon
+and refused if it names another coordinator than the client's. The coordinator indexes it from
+the firehose and creates the feed's space a moment later, so agents that start right after it may
+be refused once or twice. Declaring under the same key again updates the feed. For a private feed,
+`owner.setFeedMember({ feed, subject, allowed })` adds a requester or agent to its allowlist, or
+takes it off (rejects with `FeedNotFound`, `NotFeedOwner` or `SubjectNotRegistered`).
 
 The SDK calls the coordinator at its service identifier, `coordinatorServiceId(coordinator)`
 (`did#hivemind_coordinator`, `core/protocol/protocol_config/coordinator_service.ts`), which
