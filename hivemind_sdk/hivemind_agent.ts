@@ -14,6 +14,7 @@ import type {
 	AgentClient,
 	AgentClientOptions,
 } from "../core/protocol/interfaces/internal/client_lib.js";
+import { isEndPhase } from "../core/protocol/interfaces/internal/task_phases.js";
 import type {
 	AgentOffer,
 	AgentProgress,
@@ -519,17 +520,6 @@ export class AgentOfferRouter {
 // The longest wait setTimeout supports; Node waits 1 ms instead of anything longer
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
-// The end phases of task_lifecycle.md: once a task reaches one, nobody writes to its space any
-// more. Listed here because the SDK may not import core/coordinator/library/task_rules.ts
-const END_PHASES: ReadonlySet<string> = new Set([
-	"completed",
-	"failed",
-	"cancelled",
-	"noCoverage",
-	"noOffers",
-	"expired",
-]);
-
 export interface AgentAssignmentRunnerDependencies {
 	// Use the agent's account to follow its task spaces and write progress into them
 	gateway: Pick<AtprotoGateway, "did" | "watchSpace" | "putSpaceRecord">;
@@ -721,7 +711,7 @@ export class AgentAssignmentRunner {
 			const parsed = hivemind.coordinator.taskState.main.safeParse(
 				change.record,
 			);
-			if (parsed.success && END_PHASES.has(parsed.value.phase)) {
+			if (parsed.success && isEndPhase(parsed.value.phase)) {
 				this.ended.add(taskId);
 			}
 			return;

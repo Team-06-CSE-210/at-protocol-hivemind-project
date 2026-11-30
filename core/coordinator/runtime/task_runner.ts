@@ -9,6 +9,10 @@ import type {
 	CoordinatorStores,
 	TaskRecord,
 } from "../../protocol/interfaces/internal/stores.js";
+import {
+	isEndPhase,
+	type TaskPhase,
+} from "../../protocol/interfaces/internal/task_phases.js";
 import type {
 	AgentOffer,
 	Assignment,
@@ -37,12 +41,10 @@ import {
 import {
 	canChangePhase,
 	everyEligibleAgentAnswered,
-	isEndPhase,
 	phaseAfterCollection,
 	respondBy,
 	retryDelayMs,
 	selectBy,
-	type TaskPhase,
 } from "../library/task_rules.js";
 import { agentMayReadFeed, requesterMayPostIntoFeed } from "./access_checks.js";
 import type { BillingRuntime } from "./billing.js";

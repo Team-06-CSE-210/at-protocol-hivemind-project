@@ -10,6 +10,7 @@ import type {
 	RequesterClientOptions,
 	TaskHandle,
 } from "../core/protocol/interfaces/internal/client_lib.js";
+import { isEndPhase } from "../core/protocol/interfaces/internal/task_phases.js";
 import type {
 	AgentProgress,
 	Assignment,
@@ -56,16 +57,6 @@ const PROGRESS_COLLECTION = hivemind.agent.progress.$nsid;
 // Record key of the task state, the assignment and the selection, one each per task space
 // (coordinator/taskState.json, coordinator/assignment.json, requester/selection.json: key literal:self)
 const SELF_RKEY = "self";
-
-// Phases after which nobody writes to the task space any more (task_lifecycle.md, End phases)
-const END_PHASES: ReadonlySet<string> = new Set([
-	"cancelled",
-	"completed",
-	"expired",
-	"failed",
-	"noCoverage",
-	"noOffers",
-]);
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Request submission
@@ -372,7 +363,7 @@ export class RequesterTask implements TaskHandle {
 	// Close once the task reached an end phase and every record it still needs has arrived
 	private closeIfFinished(): void {
 		const state = this.state;
-		if (!this.stopWatching || !state || !END_PHASES.has(state.phase)) {
+		if (!this.stopWatching || !state || !isEndPhase(state.phase)) {
 			return;
 		}
 		// The assignment comes in a separate record and may still be on its way
