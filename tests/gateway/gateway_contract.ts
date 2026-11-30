@@ -205,6 +205,46 @@ export function runGatewayContract(
 			});
 		});
 
+		test("watchSpace resolves once the records already in the space reached onChange", async () => {
+			const space = await createTaskSpace();
+			await coordinator.putSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"self",
+				taskState("collecting"),
+			);
+			await rider.putSpaceRecord(
+				space,
+				"com.hivemind-network.requester.selection",
+				"self",
+				selection("opt-1"),
+			);
+
+			// No waiting after the watch resolves: the replay of both writers is already there
+			const { changes } = await watch(rider, space);
+			assert.deepEqual(
+				changes
+					.map(({ action, author, collection }) => ({
+						action,
+						author,
+						collection,
+					}))
+					.sort((one, other) => one.collection.localeCompare(other.collection)),
+				[
+					{
+						action: "create",
+						author: coordinator.did,
+						collection: "com.hivemind-network.coordinator.taskState",
+					},
+					{
+						action: "create",
+						author: rider.did,
+						collection: "com.hivemind-network.requester.selection",
+					},
+				],
+			);
+		});
+
 		test("non-members cannot follow a space", async () => {
 			const space = await createTaskSpace();
 			await assert.rejects(

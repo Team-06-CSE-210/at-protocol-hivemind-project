@@ -78,6 +78,8 @@ export interface AgentClient {
 export interface RequesterClientOptions {
 	gateway: AtprotoGateway;
 	coordinator: Did;
+	/** Inject time for tests and simulations; defaults to the system clock. */
+	now?: () => Date;
 }
 
 export interface RequesterClient {
@@ -91,13 +93,25 @@ export interface RequesterClient {
 
 export interface TaskHandle {
 	readonly taskId: TaskId;
+	/** Resolves after the task space's first sync; rejects if following fails for a reason other than the space not being ready yet. */
+	readonly ready: Promise<void>;
 	/** Each listener returns a function that removes it. */
 	onState(listener: (state: TaskState) => void): () => void;
 	onAssignment(listener: (assignment: Assignment) => void): () => void;
 	onProgress(listener: (progress: AgentProgress) => void): () => void;
+	/**
+	 * Write `requester.selection` for one of the ranked options (choose mode). Rejects unless the task
+	 * awaits a selection, the option is one of its options and `selectBy` has not passed.
+	 */
 	select(optionId: string): Promise<void>;
 	/** Delete the request, which cancels the task. */
 	cancel(): Promise<void>;
+	/**
+	 * Stop following the task and release the space watch. Cached values remain available to new
+	 * listeners. The handle closes itself once the task ended and its last records arrived, except
+	 * a task cancelled after assignment, whose agent may still report progress.
+	 */
+	close(): void;
 }
 
 // Organization side (operators and feed owners)
