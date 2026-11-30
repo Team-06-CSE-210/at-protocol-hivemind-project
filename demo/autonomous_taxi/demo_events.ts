@@ -1,25 +1,54 @@
-// Messages from the demo runner (D1) to the map (D2), one JSON object each.
+// The event stream from the demo runner (D1, run_demo.ts) to the map (D2, view/): one JSON object
+// per server-sent event. Type-only, so the view imports it without pulling in any runner code.
+// Used by: demo/autonomous_taxi/run_demo.ts, view/components/demo_view.tsx
+//
+// The types stand alone on purpose: the view type-checks this file without the generated lexicon
+// code, which exists only after the root build. Geo shapes and phases have the same form as in the
+// lexicons (com.hivemind-network.defs, coordinator.taskState), so the runner passes records on as
+// they are.
 
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Places and zones
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Degrees times 10^7 as integers, as in com.hivemind-network.defs#geoPoint
 export interface GeoPoint {
 	latE7: number;
 	lonE7: number;
 }
 
-// A feed's coverage area (circles only for now; feed.declaration also allows polygons)
+// A feed's coverage area, as in feed.declaration (defs#geoCircle or defs#geoPolygon)
+export type Coverage =
+	| {
+			$type: "com.hivemind-network.defs#geoCircle";
+			center: GeoPoint;
+			radiusMeters: number;
+	  }
+	| { $type: "com.hivemind-network.defs#geoPolygon"; points: GeoPoint[] };
+
+// A zone: one feed declaration, and the feed space the coordinator dispatches into
 export interface Zone {
-	id: string;
+	// AT-URI of the feed.declaration record
+	uri: string;
 	displayName: string;
-	center: GeoPoint;
-	radiusMeters: number;
+	coverage: Coverage;
+	access: "public" | "private";
 }
 
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Taxis and the ride
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// An agent of the fleet, as its public agent.profile names it
 export interface Taxi {
-	id: string;
+	did: string;
 	displayName: string;
+	// Display name of the operator that enrolled it
+	operatorName: string;
 	position: GeoPoint;
 }
 
-// Phase names from the coordinator.taskState lexicon
+// Phases of coordinator.taskState (task_lifecycle.md)
 export type TaskPhase =
 	| "collecting"
 	| "awaitingSelection"
@@ -31,16 +60,67 @@ export type TaskPhase =
 	| "noOffers"
 	| "expired";
 
-// The whole current state of one ride, sent again on every change
-export interface Task {
+// The ride as the rider's app sees it: only what the requester's task handle reads from the task
+// space, plus the pickup and dropoff the rider asked for. Sent whole on every change.
+export interface Ride {
 	taskId: string;
-	phase: TaskPhase;
+	selectionMode: "auto" | "choose";
 	pickup: GeoPoint;
 	dropoff: GeoPoint;
-	assignedTaxiId?: string;
+	phase?: TaskPhase;
+	// Ranked options in choose mode: the agent's DID and its score (0 to 1000)
+	options: { agent: string; score: number }[];
+	assignedAgent?: string;
+	// Latest agent.progress status of the assigned taxi (accepted, enRoute, arrived, …)
+	progress?: string;
 }
 
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Protocol steps
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Where it happened: a public repo (firehose), a call to the coordinator, or one of its spaces
+export type StepPlace =
+	| "public record"
+	| "coordinator call"
+	| "request intake"
+	| "offer intake"
+	| "feed space"
+	| "task space";
+
+// What a step is: a record or a call, a task reaching its next step (timing), or a record that
+// breaks a rule of the protocol (anomaly). Records, timings and anomalies come from the
+// coordinator's protocol log (core/protocol/interfaces/internal/protocol_log.ts), calls from the
+// demo runner.
+export type StepKind = "record" | "call" | "timing" | "anomaly";
+
+// One step on the protocol, in words
+export interface ProtocolStep {
+	// ISO time the protocol observer (for calls: the demo runner) saw it
+	at: string;
+	kind: StepKind;
+	// Where it happened, for records and calls
+	place?: StepPlace;
+	// Display name of the account that wrote the record, made the call or broke the rule
+	actor?: string;
+	summary: string;
+	// Task it belongs to, if any
+	taskId?: string;
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Events
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 export type DemoEvent =
-	| { type: "snapshot"; zones: Zone[]; taxis: Taxi[] }
-	| { type: "taxiMoved"; taxiId: string; position: GeoPoint }
-	| { type: "task"; task: Task };
+	// The whole current state: the first event every map receives
+	| {
+			type: "snapshot";
+			zones: Zone[];
+			taxis: Taxi[];
+			ride?: Ride;
+			steps: ProtocolStep[];
+	  }
+	| { type: "taxiMoved"; did: string; position: GeoPoint }
+	| { type: "ride"; ride: Ride }
+	| { type: "step"; step: ProtocolStep };
