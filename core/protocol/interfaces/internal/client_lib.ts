@@ -78,6 +78,8 @@ export interface AgentClient {
 export interface RequesterClientOptions {
 	gateway: AtprotoGateway;
 	coordinator: Did;
+	/** Inject time for tests and simulations; defaults to the system clock. */
+	now?: () => Date;
 }
 
 export interface RequesterClient {

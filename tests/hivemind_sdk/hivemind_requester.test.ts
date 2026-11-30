@@ -309,9 +309,12 @@ async function startRide(t: TestContext, mode: "auto" | "choose") {
 		},
 	);
 	const deletes = t.mock.method(rider, "deleteSpaceRecord");
+	// The requester's clock, which select() checks selectBy against
+	const clock = { now: new Date("2026-11-19T12:00:00.000Z") };
 	const requester = new HivemindRequester({
 		coordinator: COORDINATOR,
 		gateway: rider,
+		now: () => clock.now,
 	});
 	assert.equal((await requester.register()).subject, RIDER);
 	const task = await requester.request(payload, { selectionMode: mode });
@@ -338,6 +341,7 @@ async function startRide(t: TestContext, mode: "auto" | "choose") {
 		taxi,
 		other,
 		terms,
+		clock,
 	};
 }
 
@@ -478,8 +482,17 @@ test("does not drop delayed progress when an assigned task is cancelled", async 
 });
 
 test("selects an offered option before the deadline and follows cancellation", async (t) => {
-	const { task, space, intake, writes, deletes, stops, coordinator, terms } =
-		await startRide(t, "choose");
+	const {
+		task,
+		space,
+		intake,
+		writes,
+		deletes,
+		stops,
+		coordinator,
+		terms,
+		clock,
+	} = await startRide(t, "choose");
 	const received: string[][] = [];
 	const unsubscribe = task.onState(({ options }) =>
 		received.push(options?.map(({ optionId }) => optionId) ?? []),
@@ -497,7 +510,7 @@ test("selects an offered option before the deadline and follows cancellation", a
 		});
 		await setImmediate();
 	};
-	await publishOptions("2099-01-01T12:00:00.000Z");
+	await publishOptions("2026-11-19T12:01:00.000Z");
 	assert.deepEqual(received, [[], ["option-1", "option-2"]]);
 	await assert.rejects(
 		task.select("unknown"),
@@ -513,8 +526,15 @@ test("selects an offered option before the deadline and follows cancellation", a
 		"option-2",
 	);
 
+	// The selection record carries the requester's clock
+	assert.equal(
+		hivemind.requester.selection.main.parse(selection).createdAt,
+		"2026-11-19T12:00:00.000Z",
+	);
+
 	unsubscribe();
-	await publishOptions("2000-01-01T12:00:00.000Z");
+	await publishOptions("2026-11-19T12:01:00.000Z");
+	clock.now = new Date("2026-11-19T12:01:00.001Z");
 	await assert.rejects(
 		task.select("option-1"),
 		/select: the selection deadline has passed/,

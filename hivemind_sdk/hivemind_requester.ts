@@ -94,7 +94,7 @@ export async function submitRequest(
 	payload: unknown,
 	options: SubmitRequestOptions = {},
 ): Promise<SubmittedRequest> {
-	const { gateway, coordinator } = dependencies;
+	const { gateway, coordinator, now = () => new Date() } = dependencies;
 	const { selectionMode, maxWaitMs } = options;
 
 	// Match the SDK's two selection modes; the lexicon's knownValues are open to future values
@@ -115,7 +115,7 @@ export async function submitRequest(
 		payload,
 		...(selectionMode === undefined ? {} : { selectionMode }),
 		...(maxWaitMs === undefined ? {} : { maxWaitMs }),
-		createdAt: l.toDatetimeString(new Date()),
+		createdAt: l.toDatetimeString(now()),
 	});
 	const taskTypeModule = moduleForPayload(request.payload);
 	if (taskTypeModule === undefined) {
@@ -308,10 +308,11 @@ export class RequesterTask implements TaskHandle {
 	// * * * * * * * * * * * * * * * * * *
 
 	// Pick one of the ranked options (choose mode) by writing requester.selection into the task
-	// space. Checked here first so the caller learns at once; the coordinator decides in the end.
+	// space. Checked here first, on the requester's clock (now), so the caller learns at once; the
+	// coordinator decides in the end, on its own clock.
 	async select(optionId: string): Promise<void> {
 		const state = this.state;
-		const now = new Date();
+		const now = this.dependencies.now?.() ?? new Date();
 		if (this.closed || state?.phase !== "awaitingSelection") {
 			throw new Error("select: the task is not awaiting a selection");
 		}
