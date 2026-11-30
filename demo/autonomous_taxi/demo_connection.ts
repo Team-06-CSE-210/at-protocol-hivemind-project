@@ -75,6 +75,9 @@ export interface DemoConnection {
 	participant(name: string): Promise<Participant>;
 	// Checks the taxis' assignments against the coordinator's attestation key
 	verifier: AttestationVerifier;
+	// Whether a protocol observer runs, so that onProtocolLog sees every step; on a PDS only with
+	// the coordinator's password
+	observing: boolean;
 	// Wait between two looks at a space that refuses for now (a feed space being created, a task
 	// space before the assignment)
 	retryMs: number;
@@ -139,6 +142,7 @@ export async function connectInMemory(
 			resolveDidDocument: async (did) =>
 				did === coordinator.did ? document : null,
 		}),
+		observing: true,
 		retryMs: config.accessRetryMs,
 		// Firehose deliveries arrive on a later turn of the event loop; then the observer follows
 		// the feed space, so a ride started right away is observed from its first dispatch
@@ -298,6 +302,7 @@ export async function connectToPds(
 			resolveDidDocument: (did, forceRefresh) =>
 				didResolver.did.resolve(did, forceRefresh),
 		}),
+		observing: observer !== undefined,
 		retryMs: config.networkRetryMs,
 		// Only the observer can see the feed space; without it the taxis try their feeds again
 		whenFeedIndexed: async (feed) => {

@@ -23,6 +23,9 @@ export interface DemoConfig {
 	// On a PDS: wait between attempts at a space that refuses for now (a feed space being
 	// created, a task space before the assignment), for taxis and observer alike
 	readonly networkRetryMs: number;
+	// The observer reads the spaces on its own schedule, so its log can trail the rider; the
+	// ride's report waits this long at most for the observer to log the ride's end
+	readonly observedEndWaitMs: number;
 	// File the demo appends the protocol log to as JSON lines (npm run demo -- --log <file>
 	// overrides it); none: the log is only shown
 	readonly protocolLogFile?: string;
@@ -37,4 +40,5 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	observerRetryMs: 10,
 	pdsPollIntervalMs: 500,
 	networkRetryMs: 500,
+	observedEndWaitMs: 10_000,
 };

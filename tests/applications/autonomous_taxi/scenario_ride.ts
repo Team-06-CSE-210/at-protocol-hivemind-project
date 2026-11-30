@@ -25,6 +25,9 @@ import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/t
 
 const CONFIG_FOLDER = "demo/autonomous_taxi/config";
 
+// How long the helper waits for the observer to log the ride's end after the rider saw it
+const OBSERVED_END_WAIT_MS = 10_000;
+
 // End phases other than completed (task_lifecycle.md)
 const OTHER_END_PHASES = new Set([
 	"failed",
@@ -110,6 +113,21 @@ export async function runScenarioRide(
 		}),
 	);
 	assert.ok(completed.assignedAgent !== undefined);
+
+	// 3. The observer reads the spaces on its own schedule, so its log can trail the rider
+	const deadline = Date.now() + OBSERVED_END_WAIT_MS;
+	while (
+		connection.observing &&
+		!log.some(
+			(entry) =>
+				entry.type === "timing" &&
+				entry.taskId === task.taskId &&
+				entry.milestone === "ended",
+		) &&
+		Date.now() < deadline
+	) {
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
 	return {
 		scenario,
 		fleet,

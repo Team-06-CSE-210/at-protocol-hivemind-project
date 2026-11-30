@@ -296,6 +296,9 @@ async function main(): Promise<void> {
 	// earlier tasks first. Their entries go to the log file, but not onto the maps or into the count
 	let rideStarted = false;
 	const earlierTasks = new Set<string>();
+	// Tasks whose end the observer has logged, and who waits for the next one
+	const observedEnds = new Set<string>();
+	let onObservedEnd: (() => void) | undefined;
 	const onProtocolLog = (entry: ProtocolLogEntry) => {
 		protocolLog?.write(entry);
 		if (entry.taskId !== undefined) {
@@ -308,6 +311,10 @@ async function main(): Promise<void> {
 		}
 		if (entry.type === "anomaly") {
 			anomalies++;
+		}
+		if (entry.type === "timing" && entry.milestone === "ended") {
+			observedEnds.add(entry.taskId);
+			onObservedEnd?.();
 		}
 		const step = stepOf(entry, stepNames);
 		if (step !== undefined) {
@@ -366,15 +373,31 @@ async function main(): Promise<void> {
 		})),
 	);
 
+	// The observer reads the spaces on its own schedule, so its log can trail the rider: wait
+	// for it to log the ride's end, for a while, so the anomaly count covers the whole ride
+	const untilObservedEnd = async (taskId: string) => {
+		if (!connection.observing) {
+			return;
+		}
+		const deadline = Date.now() + config.observedEndWaitMs;
+		while (!observedEnds.has(taskId) && Date.now() < deadline) {
+			await new Promise<void>((resolve) => {
+				onObservedEnd = resolve;
+				setTimeout(resolve, deadline - Date.now());
+			});
+		}
+		onObservedEnd = undefined;
+	};
+
 	// 3. The ride: when the first map connects, or at once without one
-	const ride = () => {
+	const ride = async () => {
 		rideStarted = true;
-		return runRide(world, scenario, config, stream).then((ended) => {
-			console.log(
-				`Ride ${ended.taskId} ended: ${ended.phase}; anomalies on the protocol: ${anomalies}`,
-			);
-			return ended;
-		});
+		const ended = await runRide(world, scenario, config, stream);
+		await untilObservedEnd(ended.taskId);
+		console.log(
+			`Ride ${ended.taskId} ended: ${ended.phase}; anomalies on the protocol: ${anomalies}`,
+		);
+		return ended;
 	};
 	if (headless) {
 		const ended = await ride();
