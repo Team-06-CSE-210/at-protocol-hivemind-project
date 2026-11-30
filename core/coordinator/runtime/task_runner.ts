@@ -356,6 +356,11 @@ export class TaskRunner {
 		);
 	}
 
+	// The latest change of its inbox record; a newer change (an update or a deletion) replaces it
+	private isCurrentOfferChange(pending: PendingOfferChange): boolean {
+		return this.offerChanges.get(recordKey(pending.change)) === pending;
+	}
+
 	// Only an answer delivered after this one can supersede its retry for the same agent and task
 	private isOfferRetrySuperseded(pending: PendingOfferChange): boolean {
 		return (
@@ -503,8 +508,11 @@ export class TaskRunner {
 		) {
 			return;
 		}
-		// A later answer may arrive while eligibility checks await storage
-		if (this.isOfferRetrySuperseded(pending)) {
+		// A later answer, or the record's deletion, may arrive while eligibility checks await storage
+		if (
+			this.isOfferRetrySuperseded(pending) ||
+			!this.isCurrentOfferChange(pending)
+		) {
 			return;
 		}
 
@@ -515,13 +523,13 @@ export class TaskRunner {
 		];
 		await stores.tasks.put(task);
 
-		// 5. Collection ends early once every eligible agent has answered
+		// 5. Collection ends early once every eligible agent has answered. A change of this record
+		//    that arrived meanwhile is queued behind this one and may withdraw the offer, so wait for it
 		const answeredAgents = new Set(task.offers.map((stored) => stored.agent));
+		const eligibleAgents = await this.eligibleAgents(task);
 		if (
-			everyEligibleAgentAnswered(
-				await this.eligibleAgents(task),
-				answeredAgents,
-			)
+			this.isCurrentOfferChange(pending) &&
+			everyEligibleAgentAnswered(eligibleAgents, answeredAgents)
 		) {
 			await this.endCollection(taskId);
 		}
