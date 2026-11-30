@@ -11,11 +11,13 @@ Carries out the coordinator's space operations through `SpaceService` (`core/pro
 | Task spaces: `createTaskSpace`, `writeTaskState`, `assign`, `watchTaskSpace` | done (S6, #29) |
 | Intakes: `setUpIntakes` (both intakes), `watchRequestIntake` | done (S1, #23) |
 | Offer intake: `watchOfferIntake` | done (S2, #27) |
-| Feed spaces: `setUpFeedSpace`, `writeDispatch`, `closeDispatch` | open (S3 #25) |
+| Feed spaces: `setUpFeedSpace`, `writeDispatch`, `closeDispatch` | done (S3, #25) |
 
 Every write must be idempotent: the coordinator repeats a write until it succeeds, also after a restart, so a second call with the same input must leave the same result and must not fail because the first one already succeeded (ADR-007). Creating a space that exists rejects with `SpaceAlreadyExistsError` on both gateways; the service treats it as success. Members and the `self` records are put, so writing them again changes nothing.
 
-`AtprotoSpaces` takes its context, `{ coordinator, gateway, authority }` (the gateway must act as the coordinator's DID), and one policy per space type it creates (`AtprotoSpacePolicies`: `task`, `requestIntake`, `offerIntake`), loaded from `core/protocol/type_definition/policy_types/` with `{coordinator}` filled in. The constructor refuses an intake policy that is not a managed-space policy managed by the coordinator's own service (`<did>#hivemind_coordinator`), because the PDS would otherwise ask the wrong service who may write and hide every write without an error. `tests/services/space_service/space_policies.ts` loads all of them for tests.
+`AtprotoSpaces` takes its context, `{ coordinator, gateway, authority }` (the gateway must act as the coordinator's DID), and one policy per space type it creates (`AtprotoSpacePolicies`: `task`, `requestIntake`, `offerIntake`, `feed`), loaded from `core/protocol/type_definition/policy_types/` with `{coordinator}` filled in. The constructor refuses an intake or feed policy that is not a managed-space policy managed by the coordinator's own service (`<did>#hivemind_coordinator`), because the PDS would otherwise ask the wrong service who may write and hide every write without an error. `tests/services/space_service/space_policies.ts` loads all of them for tests.
+
+Feed spaces: `setUpFeedSpace(feed)` creates the managed space at `feedSpaceRef(coordinator, feed)` (space key `feedKeyOf(feed)`); the public indexer calls it for every feed declaration naming this coordinator. `writeDispatch` puts the dispatch under the task ID, so a retry replaces it, and `closeDispatch` deletes it; deleting a dispatch that is gone or was never written succeeds on both gateways (gateway contract). Who may read a feed space, the eligible agents, the coordinator answers live through `checkUserAccess`.
 
 `watchRequestIntake` passes on only `com.hivemind-network.requester.request` records from the request intake itself. Access is per space, not per collection, so a requester can write other collections there; `TaskRunner` still validates each request and checks its author's role.
 
