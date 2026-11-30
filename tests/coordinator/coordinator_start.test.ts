@@ -11,6 +11,7 @@ import type {
 	Did,
 	TypedObject,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import {
 	COORDINATOR,
 	DOWNTOWN_FEED,
@@ -27,7 +28,7 @@ import {
 // The coordinator as startCoordinator wires it, on the in-memory network: calls arrive through
 // the network, public records through its firehose. Spaces stay fake until services/space_service exists.
 
-const COORDINATOR_SERVICE = `${COORDINATOR}#hivemind_coordinator`;
+const COORDINATOR_SERVICE = coordinatorServiceId(COORDINATOR);
 
 // Deliveries on the in-memory network happen on the next microtask
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));

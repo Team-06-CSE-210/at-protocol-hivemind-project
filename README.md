@@ -127,9 +127,10 @@ The feed owner publishes a feed declaration for a zone (its coverage area). The 
 
 ### 9. Start the taxi fleet (terminal 3) (tbd)
 
-1. The operator registers (`register` with role `operator`) and then registers each vehicle as its agent (role `agent`).
-2. Each vehicle publishes its agent profile, naming the zones it serves.
-3. The agent client runs one `TaxiBehavior` per vehicle (`demo/autonomous_taxi/simulation/taxi_behavior.ts`, exists). Its offer-routing portion is `AgentOfferRouter` in `hivemind_sdk/hivemind_agent.ts`; onboarding and assignment execution still need to be connected. With `timeScale` 10 from the fleet config, a 10-minute ride takes one minute.
+1. The operator registers (`HivemindOrganization.registerAsOperator`, role `operator`); once its payment is recorded, it is `active`.
+2. Each vehicle publishes its agent profile, naming its operator and the zones it serves (`HivemindAgent.publishProfile`).
+3. The operator enrolls each vehicle as its agent (`enrollAgent`, role `agent`); the coordinator checks that the profile names the operator. The order matters: enrollment needs the profile, and feed spaces only let enrolled agents in.
+4. The agent client runs one `TaxiBehavior` per vehicle (`demo/autonomous_taxi/simulation/taxi_behavior.ts`, exists): `HivemindAgent.start()` follows the zones' feeds and answers dispatches through it. Assignment execution (K5) still needs to be connected. With `timeScale` 10 from the fleet config, a 10-minute ride takes one minute.
 
 ### 10. Request a ride (terminal 4) (tbd)
 
@@ -157,7 +158,7 @@ Press Ctrl+C in each terminal, starting with the fleet, then the coordinator, th
 | `services/` | step 6 | routing and matching are implemented; the space service still lacks the feed spaces (S3), so `selectServices` in `core/coordinator/main.ts` throws |
 | local coordinator configuration | step 6 | `main()` only has the production defaults |
 | demo setup (accounts, zone) | steps 7, 8 | not started |
-| `hivemind_sdk/` | steps 9, 10, 11 | the requester, agent and organization clients are empty files; the agent needs an `AttestationVerifier` |
+| `hivemind_sdk/` | steps 9, 10, 11 | onboarding (`HivemindOrganization`, `HivemindAgent.publishProfile`), offers (`HivemindAgent.start`) and `submitRequest` exist; missing are the rest of the requester client (K3, K6), feed declarations (K2) and assignment handling with an `AttestationVerifier` (K5) |
 | demo runner | steps 9, 10 | nothing starts the fleet or sends a request yet |
 | `view/` | step 11 | empty |
 

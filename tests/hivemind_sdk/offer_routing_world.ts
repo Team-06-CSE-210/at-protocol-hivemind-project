@@ -9,6 +9,7 @@ import {
 import { AtProtocolNetwork } from "../../core/protocol/communication/in_memory/at_protocol_network.js";
 import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
 import type { Dispatch } from "../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import {
 	feedKeyOf,
 	feedSpaceRef,
@@ -45,7 +46,7 @@ export async function createOfferRoutingWorld() {
 		indexer: { apply: (change) => stores.publicIndex.apply(change) },
 		clock,
 	});
-	network.registerService(`${COORDINATOR}#hivemind_coordinator`, {
+	network.registerService(coordinatorServiceId(COORDINATOR), {
 		checkUserAccess: api.checkUserAccess.bind(api),
 	});
 	const spaces = new AtprotoSpaces(
