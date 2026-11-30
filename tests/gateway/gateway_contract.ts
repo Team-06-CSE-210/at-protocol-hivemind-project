@@ -322,6 +322,29 @@ export function runGatewayContract(
 			assert.equal(deleted.record, undefined);
 		});
 
+		test("deleting a record that is not there succeeds", async () => {
+			const space = await createTaskSpace();
+			// Never written, and written then deleted twice: a repeated close must not fail (ADR-007)
+			await coordinator.deleteSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"self",
+			);
+			await rider.putSpaceRecord(
+				space,
+				"com.hivemind-network.requester.selection",
+				"self",
+				selection("opt-1"),
+			);
+			for (let attempt = 0; attempt < 2; attempt++) {
+				await rider.deleteSpaceRecord(
+					space,
+					"com.hivemind-network.requester.selection",
+					"self",
+				);
+			}
+		});
+
 		test("stop() ends deliveries", async () => {
 			const space = await createTaskSpace();
 			const atCoordinator = await watch(coordinator, space);

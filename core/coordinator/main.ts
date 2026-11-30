@@ -1,5 +1,19 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { P256Keypair } from "@atproto/crypto";
 import { IdResolver } from "@atproto/identity";
+import { WeightedRanking } from "../../services/matching_service/weighted_ranking.js";
+import { CoverageRouting } from "../../services/routing_service/coverage_routing.js";
+import {
+	type AtprotoSpacePolicies,
+	AtprotoSpaces,
+} from "../../services/space_service/atproto_spaces.js";
+import {
+	LocalSimGateway,
+	LocalSimSpaceAuthority,
+} from "../protocol/communication/in_memory/at_gateway_localsim.js";
+import type { AtProtocolNetwork } from "../protocol/communication/in_memory/at_protocol_network.js";
 import {
 	PdsGateway,
 	PdsSpaceAuthority,
@@ -7,14 +21,17 @@ import {
 import type {
 	AtprotoGateway,
 	SpaceAuthority,
+	SpacePolicy,
 } from "../protocol/interfaces/internal/atproto_gateway.js";
 import type { AttestationSigner } from "../protocol/interfaces/internal/attestation.js";
 import type { CoordinatorApi } from "../protocol/interfaces/internal/coordinator_api.js";
 import type { MatchingEngine } from "../protocol/interfaces/internal/matching_engine.js";
+import type { ProtocolLogEntry } from "../protocol/interfaces/internal/protocol_log.js";
 import type { RequestRouter } from "../protocol/interfaces/internal/request_router.js";
 import type { SpaceService } from "../protocol/interfaces/internal/space_service.js";
 import type { CoordinatorStores } from "../protocol/interfaces/internal/stores.js";
 import type { Did } from "../protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../protocol/protocol_config/coordinator_service.js";
 import { logInCoordinator } from "./authentication/account_session.js";
 import { P256AttestationSigner } from "./authentication/attestation_signer.js";
 import {
@@ -36,6 +53,10 @@ import {
 	type IdentityConfig,
 } from "./config/identity_config.js";
 import {
+	DEFAULT_OBSERVER_CONFIG,
+	type ObserverConfig,
+} from "./config/observer_config.js";
+import {
 	DEFAULT_RUNTIME_CONFIG,
 	type RuntimeConfig,
 } from "./config/runtime_config.js";
@@ -43,22 +64,37 @@ import {
 	DEFAULT_TASKS_CONFIG,
 	type TasksConfig,
 } from "./config/tasks_config.js";
+import { createMemoryStores } from "./data/memory_stores.js";
 import { openSqliteStores } from "./data/sqlite_stores.js";
 import { type Clock, systemClock } from "./library/clock.js";
 import { readSecrets } from "./library/environment.js";
 import { CoordinatorApiHandlers } from "./runtime/api_handlers.js";
 import { BillingRuntime } from "./runtime/billing.js";
+import {
+	openProtocolLogFile,
+	ProtocolObserver,
+} from "./runtime/protocol_observer.js";
 import { PublicIndexer } from "./runtime/public_indexer.js";
 import { TaskRunner } from "./runtime/task_runner.js";
 import {
 	type RunningXrpcServer,
 	startXrpcServer,
+	toLocalSimService,
 } from "./runtime/xrpc_server.js";
 
-// Entry point of the coordinator. startCoordinator() wires the parts from what it is given, so
-// tests start it on the in-memory network; main() builds the real dependencies and starts it.
+// Entry point of the coordinator. startCoordinator() wires the parts from what it is given;
+// selectServices() picks the services; main() builds the real dependencies and starts it on the
+// network, startInMemoryCoordinator() on the in-memory network (demo, tests).
 // This is the only file that chooses implementations, and the only one that may import from
 // services/ (see services/_services.md).
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Constants
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Space policies with the placeholder {coordinator}, relative to the repository root, where the
+// coordinator is started (README) (policy_types/_policy_types.md)
+const POLICY_FOLDER = "core/protocol/type_definition/policy_types";
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Configuration
@@ -71,6 +107,7 @@ export interface CoordinatorConfigs {
 	readonly runtime: RuntimeConfig;
 	readonly data: DataConfig;
 	readonly environment: EnvironmentConfig;
+	readonly observer: ObserverConfig;
 }
 
 export const DEFAULT_COORDINATOR_CONFIGS: CoordinatorConfigs = {
@@ -80,6 +117,7 @@ export const DEFAULT_COORDINATOR_CONFIGS: CoordinatorConfigs = {
 	runtime: DEFAULT_RUNTIME_CONFIG,
 	data: DEFAULT_DATA_CONFIG,
 	environment: DEFAULT_ENVIRONMENT_CONFIG,
+	observer: DEFAULT_OBSERVER_CONFIG,
 };
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -165,24 +203,48 @@ export async function startCoordinator(
 	};
 }
 
-// What services/ provides. Routing and matching are implemented; the space service still lacks
-// the feed spaces (S3), so the real coordinator cannot start yet. Tests pass their own services to
-// startCoordinator.
-interface ServiceContext {
+// What the services act with: the coordinator's DID, its gateway and its space authority
+export interface ServiceContext {
 	coordinator: Did;
 	gateway: AtprotoGateway;
 	authority: SpaceAuthority;
 }
 
-function selectServices(_context: ServiceContext): CoordinatorServices {
-	// Once the space service has feed spaces (S3), construct the services here:
-	// router: new CoverageRouting(), matching: new WeightedRanking(),
-	// spaces: new AtprotoSpaces(context, policies), where policies holds task.json,
-	// request_intake.json and offer_intake.json from
-	// core/protocol/type_definition/policy_types/ with {coordinator} filled in
-	throw new Error(
-		"selectServices: the space service has no feed spaces yet (S3, see services/_services.md)",
-	);
+// The services from services/: routing by coverage (S4), weighted ranking (S5), and the spaces on
+// atproto Spaces (S1 to S3, S6) with the policies from policy_types/
+export async function selectServices(
+	context: ServiceContext,
+): Promise<CoordinatorServices> {
+	return {
+		router: new CoverageRouting(),
+		matching: new WeightedRanking(),
+		spaces: new AtprotoSpaces(
+			context,
+			await loadSpacePolicies(context.coordinator),
+		),
+	};
+}
+
+// One policy per space type, with the coordinator's DID filled in for {coordinator}
+async function loadSpacePolicies(
+	coordinator: Did,
+): Promise<AtprotoSpacePolicies> {
+	const load = async (fileName: string): Promise<SpacePolicy> => {
+		const text = await readFile(
+			path.join(process.cwd(), POLICY_FOLDER, fileName),
+			"utf8",
+		);
+		const { policy } = JSON.parse(
+			text.replaceAll("{coordinator}", coordinator),
+		);
+		return policy as SpacePolicy;
+	};
+	return {
+		task: await load("task.json"),
+		requestIntake: await load("request_intake.json"),
+		offerIntake: await load("offer_intake.json"),
+		feed: await load("feed.json"),
+	};
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -227,7 +289,7 @@ export async function main(
 	const authority = new PdsSpaceAuthority(agent);
 
 	// 4. The services, the coordinator and its XRPC server
-	const services = selectServices({ coordinator, gateway, authority });
+	const services = await selectServices({ coordinator, gateway, authority });
 	const running = await startCoordinator(
 		{ coordinator, gateway, stores, services, signer, clock: systemClock },
 		configs,
@@ -251,8 +313,37 @@ export async function main(
 	}
 	console.log(`Coordinator ${coordinator} listening on port ${server.port}`);
 
-	// 5. Stop cleanly on Ctrl+C or a stop signal
+	// 5. The protocol log, if configured: the observer gets a gateway without a revision store,
+	//    so it reads every space from the start, and the feeds the index knows already
+	const { logFile } = configs.observer;
+	let observer: ProtocolObserver | undefined;
+	let protocolLog: ReturnType<typeof openProtocolLogFile> | undefined;
+	if (logFile !== undefined) {
+		protocolLog = openProtocolLogFile(logFile);
+		observer = new ProtocolObserver(
+			{
+				gateway: new PdsGateway({
+					agent,
+					didResolver,
+					firehoseService: runtime.firehoseUrl,
+					pollIntervalMs: runtime.spacePollIntervalMs,
+					onError: (error) => console.error(error),
+				}),
+				coordinator,
+				clock: systemClock,
+				onEntry: protocolLog.write,
+				feeds: (await stores.publicIndex.listFeeds()).map(({ uri }) => uri),
+			},
+			configs.observer,
+		);
+		await observer.start();
+		console.log(`Protocol log: ${logFile}`);
+	}
+
+	// 6. Stop cleanly on Ctrl+C or a stop signal
 	const shutDown = async () => {
+		observer?.stop();
+		await protocolLog?.close();
 		await server.close();
 		await running.stop();
 		stores.close();
@@ -268,6 +359,93 @@ export async function main(
 			);
 		});
 	}
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Running on the in-memory network
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+export interface InMemoryCoordinator {
+	did: Did;
+	// The coordinator's gateway; as the space authority it may read every one of its spaces
+	gateway: AtprotoGateway;
+	running: RunningCoordinator;
+	// The protocol observer, when onProtocolLog was given
+	observer?: ProtocolObserver;
+	// Stop the protocol observer, if one runs, and the coordinator
+	stop(): Promise<void>;
+}
+
+export interface InMemoryCoordinatorOptions {
+	// Time for deadlines; defaults to the system clock
+	clock?: Clock;
+	// Failures in background work; defaults to console.error
+	onError?: (error: unknown) => void;
+	// Receive the protocol log: a ProtocolObserver starts with the coordinator, before anything
+	// else is written, with configs.observer
+	onProtocolLog?: (entry: ProtocolLogEntry) => void;
+}
+
+// Start a coordinator on the in-memory network with the services main() uses, memory stores and a
+// fresh attestation key, and answer its calls (register, checkUserAccess) on that network.
+// For the demo and tests: nothing is kept, and the key is published nowhere, since the in-memory
+// network resolves no DID documents. All participants must use the same network object.
+export async function startInMemoryCoordinator(
+	network: AtProtocolNetwork,
+	coordinator: Did,
+	options: InMemoryCoordinatorOptions = {},
+	configs: CoordinatorConfigs = DEFAULT_COORDINATOR_CONFIGS,
+): Promise<InMemoryCoordinator> {
+	const gateway = new LocalSimGateway(network, coordinator);
+	const authority = new LocalSimSpaceAuthority(network, coordinator);
+	const clock = options.clock ?? systemClock;
+	const keypair = await P256Keypair.create({ exportable: true });
+	const signer = await P256AttestationSigner.fromPrivateKeyHex(
+		Buffer.from(await keypair.export()).toString("hex"),
+		attestationKeyId(coordinator, configs.identity),
+	);
+	const running = await startCoordinator(
+		{
+			coordinator,
+			gateway,
+			stores: createMemoryStores(coordinator),
+			services: await selectServices({ coordinator, gateway, authority }),
+			signer,
+			clock,
+			onError: options.onError,
+		},
+		configs,
+	);
+	network.registerService(
+		coordinatorServiceId(coordinator),
+		toLocalSimService(running.api),
+	);
+
+	// The observer reads with a gateway of its own, so its watches stay apart from the coordinator's
+	let observer: ProtocolObserver | undefined;
+	if (options.onProtocolLog !== undefined) {
+		observer = new ProtocolObserver(
+			{
+				gateway: new LocalSimGateway(network, coordinator),
+				coordinator,
+				clock,
+				onEntry: options.onProtocolLog,
+				onError: options.onError,
+			},
+			configs.observer,
+		);
+		await observer.start();
+	}
+	return {
+		did: coordinator,
+		gateway,
+		running,
+		...(observer === undefined ? {} : { observer }),
+		stop: async () => {
+			observer?.stop();
+			await running.stop();
+		},
+	};
 }
 
 // Runs when started directly: node dist/core/coordinator/main.js
