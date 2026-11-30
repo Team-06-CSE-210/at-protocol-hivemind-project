@@ -9,10 +9,13 @@ import {
 	taxiNameOf,
 } from "../library/demo_state";
 import { DEFAULT_VIEW_CONFIG } from "../view_config";
+import ProtocolSteps from "./protocol_steps";
+import RidePanel from "./ride_panel";
 
 // The demo page: follows the demo runner's event stream (demo/autonomous_taxi/run_demo.ts) and
-// shows it on the map. The browser reconnects on its own if the stream drops; the runner then
-// sends a fresh snapshot.
+// shows it on the map, next to two panels: the ride as the rider's app sees it, and every step on
+// the protocol. The browser reconnects on its own if the stream drops; the runner then sends a
+// fresh snapshot.
 // Used by: app/page.tsx
 
 // Leaflet needs the browser, so the map loads on the client only
@@ -57,13 +60,35 @@ export default function DemoView() {
 				</span>
 				<span>{rideStatus}</span>
 			</p>
-			<div className="demo-map-area">
-				<DemoMap
-					zones={state.zones}
-					taxis={state.taxis}
-					ride={ride}
-					config={DEFAULT_VIEW_CONFIG}
-				/>
+			<div className="demo-workspace">
+				<div className="demo-map-area">
+					<DemoMap
+						zones={state.zones}
+						taxis={state.taxis}
+						ride={ride}
+						config={DEFAULT_VIEW_CONFIG}
+					/>
+				</div>
+				<aside className="demo-sidebar">
+					<section aria-labelledby="rider-heading">
+						<h2 id="rider-heading">Rider app</h2>
+						<p className="panel-note">
+							What the rider's task handle reads from the task space.
+						</p>
+						<RidePanel ride={ride} nameOf={(did) => taxiNameOf(state, did)} />
+					</section>
+					<section
+						className="demo-steps-section"
+						aria-labelledby="protocol-heading"
+					>
+						<h2 id="protocol-heading">On the protocol</h2>
+						<p className="panel-note">
+							Every record and call, seen with the coordinator's access. Only
+							the demo sees all of it.
+						</p>
+						<ProtocolSteps steps={state.steps} />
+					</section>
+				</aside>
 			</div>
 		</main>
 	);

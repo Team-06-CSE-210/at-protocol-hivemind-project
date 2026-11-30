@@ -8,6 +8,7 @@ import {
 	CircleMarker,
 	MapContainer,
 	Polygon,
+	Polyline,
 	TileLayer,
 	Tooltip,
 	useMap,
@@ -95,6 +96,8 @@ export default function DemoMap({ zones, taxis, ride, config }: DemoMapProps) {
 				</>
 			)}
 
+			<Course ride={ride} taxis={taxis} />
+
 			{taxis.map((taxi) => {
 				const serving = taxi.did === ride?.assignedAgent;
 				return (
@@ -152,6 +155,25 @@ function ZoneShape({ zone }: { zone: Zone }) {
 		>
 			{tooltip}
 		</Polygon>
+	);
+}
+
+// The serving taxi's course: to the pickup, then with the rider to the destination. TaxiBehavior
+// drives in straight lines, so a straight line is its exact course.
+function Course({ ride, taxis }: { ride?: Ride; taxis: Taxi[] }) {
+	const taxi = taxis.find(({ did }) => did === ride?.assignedAgent);
+	if (ride === undefined || taxi === undefined || ride.phase !== "assigned") {
+		return null;
+	}
+	const onBoard = ride.progress === "arrived" || ride.progress === "inProgress";
+	const points = onBoard
+		? [taxi.position, ride.dropoff]
+		: [taxi.position, ride.pickup, ride.dropoff];
+	return (
+		<Polyline
+			positions={points.map(toLatLng)}
+			pathOptions={{ color: MAP_COLORS.magenta, weight: 3, dashArray: "6 6" }}
+		/>
 	);
 }
 

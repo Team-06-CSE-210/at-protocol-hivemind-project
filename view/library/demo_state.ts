@@ -13,14 +13,26 @@ import type {
 // State
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// A protocol step with a key that stays the same while the list grows, for React
+export interface ListedStep extends ProtocolStep {
+	key: number;
+}
+
 export interface DemoState {
 	zones: Zone[];
 	taxis: Taxi[];
 	ride?: Ride;
-	steps: ProtocolStep[];
+	steps: ListedStep[];
+	// Key of the next step that arrives
+	nextStepKey: number;
 }
 
-export const EMPTY_DEMO_STATE: DemoState = { zones: [], taxis: [], steps: [] };
+export const EMPTY_DEMO_STATE: DemoState = {
+	zones: [],
+	taxis: [],
+	steps: [],
+	nextStepKey: 0,
+};
 
 // Apply one event. A snapshot replaces everything, so a reconnect starts from the runner's state.
 // Keeps at most maxSteps protocol steps, the latest.
@@ -32,7 +44,10 @@ export function applyDemoEvent(
 	switch (event.type) {
 		case "snapshot": {
 			const { zones, taxis, ride, steps } = event;
-			return { zones, taxis, ride, steps: steps.slice(-maxSteps) };
+			const listed = steps
+				.slice(-maxSteps)
+				.map((step, key) => ({ ...step, key }));
+			return { zones, taxis, ride, steps: listed, nextStepKey: listed.length };
 		}
 		case "taxiMoved":
 			return {
@@ -44,7 +59,14 @@ export function applyDemoEvent(
 		case "ride":
 			return { ...state, ride: event.ride };
 		case "step":
-			return { ...state, steps: [...state.steps, event.step].slice(-maxSteps) };
+			return {
+				...state,
+				steps: [
+					...state.steps,
+					{ ...event.step, key: state.nextStepKey },
+				].slice(-maxSteps),
+				nextStepKey: state.nextStepKey + 1,
+			};
 	}
 }
 

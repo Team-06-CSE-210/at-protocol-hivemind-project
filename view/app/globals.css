@@ -63,3 +63,120 @@ body {
 	flex: 1;
 	height: 100%;
 }
+
+/* Workspace: the map, and a sidebar with the rider app and the protocol steps */
+
+.demo-workspace {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+}
+
+.demo-sidebar {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	width: 380px;
+	padding: 12px;
+	border-left: 1px solid #e5e7eb;
+	font-size: 14px;
+	overflow: hidden;
+}
+
+.demo-sidebar h2 {
+	font-size: 15px;
+}
+
+.panel-note {
+	margin: 2px 0 8px;
+	color: #6b7280;
+	font-size: 13px;
+}
+
+.ride-steps {
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-bottom: 8px;
+}
+
+.ride-steps li {
+	padding-left: 18px;
+	color: #9ca3af;
+	position: relative;
+}
+
+.ride-steps li::before {
+	content: "○";
+	position: absolute;
+	left: 0;
+}
+
+.ride-steps li.is-done {
+	color: #374151;
+}
+
+.ride-steps li.is-done::before {
+	content: "●";
+}
+
+.ride-steps li.is-current {
+	color: #b0186e;
+	font-weight: 600;
+}
+
+.ride-steps li.is-current::before {
+	content: "◉";
+}
+
+.ride-outcome {
+	color: #b4540a;
+	margin-bottom: 8px;
+}
+
+.ride-options {
+	list-style: none;
+	margin-bottom: 8px;
+}
+
+.ride-options li {
+	display: flex;
+	justify-content: space-between;
+}
+
+.ride-score {
+	color: #6b7280;
+}
+
+.demo-steps-section {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+}
+
+.protocol-steps {
+	list-style: none;
+	overflow-y: auto;
+	flex: 1;
+	font-size: 13px;
+}
+
+.protocol-steps li {
+	display: grid;
+	grid-template-columns: auto auto 1fr;
+	gap: 6px;
+	padding: 4px 0;
+	border-bottom: 1px solid #f3f4f6;
+}
+
+.protocol-steps time {
+	color: #9ca3af;
+	font-variant-numeric: tabular-nums;
+}
+
+.step-place {
+	color: #546872;
+	white-space: nowrap;
+}
