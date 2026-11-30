@@ -11,7 +11,8 @@ export interface DemoConfig {
 	readonly maxStepsInSnapshot: number;
 	// Wait before a choose-mode rider picks the best option, so the options stay visible
 	readonly selectionDelayMs: number;
-	// Wait between a taxi's attempts to follow a task space it offered on (K5 stand-in)
+	// Wait between a taxi's looks at the task space of a task it accepted (AssignmentConfig);
+	// short, so the winner starts soon on the in-memory network
 	readonly accessRetryMs: number;
 	// Wait between the protocol observer's attempts to follow a task space the coordinator has
 	// not created yet; short, so the observer's timings stay close on the in-memory network

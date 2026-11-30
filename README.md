@@ -135,7 +135,7 @@ The feed owner publishes a feed declaration for a zone (its coverage area). The 
 1. The operator registers (`HivemindOrganization.registerAsOperator`, role `operator`); once its payment is recorded, it is `active`.
 2. Each vehicle publishes its agent profile, naming its operator and the zones it serves (`HivemindAgent.publishProfile`).
 3. The operator enrolls each vehicle as its agent (`enrollAgent`, role `agent`); the coordinator checks that the profile names the operator. The order matters: enrollment needs the profile, and feed spaces only let enrolled agents in.
-4. The agent client runs one `TaxiBehavior` per vehicle (`demo/autonomous_taxi/simulation/taxi_behavior.ts`, exists): `HivemindAgent.start()` follows the zones' feeds and answers dispatches through it. Assignment execution (K5) still needs to be connected. With `timeScale` 10 from the fleet config, a 10-minute ride takes one minute.
+4. The agent client runs one `TaxiBehavior` per vehicle (`demo/autonomous_taxi/simulation/taxi_behavior.ts`, exists): `HivemindAgent.start()` follows the zones' feeds, answers dispatches through it, and carries out the assignments it wins once their attestation verifies. With `timeScale` 10 from the fleet config, a 10-minute ride takes one minute.
 
 ### 10. Request a ride (terminal 4) (tbd)
 
@@ -165,7 +165,7 @@ Press Ctrl+C in each terminal, starting with the fleet, then the coordinator, th
 | `services/` | step 6 | implemented; `selectServices` in `core/coordinator/main.ts` constructs them |
 | local coordinator configuration | step 6 | `main()` only has the production defaults |
 | demo setup (accounts, zone) | steps 7, 8 | not started |
-| `hivemind_sdk/` | steps 9, 10, 11 | onboarding (`HivemindOrganization`, `HivemindAgent.publishProfile`), offers (`HivemindAgent.start`) and the requester client with its task handle (`HivemindRequester`) exist; missing are feed declarations (K2) and assignment handling with an `AttestationVerifier` (K5) |
+| `hivemind_sdk/` | steps 9, 10, 11 | onboarding (`HivemindOrganization`, `HivemindAgent.publishProfile`), offers (`HivemindAgent.start`), assignment handling with `DidAttestationVerifier` (`HivemindAgent`, K5) and the requester client with its task handle (`HivemindRequester`) exist; missing are feed declarations (K2) |
 | demo runner | steps 7 to 11 | `npm run demo` runs them on the in-memory network (`demo/autonomous_taxi/`); on the local PDS it needs the coordinator's local configuration (C2) |
 | `view/` | step 11 | shows the ride from `npm run demo`; following a ride on the local PDS comes with the demo runner there |
 

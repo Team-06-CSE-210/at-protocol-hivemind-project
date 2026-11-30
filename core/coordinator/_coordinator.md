@@ -9,7 +9,7 @@ The Hivemind coordinator: it registers participants, answers the access checks o
 | `authentication/` | Who is calling and who the coordinator is: login, service-auth verification, the attestation signer, the DID document. |
 | `data/` | Storage behind the interfaces in `stores.ts`: SQLite for running, memory for tests, one contract test for both. |
 | `runtime/` | The running parts: task runner, public-record indexer, API handlers, XRPC server, billing, and the protocol observer. |
-| `main.ts` | Entry point: `startCoordinator()` wires everything from what it is given; `selectServices()` picks the services from `services/`; `main()` builds the real dependencies; `startInMemoryCoordinator()` starts a coordinator on the in-memory network (demo, tests). |
+| `main.ts` | Entry point: `startCoordinator()` wires everything from what it is given; `selectServices()` picks the services from `services/`; `main()` builds the real dependencies; `startInMemoryCoordinator()` starts a coordinator on the in-memory network (demo, tests) and returns its attestation key (`attestationDidKey`), since that network resolves no DID documents. |
 
 ## Config and library
 
