@@ -50,6 +50,7 @@ export interface AtprotoGateway {
 	): Promise<void>;
 
 	// Delete a record from a space
+	// -> deleting a record that is not there succeeds and reaches no watcher
 	deleteSpaceRecord(
 		space: SpaceRef,
 		collection: Nsid,

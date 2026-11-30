@@ -157,7 +157,7 @@ Press Ctrl+C in each terminal, starting with the fleet, then the coordinator, th
 
 | Part | Needed for | State |
 | --- | --- | --- |
-| `services/` | step 6 | routing and matching are implemented; the space service still lacks the feed spaces (S3), so `selectServices` in `core/coordinator/main.ts` throws |
+| `services/` | step 6 | routing, matching and the space service are implemented; `selectServices` in `core/coordinator/main.ts` does not construct them yet (C2), so it throws |
 | local coordinator configuration | step 6 | `main()` only has the production defaults |
 | demo setup (accounts, zone) | steps 7, 8 | not started |
 | `hivemind_sdk/` | steps 9, 10, 11 | onboarding (`HivemindOrganization`, `HivemindAgent.publishProfile`), offers (`HivemindAgent.start`) and the requester client with its task handle (`HivemindRequester`) exist; missing are feed declarations (K2) and assignment handling with an `AttestationVerifier` (K5) |
