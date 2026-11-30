@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import type { TestContext } from "node:test";
+import { l } from "@atproto/lex";
+import type { ProtocolLogEntry } from "../../../core/protocol/interfaces/internal/protocol_log.js";
+import type {
+	Did,
+	TaskState,
+} from "../../../core/protocol/interfaces/internal/types.js";
+import type {
+	ConnectionHooks,
+	DemoConnection,
+} from "../../../demo/autonomous_taxi/demo_connection.js";
+import type { ProtocolStep } from "../../../demo/autonomous_taxi/demo_events.js";
+import {
+	type DemoScenario,
+	startDemoNetwork,
+} from "../../../demo/autonomous_taxi/demo_network.js";
+import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
+
+// The demo scenario's ride, without the event stream or the map, on any connection: in memory
+// (demo_network.test.ts) and on a PDS (tests/e2e/one_ride.test.ts). The rider requests the ride
+// and follows it until the assigned taxi's final report; the caller checks what it needs.
+
+const CONFIG_FOLDER = "demo/autonomous_taxi/config";
+
+// End phases other than completed (task_lifecycle.md)
+const OTHER_END_PHASES = new Set([
+	"failed",
+	"cancelled",
+	"noCoverage",
+	"noOffers",
+	"expired",
+]);
+
+export async function readDemoConfig<T>(fileName: string): Promise<T> {
+	const text = await readFile(
+		path.join(process.cwd(), CONFIG_FOLDER, fileName),
+		"utf8",
+	);
+	return JSON.parse(text) as T;
+}
+
+export interface ScenarioRide {
+	scenario: DemoScenario;
+	fleet: TaxiFleetConfig;
+	// The calls the participants made while they were set up, in order
+	calls: Array<Omit<ProtocolStep, "at" | "kind">>;
+	// The protocol log, and every background failure
+	log: ProtocolLogEntry[];
+	errors: unknown[];
+	taxis: Did[];
+	taskId: string;
+	// The task's state once completed, and the progress statuses the rider saw
+	completed: TaskState;
+	progress: string[];
+}
+
+// Simulated time runs at timeScale times real time; tickMs is the taxis' simulation step
+export async function runScenarioRide(
+	t: TestContext,
+	connect: (hooks: ConnectionHooks) => Promise<DemoConnection>,
+	simulation: { timeScale: number; tickMs: number },
+): Promise<ScenarioRide> {
+	const fleet = await readDemoConfig<TaxiFleetConfig>("taxi_fleet.json");
+	const scenario = await readDemoConfig<DemoScenario>("scenario.json");
+	const calls: ScenarioRide["calls"] = [];
+	const log: ProtocolLogEntry[] = [];
+	const errors: unknown[] = [];
+
+	// 1. The connection and everyone on it
+	const connection = await connect({
+		onProtocolLog: (entry) => log.push(entry),
+		onError: (error) => errors.push(error),
+	});
+	const world = await startDemoNetwork(
+		connection,
+		{ ...fleet, ...simulation },
+		scenario,
+		new Map<Did, string>(),
+		{
+			onMove: () => {},
+			onCall: (call) => calls.push(call),
+			onError: (error) => errors.push(error),
+		},
+	);
+	t.after(() => world.stop());
+
+	// 2. The rider's request; the handle ends on its own once the final progress is in
+	const { pickup, dropoff, passengers } = scenario.rider;
+	const task = await world.rider.client.request(
+		l.asUnknown$TypedObject({
+			$type: "com.hivemind-network.mobility.ride#request",
+			pickup,
+			dropoff,
+			passengers,
+		}),
+	);
+	t.after(() => task.close());
+	const progress: string[] = [];
+	task.onProgress(({ status }) => progress.push(status));
+	const completed = await new Promise<TaskState>((resolve, reject) =>
+		task.onState((state) => {
+			if (state.phase === "completed") {
+				resolve(state);
+			} else if (OTHER_END_PHASES.has(state.phase)) {
+				reject(new Error(`The ride ended in ${state.phase}`));
+			}
+		}),
+	);
+	assert.ok(completed.assignedAgent !== undefined);
+	return {
+		scenario,
+		fleet,
+		calls,
+		log,
+		errors,
+		taxis: world.taxis.map(({ did }) => did),
+		taskId: task.taskId,
+		completed,
+		progress,
+	};
+}
+
+// The task's timings in the protocol log, in order
+export function milestonesOf(ride: ScenarioRide): string[] {
+	return ride.log.flatMap((entry) =>
+		entry.type === "timing" && entry.taskId === ride.taskId
+			? [entry.milestone]
+			: [],
+	);
+}

@@ -1,59 +1,47 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { DidDocument } from "@atproto/identity";
-import { l } from "@atproto/lex";
-import { attestationKeyId } from "../../core/coordinator/authentication/did_document.js";
-import {
-	DEFAULT_COORDINATOR_CONFIGS,
-	type InMemoryCoordinator,
-	startInMemoryCoordinator,
-} from "../../core/coordinator/main.js";
-import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
-import { AtProtocolNetwork } from "../../core/protocol/communication/in_memory/at_protocol_network.js";
-import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
-import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
 import type {
 	AtUri,
 	Did,
+	Draft,
 	FeedDeclaration,
 	GeoPoint,
 } from "../../core/protocol/interfaces/internal/types.js";
-import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import {
 	type AssignmentConfig,
 	DEFAULT_ASSIGNMENT_CONFIG,
 } from "../../hivemind_sdk/assignment_config.js";
-import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
 import { HivemindAgent } from "../../hivemind_sdk/hivemind_agent.js";
 import { HivemindOrganization } from "../../hivemind_sdk/hivemind_organization.js";
 import { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
-import type { DemoConfig } from "./config/demo_config.js";
+import type { DemoConnection } from "./demo_connection.js";
 import type { ProtocolStep } from "./demo_events.js";
 import {
 	TaxiBehavior,
 	type TaxiFleetConfig,
 } from "./simulation/taxi_behavior.js";
 
-// The taxi demo's participants on the in-memory network, onboarded in the order of README steps
-// 7 to 10: the coordinator, the zone, the operator and its taxis, the rider. Every participant
-// has its own account and Gateway and uses the SDK, so the same steps later run on a local PDS by
-// swapping the Gateway (AtprotoGateway, ADR-005).
-// The coordinator is the real one with the real services (startInMemoryCoordinator in
-// core/coordinator/main.ts), with its protocol observer on; each taxi is a HivemindAgent that
-// verifies and carries out its assignments (K5). Stand-ins, each to be replaced by its work
-// package:
-// - the zone owner writes its feed.declaration directly, without an SDK call (K2)
-// - the operator's payment is recorded directly (payment service, later)
-// Used by: run_demo.ts
+// The taxi demo's participants, onboarded in the order of README steps 8 to 10: the zone, the
+// operator and its taxis, the rider. Each has its own account and gateway and uses the SDK, so
+// the same steps run on the in-memory network and on a PDS; demo_connection.ts provides either
+// (AtprotoGateway, ADR-005). Each taxi is a HivemindAgent that verifies and carries out its
+// assignments (K5). The one stand-in left: in memory, the operator's payment is recorded
+// directly (the payment service comes later); a coordinator on a PDS runs without payments.
+// Used by: run_demo.ts, tests/e2e/
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Constants
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// Accounts of the demo. The in-memory network resolves no DID documents, so any DID works.
-const COORDINATOR: Did = "did:plc:demo-coordinator";
-const ZONE_OWNER: Did = "did:plc:demo-zone-owner";
-const OPERATOR: Did = "did:plc:demo-operator";
-const RIDER: Did = "did:plc:demo-rider";
+// Names of the demo's accounts, the taxis' after their vehicle ids. On a PDS each is
+// <name>.<handle domain>; the prefix keeps them clear of handles a PDS reserves ("operator")
+const ZONE_OWNER = "demo-zone-owner";
+const OPERATOR = "demo-operator";
+const RIDER = "demo-rider";
+const TAXI_PREFIX = "demo-";
+
+// How often a taxi tries its feeds while the coordinator indexes the zone: on a PDS the zone's
+// feed space appears a moment after the declaration
+const FEED_ATTEMPTS = 40;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Scenario
@@ -75,15 +63,13 @@ export interface DemoScenario {
 	};
 }
 
-// What the demo runner learns from the network while it is set up
+// What the demo runner learns while the participants are set up
 export interface DemoNetworkHooks {
 	// A taxi moved (TaxiBehavior's onMove)
 	onMove(taxi: Did, position: GeoPoint): void;
-	// A call to the coordinator; records reach onProtocolLog instead
+	// A call to the coordinator; records reach the protocol log instead
 	onCall(step: Omit<ProtocolStep, "at" | "kind">): void;
-	// The coordinator's protocol log, from before the first record is written
-	onProtocolLog(entry: ProtocolLogEntry): void;
-	// Failures in background work: coordinator and agents
+	// Failures in background work: the agents
 	onError(error: unknown): void;
 }
 
@@ -98,190 +84,172 @@ export interface DemoTaxi {
 }
 
 export interface DemoNetwork {
-	coordinator: InMemoryCoordinator;
-	// The zone's feed.declaration, as the coordinator indexed it
-	zone: { uri: AtUri; declaration: FeedDeclaration };
+	coordinator: Did;
+	// The zone's feed declaration, as its owner declared it
+	zone: { uri: AtUri; declaration: Draft<FeedDeclaration> };
 	operator: { did: Did; displayName: string };
 	taxis: DemoTaxi[];
 	rider: { did: Did; displayName: string; client: HivemindRequester };
-	// Stop the agents and the coordinator
+	// Stop the agents, then what the connection runs
 	stop(): Promise<void>;
 }
 
-// Start the coordinator and onboard everyone else. names receives each account's display name.
+// Onboard everyone on the connection. names receives each account's display name.
 export async function startDemoNetwork(
+	connection: DemoConnection,
 	fleet: TaxiFleetConfig,
 	scenario: DemoScenario,
-	config: DemoConfig,
 	names: Map<Did, string>,
 	hooks: DemoNetworkHooks,
 ): Promise<DemoNetwork> {
-	const network = new AtProtocolNetwork();
-	const gatewayOf = (did: Did) => new LocalSimGateway(network, did);
-	names.set(COORDINATOR, "Coordinator");
-	names.set(ZONE_OWNER, "Zone owner");
-	names.set(OPERATOR, scenario.operator.displayName);
-	names.set(RIDER, scenario.rider.displayName);
+	const { coordinator } = connection;
+	names.set(coordinator, "Coordinator");
 
-	// 1. The coordinator (README step 6), with the services main() uses and the protocol observer.
-	//    The demo shows the records themselves, and retries task spaces quickly so its timings stay
-	//    close on the in-memory network.
-	const coordinator = await startInMemoryCoordinator(
-		network,
-		COORDINATOR,
-		{ onError: hooks.onError, onProtocolLog: hooks.onProtocolLog },
-		{
-			...DEFAULT_COORDINATOR_CONFIGS,
-			observer: {
-				...DEFAULT_COORDINATOR_CONFIGS.observer,
-				includeRecords: true,
-				spaceRetryMs: config.observerRetryMs,
-			},
-		},
-	);
-
-	// 2. The zone (step 8). STAND-IN for K2 (#38): the feed owner writes its declaration itself.
-	//    The coordinator indexes it from the firehose and creates its feed space.
-	const declaration = hivemind.feed.declaration.main.parse({
-		$type: hivemind.feed.declaration.$nsid,
+	// 1. The zone (step 8): its owner declares it as a feed (K2); the coordinator indexes it from
+	//    the firehose and creates its feed space
+	const zoneOwner = await connection.participant(ZONE_OWNER);
+	names.set(zoneOwner.did, "Zone owner");
+	const declaration: Draft<FeedDeclaration> = {
 		...scenario.zone.declaration,
-		coordinator: COORDINATOR,
-		createdAt: l.toDatetimeString(new Date()),
-	});
-	const zoneUri = await gatewayOf(ZONE_OWNER).putRecord(
-		hivemind.feed.declaration.$nsid,
-		scenario.zone.rkey,
-		l.asUnknown$TypedObject(declaration),
-	);
-	await indexed(coordinator);
-	// The observer follows the zone's feed space once the coordinator has created it; wait for
-	// that, so a ride started right away (--headless) is observed from its first dispatch
-	await coordinator.observer?.whenFollowing(
-		await feedSpaceRef(COORDINATOR, zoneUri),
-	);
+		coordinator,
+	};
+	const zoneUri = await new HivemindOrganization({
+		gateway: zoneOwner.gateway,
+		coordinator,
+	}).declareFeed(scenario.zone.rkey, declaration);
+	await connection.whenFeedIndexed(zoneUri);
 
-	// 3. The operator (step 9.1). STAND-IN for the payment service: its payment is recorded directly.
+	// 2. The operator (step 9.1): active once its payment is recorded, or at once where the
+	//    coordinator runs without the payment service
+	const operator = await connection.participant(OPERATOR);
+	names.set(operator.did, scenario.operator.displayName);
 	const organization = new HivemindOrganization({
-		gateway: gatewayOf(OPERATOR),
-		coordinator: COORDINATOR,
+		gateway: operator.gateway,
+		coordinator,
 	});
-	const pending = await organization.registerAsOperator();
+	const registration = await organization.registerAsOperator();
 	hooks.onCall({
 		place: "coordinator call",
 		actor: scenario.operator.displayName,
-		summary: `registered as operator: ${pending.status}`,
+		summary: `registered as operator: ${registration.status}`,
 	});
-	await coordinator.running.billing.applyPaymentEvent(
-		OPERATOR,
-		"paymentSucceeded",
-	);
-	const active = await organization.registerAsOperator();
-	hooks.onCall({
-		place: "coordinator call",
-		actor: scenario.operator.displayName,
-		summary: `registered again after its payment: ${active.status}`,
-	});
-
-	// 4. The taxis (steps 9.2 to 9.4): profile, enrollment by the operator, then the feeds. They
-	//    check assignments against the coordinator's DID document as a PLC directory would serve
-	//    it, since the in-memory network resolves none, and look at a task space they offered on
-	//    every accessRetryMs, so the winner starts soon
-	const coordinatorDocument: DidDocument = {
-		id: COORDINATOR,
-		verificationMethod: [
-			{
-				id: attestationKeyId(COORDINATOR, DEFAULT_COORDINATOR_CONFIGS.identity),
-				type: "Multikey",
-				controller: COORDINATOR,
-				publicKeyMultibase: coordinator.attestationDidKey.slice(
-					"did:key:".length,
-				),
-			},
-		],
-	};
-	const verifier = new DidAttestationVerifier({
-		resolveDidDocument: async (did) =>
-			did === COORDINATOR ? coordinatorDocument : null,
-	});
-	const assignmentConfig: AssignmentConfig = {
-		...DEFAULT_ASSIGNMENT_CONFIG,
-		retryDelayMs: config.accessRetryMs,
-		maxAccessRetryDelayMs: config.accessRetryMs,
-	};
-	const taxis: DemoTaxi[] = [];
-	const agents: HivemindAgent[] = [];
-	for (const vehicle of fleet.vehicles) {
-		const did = `did:plc:demo-${vehicle.id}` as Did;
-		names.set(did, vehicle.displayName);
-		const gateway = gatewayOf(did);
-		const behavior = new TaxiBehavior(vehicle, {
-			timeScale: fleet.timeScale,
-			tickMs: fleet.tickMs,
-			roadDistanceFactor: fleet.roadDistanceFactor,
-			onMove: (position) => hooks.onMove(did, position),
-		});
-		const agent = new HivemindAgent(
-			{
-				gateway,
-				coordinator: COORDINATOR,
-				profile: {
-					displayName: vehicle.displayName,
-					operator: OPERATOR,
-					taskTypes: declaration.taskTypes,
-					feeds: [zoneUri],
-				},
-				behavior,
-				trustedCoordinators: [COORDINATOR],
-				onError: hooks.onError,
-			},
-			{ verifier, assignmentConfig },
-		);
-		await agent.publishProfile();
-		await organization.enrollAgent(did);
+	if (registration.status !== "active") {
+		if (connection.recordPayment === undefined) {
+			throw new Error(
+				`The operator is ${registration.status}: this coordinator waits for payments, but there is no payment service. Run it with billing.paymentRequired false (--local does).`,
+			);
+		}
+		await connection.recordPayment(operator.did);
+		const active = await organization.registerAsOperator();
 		hooks.onCall({
 			place: "coordinator call",
 			actor: scenario.operator.displayName,
-			summary: `enrolled ${vehicle.displayName} as its agent`,
+			summary: `registered again after its payment: ${active.status}`,
 		});
-		await agent.start();
-		taxis.push({ did, displayName: vehicle.displayName, behavior });
-		agents.push(agent);
 	}
 
-	// 5. The rider (step 10): registers; the request follows when the ride starts
-	const rider = new HivemindRequester({
-		gateway: gatewayOf(RIDER),
-		coordinator: COORDINATOR,
+	// 3. The taxis (steps 9.2 to 9.4): profile, enrollment by the operator, then the feeds. A taxi
+	//    looks at the task space of a task it accepted every retryMs, so the winner starts soon
+	const assignmentConfig: AssignmentConfig = {
+		...DEFAULT_ASSIGNMENT_CONFIG,
+		retryDelayMs: connection.retryMs,
+		maxAccessRetryDelayMs: connection.retryMs,
+	};
+	const taxis: DemoTaxi[] = [];
+	const agents: HivemindAgent[] = [];
+	const stopAgents = async () => {
+		for (const agent of agents) {
+			await agent.stop();
+		}
+	};
+	try {
+		for (const vehicle of fleet.vehicles) {
+			const taxi = await connection.participant(`${TAXI_PREFIX}${vehicle.id}`);
+			names.set(taxi.did, vehicle.displayName);
+			const behavior = new TaxiBehavior(vehicle, {
+				timeScale: fleet.timeScale,
+				tickMs: fleet.tickMs,
+				roadDistanceFactor: fleet.roadDistanceFactor,
+				onMove: (position) => hooks.onMove(taxi.did, position),
+			});
+			const agent = new HivemindAgent(
+				{
+					gateway: taxi.gateway,
+					coordinator,
+					profile: {
+						displayName: vehicle.displayName,
+						operator: operator.did,
+						taskTypes: declaration.taskTypes,
+						feeds: [zoneUri],
+					},
+					behavior,
+					trustedCoordinators: [coordinator],
+					onError: hooks.onError,
+				},
+				{ verifier: connection.verifier, assignmentConfig },
+			);
+			agents.push(agent);
+			await agent.publishProfile();
+			await organization.enrollAgent(taxi.did);
+			hooks.onCall({
+				place: "coordinator call",
+				actor: scenario.operator.displayName,
+				summary: `enrolled ${vehicle.displayName} as its agent`,
+			});
+			await startWhenFeedsOpen(agent, connection.retryMs);
+			taxis.push({ did: taxi.did, displayName: vehicle.displayName, behavior });
+		}
+	} catch (error) {
+		await stopAgents();
+		throw error;
+	}
+
+	// 4. The rider (step 10): registers; the request follows when the ride starts
+	const rider = await connection.participant(RIDER);
+	names.set(rider.did, scenario.rider.displayName);
+	const client = new HivemindRequester({
+		gateway: rider.gateway,
+		coordinator,
 	});
-	const registration = await rider.register();
+	const riderRegistration = await client.register();
 	hooks.onCall({
 		place: "coordinator call",
 		actor: scenario.rider.displayName,
-		summary: `registered as requester: ${registration.status}`,
+		summary: `registered as requester: ${riderRegistration.status}`,
 	});
 
 	return {
 		coordinator,
 		zone: { uri: zoneUri, declaration },
-		operator: { did: OPERATOR, displayName: scenario.operator.displayName },
+		operator: { did: operator.did, displayName: scenario.operator.displayName },
 		taxis,
 		rider: {
-			did: RIDER,
+			did: rider.did,
 			displayName: scenario.rider.displayName,
-			client: rider,
+			client,
 		},
 		stop: async () => {
-			for (const agent of agents) {
-				await agent.stop();
-			}
-			await coordinator.stop();
+			await stopAgents();
+			await connection.stop();
 		},
 	};
 }
 
-// Wait until the coordinator has applied every public record written so far. Firehose deliveries
-// arrive on a later turn of the event loop, so give them one first.
-async function indexed(coordinator: InMemoryCoordinator): Promise<void> {
-	await sleep(0);
-	await coordinator.running.indexer.settled();
+// Follow the agent's feeds. On a PDS the coordinator may still be indexing the zone, and its feed
+// space refuses until it exists, so the agent tries again for a while
+async function startWhenFeedsOpen(
+	agent: HivemindAgent,
+	retryMs: number,
+): Promise<void> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await agent.start();
+			return;
+		} catch (error) {
+			if (attempt >= FEED_ATTEMPTS) {
+				throw error;
+			}
+			await sleep(retryMs);
+		}
+	}
 }

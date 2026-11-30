@@ -1,0 +1,383 @@
+import { readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { AtpAgent } from "@atproto/api";
+import { type DidDocument, IdResolver, MemoryCache } from "@atproto/identity";
+import { logInCoordinator } from "../../core/coordinator/authentication/account_session.js";
+import { attestationKeyId } from "../../core/coordinator/authentication/did_document.js";
+import { systemClock } from "../../core/coordinator/library/clock.js";
+import {
+	type CoordinatorConfigs,
+	coordinatorConfigsFromArguments,
+	DEFAULT_COORDINATOR_CONFIGS,
+	LOCAL_COORDINATOR_CONFIGS,
+	startInMemoryCoordinator,
+} from "../../core/coordinator/main.js";
+import { ProtocolObserver } from "../../core/coordinator/runtime/protocol_observer.js";
+import { createInviteCodes } from "../../core/hivemind_pds/invites.js";
+import { DEFAULT_PDS_CONFIG } from "../../core/hivemind_pds/pds_config.js";
+import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
+import { AtProtocolNetwork } from "../../core/protocol/communication/in_memory/at_protocol_network.js";
+import { PdsGateway } from "../../core/protocol/communication/network/at_gateway_pds.js";
+import type { AtprotoGateway } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
+import type { AttestationVerifier } from "../../core/protocol/interfaces/internal/attestation.js";
+import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
+import type {
+	AtUri,
+	Did,
+} from "../../core/protocol/interfaces/internal/types.js";
+import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
+import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
+import type { DemoConfig } from "./config/demo_config.js";
+
+// Where the demo's participants act: the in-memory network, with the coordinator in this process,
+// or a PDS, local (start_local.ts) or deployed, whose coordinator runs as its own process
+// (npm run coordinator). demo_network.ts onboards the participants the same way on either.
+// Used by: run_demo.ts, demo_network.ts, tests/e2e/
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Constants
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// The coordinator on the in-memory network, which resolves no DIDs, so any DID works
+const MEMORY_COORDINATOR: Did = "did:plc:demo-coordinator";
+
+// Password of every demo account on a PDS; environment only, like the coordinator's secrets
+export const DEMO_PASSWORD_VARIABLE = "HIVEMIND_DEMO_PASSWORD";
+// An invite code for a PDS that requires one, if PDS_ADMIN_PASSWORD is not at hand
+export const DEMO_INVITE_CODE_VARIABLE = "HIVEMIND_DEMO_INVITE_CODE";
+
+// The local PDS of start_local.ts serves handles under .test
+const LOCAL_HANDLE_DOMAIN = "test";
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Connection
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+export interface ConnectionHooks {
+	// The coordinator's protocol log, from before the first record is written
+	onProtocolLog(entry: ProtocolLogEntry): void;
+	// Failures in background work: coordinator, observer, gateways
+	onError(error: unknown): void;
+	// Something the person running the demo should know, e.g. that there is no protocol log
+	onNote?(note: string): void;
+}
+
+export interface Participant {
+	did: Did;
+	gateway: AtprotoGateway;
+}
+
+export interface DemoConnection {
+	// The coordinator every participant uses
+	coordinator: Did;
+	// Log a demo account in, e.g. "demo-rider", and give it its own gateway; on a PDS an account
+	// that does not exist yet is created first
+	participant(name: string): Promise<Participant>;
+	// Checks the taxis' assignments against the coordinator's attestation key
+	verifier: AttestationVerifier;
+	// Wait between two looks at a space that refuses for now (a feed space being created, a task
+	// space before the assignment)
+	retryMs: number;
+	// Wait until the coordinator has indexed a declared feed, as far as this side can see it
+	whenFeedIndexed(feed: AtUri): Promise<void>;
+	// Record an operator's payment, where there is a stand-in for the payment service; a
+	// coordinator on a PDS takes operators without payment (BillingConfig.paymentRequired)
+	recordPayment?(operator: Did): Promise<void>;
+	// Stop what this side runs: the in-memory coordinator, the observer
+	stop(): Promise<void>;
+}
+
+// * * * * * * * * * * * * * * * * * *
+// In memory
+// * * * * * * * * * * * * * * * * * *
+
+// The coordinator with the services main() uses and its protocol observer, in this process. The
+// demo shows the records themselves, and retries task spaces quickly so the timings stay close.
+export async function connectInMemory(
+	config: DemoConfig,
+	hooks: ConnectionHooks,
+): Promise<DemoConnection> {
+	const network = new AtProtocolNetwork();
+	const coordinator = await startInMemoryCoordinator(
+		network,
+		MEMORY_COORDINATOR,
+		{ onError: hooks.onError, onProtocolLog: hooks.onProtocolLog },
+		{
+			...DEFAULT_COORDINATOR_CONFIGS,
+			observer: {
+				...DEFAULT_COORDINATOR_CONFIGS.observer,
+				includeRecords: true,
+				spaceRetryMs: config.observerRetryMs,
+			},
+		},
+	);
+
+	// The coordinator's DID document as a PLC directory would serve it: this network resolves none
+	const document: DidDocument = {
+		id: coordinator.did,
+		verificationMethod: [
+			{
+				id: attestationKeyId(
+					coordinator.did,
+					DEFAULT_COORDINATOR_CONFIGS.identity,
+				),
+				type: "Multikey",
+				controller: coordinator.did,
+				publicKeyMultibase: coordinator.attestationDidKey.slice(
+					"did:key:".length,
+				),
+			},
+		],
+	};
+	return {
+		coordinator: coordinator.did,
+		participant: async (name) => {
+			const did = `did:plc:${name}` as Did;
+			return { did, gateway: new LocalSimGateway(network, did) };
+		},
+		verifier: new DidAttestationVerifier({
+			resolveDidDocument: async (did) =>
+				did === coordinator.did ? document : null,
+		}),
+		retryMs: config.accessRetryMs,
+		// Firehose deliveries arrive on a later turn of the event loop; then the observer follows
+		// the feed space, so a ride started right away is observed from its first dispatch
+		whenFeedIndexed: async (feed) => {
+			await sleep(0);
+			await coordinator.running.indexer.settled();
+			await coordinator.observer?.whenFollowing(
+				await feedSpaceRef(coordinator.did, feed),
+			);
+		},
+		// STAND-IN for the payment service (services/payment_service/, later)
+		recordPayment: async (operator) => {
+			await coordinator.running.billing.applyPaymentEvent(
+				operator,
+				"paymentSucceeded",
+			);
+		},
+		stop: () => coordinator.stop(),
+	};
+}
+
+// * * * * * * * * * * * * * * * * * *
+// On a PDS
+// * * * * * * * * * * * * * * * * * *
+
+export interface PdsTarget {
+	// The coordinator's settings: where its PDS, PLC directory and firehose are, and its account
+	configs: CoordinatorConfigs;
+	// Handles of the demo's accounts end in it: "test" on the local PDS, the PDS's host name
+	// (PDS_HOSTNAME) on a deployed one
+	handleDomain: string;
+}
+
+export class DemoSetupError extends Error {}
+
+// The target of --network: "local" for start_local.ts, or the path of a deployment's config file,
+// the one the coordinator runs with (main.js --config), whose "demo" section names the handles
+export async function pdsTargetOf(network: string): Promise<PdsTarget> {
+	if (network === "local") {
+		return {
+			configs: LOCAL_COORDINATOR_CONFIGS,
+			handleDomain: LOCAL_HANDLE_DOMAIN,
+		};
+	}
+	const configs = await coordinatorConfigsFromArguments(["--config", network]);
+	const { demo } = JSON.parse(await readFile(network, "utf8")) as {
+		demo?: { handleDomain?: unknown };
+	};
+	if (typeof demo?.handleDomain !== "string" || demo.handleDomain === "") {
+		throw new DemoSetupError(
+			`${network}: "demo.handleDomain" must name the domain of the demo accounts' handles`,
+		);
+	}
+	return { configs, handleDomain: demo.handleDomain };
+}
+
+// The participants log in to accounts on the PDS; the coordinator runs elsewhere. With the
+// coordinator's password at hand, an observer reads every space as the coordinator does and
+// streams the protocol log; without it the demo shows only its own calls.
+export async function connectToPds(
+	target: PdsTarget,
+	config: DemoConfig,
+	hooks: ConnectionHooks,
+	environment: Readonly<Record<string, string | undefined>> = process.env,
+): Promise<DemoConnection> {
+	const { identity, runtime, observer: observerConfig } = target.configs;
+	const didResolver = new IdResolver({
+		plcUrl: identity.plcUrl,
+		didCache: new MemoryCache(),
+	});
+
+	// 1. The coordinator, from its handle; its own process must be running
+	const coordinator = await coordinatorDidOf(identity.pdsUrl, identity);
+
+	// 2. The demo accounts' password
+	const password = environment[DEMO_PASSWORD_VARIABLE];
+	if (password === undefined || password === "") {
+		throw new DemoSetupError(
+			`Set ${DEMO_PASSWORD_VARIABLE} (e.g. in .env): the password of the demo's accounts on ${identity.pdsUrl}`,
+		);
+	}
+
+	// 3. The protocol log, if the coordinator's password is at hand: a gateway of its own without
+	//    a revision store, so it reads every space from the start (as main.js --log does)
+	let observer: ProtocolObserver | undefined;
+	const coordinatorPassword =
+		environment[target.configs.environment.accountPasswordVariable];
+	if (coordinatorPassword !== undefined && coordinatorPassword !== "") {
+		const agent = await logInCoordinator(identity, coordinatorPassword);
+		observer = new ProtocolObserver(
+			{
+				gateway: new PdsGateway({
+					agent,
+					didResolver,
+					firehoseService: runtime.firehoseUrl,
+					pollIntervalMs: config.pdsPollIntervalMs,
+					onError: hooks.onError,
+				}),
+				coordinator,
+				clock: systemClock,
+				onEntry: hooks.onProtocolLog,
+				onError: hooks.onError,
+			},
+			{
+				...observerConfig,
+				includeRecords: true,
+				spaceRetryMs: config.networkRetryMs,
+			},
+		);
+		await observer.start();
+	} else {
+		hooks.onNote?.(
+			`No protocol log: ${target.configs.environment.accountPasswordVariable} is not set, so only the demo's own calls are shown`,
+		);
+	}
+
+	// 4. Accounts: logged in, or created with an invite code if the PDS wants one
+	let inviteCode: Promise<string | undefined> | undefined;
+	const participant = async (name: string): Promise<Participant> => {
+		const handle = `${name}.${target.handleDomain}`;
+		const agent = new AtpAgent({ service: identity.pdsUrl });
+		try {
+			await agent.login({ identifier: handle, password });
+		} catch (error) {
+			if (!isUnknownAccount(error)) {
+				throw error;
+			}
+			inviteCode ??= inviteCodeFor(identity.pdsUrl, environment);
+			try {
+				await agent.createAccount({
+					handle,
+					email: `${name}@example.com`,
+					password,
+					inviteCode: await inviteCode,
+				});
+			} catch (createError) {
+				throw new DemoSetupError(
+					`Could not log in to or create ${handle}: ${errorMessage(createError)}. An existing account needs ${DEMO_PASSWORD_VARIABLE} as its password; a PDS that requires invites needs ${DEMO_INVITE_CODE_VARIABLE} or ${DEFAULT_PDS_CONFIG.adminPasswordVariable}`,
+				);
+			}
+		}
+		return {
+			did: agent.assertDid,
+			gateway: new PdsGateway({
+				agent,
+				didResolver,
+				pollIntervalMs: config.pdsPollIntervalMs,
+				onError: hooks.onError,
+			}),
+		};
+	};
+
+	return {
+		coordinator,
+		participant,
+		verifier: new DidAttestationVerifier({
+			resolveDidDocument: (did, forceRefresh) =>
+				didResolver.did.resolve(did, forceRefresh),
+		}),
+		retryMs: config.networkRetryMs,
+		// Only the observer can see the feed space; without it the taxis try their feeds again
+		whenFeedIndexed: async (feed) => {
+			await observer?.whenFollowing(await feedSpaceRef(coordinator, feed));
+		},
+		stop: async () => {
+			observer?.stop();
+		},
+	};
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Helpers
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// The coordinator's DID: its account identifier if that is a DID, otherwise its handle resolved
+// by its PDS
+async function coordinatorDidOf(
+	pdsUrl: string,
+	identity: CoordinatorConfigs["identity"],
+): Promise<Did> {
+	if (identity.accountIdentifier.startsWith("did:")) {
+		return identity.accountIdentifier as Did;
+	}
+	try {
+		const { data } = await new AtpAgent({
+			service: pdsUrl,
+		}).com.atproto.identity.resolveHandle({
+			handle: identity.accountIdentifier,
+		});
+		return data.did as Did;
+	} catch (error) {
+		throw new DemoSetupError(
+			`Could not resolve the coordinator ${identity.accountIdentifier} at ${pdsUrl}: ${errorMessage(error)}. Is the PDS running, with the coordinator's account?`,
+		);
+	}
+}
+
+// A login refused because the account is not there (or has another password)
+function isUnknownAccount(error: unknown): boolean {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		"error" in error &&
+		error.error === "AuthenticationRequired"
+	);
+}
+
+// The invite code for new demo accounts: from the environment, or a fresh one from the PDS admin
+// if the PDS requires invites and its admin password is at hand. All new accounts share it, so a
+// code from the environment must allow enough uses (one per account, seven for the scenario).
+async function inviteCodeFor(
+	pdsUrl: string,
+	environment: Readonly<Record<string, string | undefined>>,
+): Promise<string | undefined> {
+	const given = environment[DEMO_INVITE_CODE_VARIABLE];
+	if (given !== undefined && given !== "") {
+		return given;
+	}
+	const { data } = await new AtpAgent({
+		service: pdsUrl,
+	}).com.atproto.server.describeServer();
+	const adminPassword = environment[DEFAULT_PDS_CONFIG.adminPasswordVariable];
+	if (
+		!data.inviteCodeRequired ||
+		adminPassword === undefined ||
+		adminPassword === ""
+	) {
+		return undefined;
+	}
+	// One code for all demo accounts: the fleet, the zone owner, the operator and the rider
+	const [code] = await createInviteCodes(
+		pdsUrl,
+		DEFAULT_PDS_CONFIG,
+		{ codeCount: 1, useCount: 20 },
+		environment,
+	);
+	return code;
+}
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}

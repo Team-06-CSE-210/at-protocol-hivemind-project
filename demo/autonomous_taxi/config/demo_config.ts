@@ -17,6 +17,12 @@ export interface DemoConfig {
 	// Wait between the protocol observer's attempts to follow a task space the coordinator has
 	// not created yet; short, so the observer's timings stay close on the in-memory network
 	readonly observerRetryMs: number;
+	// On a PDS (--network): how often the participants and the observer check the spaces they
+	// follow for new records (PdsGateway polls; the coordinator has its own interval)
+	readonly pdsPollIntervalMs: number;
+	// On a PDS: wait between attempts at a space that refuses for now (a feed space being
+	// created, a task space before the assignment), for taxis and observer alike
+	readonly networkRetryMs: number;
 	// File the demo appends the protocol log to as JSON lines (npm run demo -- --log <file>
 	// overrides it); none: the log is only shown
 	readonly protocolLogFile?: string;
@@ -29,4 +35,6 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	selectionDelayMs: 2_000,
 	accessRetryMs: 250,
 	observerRetryMs: 10,
+	pdsPollIntervalMs: 500,
+	networkRetryMs: 500,
 };
