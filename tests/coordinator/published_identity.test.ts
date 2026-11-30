@@ -39,12 +39,11 @@ import type {
 	Did,
 	SpaceRef,
 } from "../../core/protocol/interfaces/internal/types.js";
-import {
-	INTAKE_SPACE_KEY,
-	SPACE_TYPES,
-} from "../../core/protocol/protocol_config/space_definition.js";
+import { requestIntakeSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import { submitRequest } from "../../hivemind_sdk/hivemind_requester.js";
-import { eventually, loadPolicy } from "../gateway/gateway_contract.js";
+import { AtprotoSpaces } from "../../services/space_service/atproto_spaces.js";
+import { eventually } from "../gateway/gateway_contract.js";
+import { loadSpacePolicies } from "../services/space_service/space_policies.js";
 import { FakeSpaceService } from "./fixtures.js";
 
 // The coordinator's DID entries on a real PDS and PLC directory (@atproto/dev-env, frozen Spaces
@@ -201,15 +200,21 @@ describe("coordinator identity: published with a PLC update", () => {
 			identity.serviceUrl,
 		);
 
-		// 3. The request intake, watched as the coordinator watches it
-		intake = await new PdsSpaceAuthority(local.coordinatorAgent).createSpace(
-			SPACE_TYPES.requestIntake,
-			INTAKE_SPACE_KEY,
-			await loadPolicy("request_intake.json", coordinator),
+		// 3. The request intake, set up and watched through AtprotoSpaces as the coordinator does
+		const spaces = new AtprotoSpaces(
+			{
+				coordinator,
+				gateway: gatewayFor(local.coordinatorAgent),
+				authority: new PdsSpaceAuthority(local.coordinatorAgent),
+			},
+			await loadSpacePolicies(coordinator),
 		);
-		const gateway = gatewayFor(local.coordinatorAgent);
+		await spaces.setUpIntakes();
+		// The coordinator repeats setup after a restart; the PDS must not reject it
+		await spaces.setUpIntakes();
+		intake = requestIntakeSpaceRef(coordinator);
 		stopWatches.push(
-			await gateway.watchSpace(intake, (change) => intakeChanges.push(change)),
+			await spaces.watchRequestIntake((change) => intakeChanges.push(change)),
 		);
 	});
 

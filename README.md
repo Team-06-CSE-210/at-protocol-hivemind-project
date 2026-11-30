@@ -31,6 +31,19 @@ Every folder has an overview doc named `_<folder>.md`. Imports point toward `cor
 
 The [CI workflow](.github/workflows/ci.yml) runs `npm ci`, `npm run check`, and `npm test` with the Node version in `.nvmrc` on pull requests and pushes to `develop` and `main`. Keep shared TypeScript module tests under `tests/` so the repository check runs them automatically. Add a separate job when a module needs a different toolchain or infrastructure.
 
+Offer routing (K4 and S2) uses the existing Gateway interface: feed dispatch -> agent behavior ->
+offer intake -> coordinator collector. See [the SDK overview](hivemind_sdk/_hivemind_sdk.md#offer-routing)
+and [the space service overview](services/space_service/_space_service.md) for the integration points.
+To build and run only its local simulation tests, after `npm ci`:
+
+```bash
+npm run build
+node --test dist/tests/hivemind_sdk/hivemind_agent.test.js dist/tests/coordinator/runtime/offer_routing.test.js dist/tests/services/space_service/atproto_spaces.test.js
+```
+
+These tests use `LocalSimGateway` and the coordinator's real access and collection code. They do
+not start a PDS. The full demo still needs the other missing services described below.
+
 ## Running the demo locally
 
 The taxi demo in steps. Steps marked **(tbd)** do not work yet; they say what they will do once the missing parts exist ([Missing parts](#missing-parts)). Steps 1 to 5 work today.
@@ -114,9 +127,10 @@ The feed owner publishes a feed declaration for a zone (its coverage area). The 
 
 ### 9. Start the taxi fleet (terminal 3) (tbd)
 
-1. The operator registers (`register` with role `operator`) and then registers each vehicle as its agent (role `agent`).
-2. Each vehicle publishes its agent profile, naming the zones it serves.
-3. The agent client (`hivemind_sdk/hivemind_agent.ts`, empty so far) runs one `TaxiBehavior` per vehicle (`demo/autonomous_taxi/simulation/taxi_behavior.ts`, exists). With `timeScale` 10 from the fleet config, a 10-minute ride takes one minute.
+1. The operator registers (`HivemindOrganization.registerAsOperator`, role `operator`); once its payment is recorded, it is `active`.
+2. Each vehicle publishes its agent profile, naming its operator and the zones it serves (`HivemindAgent.publishProfile`).
+3. The operator enrolls each vehicle as its agent (`enrollAgent`, role `agent`); the coordinator checks that the profile names the operator. The order matters: enrollment needs the profile, and feed spaces only let enrolled agents in.
+4. The agent client runs one `TaxiBehavior` per vehicle (`demo/autonomous_taxi/simulation/taxi_behavior.ts`, exists): `HivemindAgent.start()` follows the zones' feeds and answers dispatches through it. Assignment execution (K5) still needs to be connected. With `timeScale` 10 from the fleet config, a 10-minute ride takes one minute.
 
 ### 10. Request a ride (terminal 4) (tbd)
 
@@ -141,10 +155,10 @@ Press Ctrl+C in each terminal, starting with the fleet, then the coordinator, th
 
 | Part | Needed for | State |
 | --- | --- | --- |
-| `services/` | step 6 | stubs and placeholders; `selectServices` in `core/coordinator/main.ts` throws until they exist |
+| `services/` | step 6 | routing and matching are implemented; the space service still lacks the feed spaces (S3), so `selectServices` in `core/coordinator/main.ts` throws |
 | local coordinator configuration | step 6 | `main()` only has the production defaults |
 | demo setup (accounts, zone) | steps 7, 8 | not started |
-| `hivemind_sdk/` | steps 9, 10, 11 | the requester, agent and organization clients are empty files; the agent needs an `AttestationVerifier` |
+| `hivemind_sdk/` | steps 9, 10, 11 | onboarding (`HivemindOrganization`, `HivemindAgent.publishProfile`), offers (`HivemindAgent.start`) and `submitRequest` exist; missing are the rest of the requester client (K3, K6), feed declarations (K2) and assignment handling with an `AttestationVerifier` (K5) |
 | demo runner | steps 9, 10 | nothing starts the fleet or sends a request yet |
 | `view/` | step 11 | empty |
 

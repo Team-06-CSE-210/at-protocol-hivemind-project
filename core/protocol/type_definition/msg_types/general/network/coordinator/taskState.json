@@ -53,7 +53,7 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 1000,
-          "description": "Ranking score, higher is better."
+          "description": "Ranking score, higher is better. It compares this option with the other options of the same task only, so show it as a ranking rather than an absolute quality."
         },
         "headline": {
           "type": "string",

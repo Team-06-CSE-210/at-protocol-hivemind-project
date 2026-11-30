@@ -49,11 +49,27 @@ export interface AgentClientOptions {
 	behavior: AgentBehavior;
 	/** Coordinators whose assignments this agent accepts. */
 	trustedCoordinators: Did[];
+	/** Failures in background work, e.g. a dispatch that could not be answered. */
+	onError(error: unknown): void;
+	/** Inject time for tests and simulations; defaults to the system clock. */
+	now?: () => Date;
 }
 
+/**
+ * Onboarding happens in this order: the agent publishes its profile, its operator enrolls it
+ * (`OrganizationClient.enrollAgent`, which checks that the profile names the operator), and then
+ * the agent starts. Feed spaces only let an enrolled agent in.
+ */
 export interface AgentClient {
-	/** Publish the profile, follow the feed spaces it lists and answer dispatches through the behavior. */
+	/** Publish or replace the agent's public profile (rkey `self`) and return its AT-URI. */
+	publishProfile(): Promise<AtUri>;
+	/**
+	 * Publish the profile, follow the feed spaces it lists and answer dispatches through the behavior.
+	 * Rejects if a feed space cannot be followed, e.g. before the operator enrolled the agent; the
+	 * profile is published first either way.
+	 */
 	start(): Promise<void>;
+	/** Stop following the feeds and wait for answers already being written. */
 	stop(): Promise<void>;
 }
 
