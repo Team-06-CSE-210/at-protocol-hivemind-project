@@ -374,13 +374,49 @@ async function loadSpacePolicies(
 // Running on the network
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// Start the coordinator on the network with its secrets from the environment, and stop it cleanly
+// on Ctrl+C or a stop signal
 export async function main(
 	configs: CoordinatorConfigs = DEFAULT_COORDINATOR_CONFIGS,
 ): Promise<void> {
-	const { identity, runtime, data, environment } = configs;
+	const coordinator = await startNetworkCoordinator(
+		configs,
+		readSecrets(configs.environment),
+	);
+	for (const signal of ["SIGINT", "SIGTERM"] as const) {
+		process.once(signal, () => {
+			coordinator.stop().then(
+				() => process.exit(0),
+				(error) => {
+					console.error(error);
+					process.exit(1);
+				},
+			);
+		});
+	}
+}
 
-	// 1. Secrets and the coordinator's session at the Hivemind PDS
-	const { accountPassword, attestationKeyHex } = readSecrets(environment);
+export interface NetworkCoordinator {
+	did: Did;
+	// Port the XRPC server listens on
+	port: number;
+	// Stop the observer, the XRPC server and the coordinator, and close the stores
+	stop(): Promise<void>;
+}
+
+export interface CoordinatorSecrets {
+	accountPassword: string;
+	attestationKeyHex: string;
+}
+
+// The coordinator on the network, as main() runs it; tests/e2e/ start it on an in-process PDS
+export async function startNetworkCoordinator(
+	configs: CoordinatorConfigs,
+	{ accountPassword, attestationKeyHex }: CoordinatorSecrets,
+): Promise<NetworkCoordinator> {
+	const { identity, runtime, data } = configs;
+
+	// 1. The coordinator's session at the Hivemind PDS
 	const agent = await logInCoordinator(identity, accountPassword);
 	// did:web:<webDomain> in production, a did:plc on a local PDS
 	const coordinator = agent.assertDid;
@@ -463,25 +499,17 @@ export async function main(
 		console.log(`Protocol log: ${logFile}`);
 	}
 
-	// 6. Stop cleanly on Ctrl+C or a stop signal
-	const shutDown = async () => {
-		observer?.stop();
-		await protocolLog?.close();
-		await server.close();
-		await running.stop();
-		stores.close();
+	return {
+		did: coordinator,
+		port: server.port,
+		stop: async () => {
+			observer?.stop();
+			await protocolLog?.close();
+			await server.close();
+			await running.stop();
+			stores.close();
+		},
 	};
-	for (const signal of ["SIGINT", "SIGTERM"] as const) {
-		process.once(signal, () => {
-			shutDown().then(
-				() => process.exit(0),
-				(error) => {
-					console.error(error);
-					process.exit(1);
-				},
-			);
-		});
-	}
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
