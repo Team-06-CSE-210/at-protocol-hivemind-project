@@ -459,6 +459,9 @@ export const DEFAULT_ASSIGNMENT_CONFIG: AssignmentConfig = {
 	maxRetryDelayMs: 60_000,
 };
 
+// The longest wait setTimeout supports; Node waits 1 ms instead of anything longer
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 // The end phases of task_lifecycle.md: once a task reaches one, nobody writes to its space any
 // more. Listed here because the SDK may not import core/coordinator/library/task_rules.ts
 const END_PHASES: ReadonlySet<string> = new Set([
@@ -521,7 +524,8 @@ export class AgentAssignmentRunner {
 			!Number.isFinite(config.retryDelayMs) ||
 			config.retryDelayMs < 0 ||
 			!Number.isFinite(config.maxRetryDelayMs) ||
-			config.maxRetryDelayMs < config.retryDelayMs
+			config.maxRetryDelayMs < config.retryDelayMs ||
+			config.maxRetryDelayMs > MAX_TIMER_DELAY_MS
 		) {
 			throw new Error("AgentAssignmentRunner: invalid retry configuration");
 		}
@@ -577,9 +581,19 @@ export class AgentAssignmentRunner {
 			() => this.work.delete(work),
 			(error: unknown) => {
 				this.work.delete(work);
-				this.dependencies.onError(error, taskId);
+				this.reportError(error, taskId);
 			},
 		);
+	}
+
+	// onError is the last place a failure is reported to. An error it throws itself is dropped,
+	// so it cannot end the process as an unhandled rejection
+	private reportError(error: unknown, taskId: TaskId): void {
+		try {
+			this.dependencies.onError(error, taskId);
+		} catch {
+			// Nobody is left to tell
+		}
 	}
 
 	// Follow the task space, trying again while it is refused: the winner is added to it just
@@ -690,14 +704,31 @@ export class AgentAssignmentRunner {
 					`AgentAssignmentRunner: refused the assignment for ${taskId}: already carrying out ${this.active}`,
 				);
 			}
+			// A runner that is stopping starts no new assignment
+			if (this.stopped) {
+				return;
+			}
 			this.active = taskId;
+			// The reporter of this run; it writes nothing once the run is over
+			const run = { over: false };
 			try {
 				await this.withdrawOtherOffers(taskId);
+				// Withdrawing waits for the offer intake: the task may have been cancelled, or the
+				// runner stopped, in the meantime
+				if (this.ended.has(taskId)) {
+					throw new Error(
+						`AgentAssignmentRunner: refused the assignment for ${taskId}: the task has already ended`,
+					);
+				}
+				if (this.stopped) {
+					return;
+				}
 				await this.dependencies.behavior.onAssignment(
 					structuredClone(assignment),
-					(progress) => this.report(taskId, progress),
+					(progress) => this.report(taskId, progress, run),
 				);
 			} finally {
+				run.over = true;
 				this.active = undefined;
 			}
 		} finally {
@@ -735,17 +766,19 @@ export class AgentAssignmentRunner {
 			try {
 				await this.dependencies.withdraw(taskId);
 			} catch (error) {
-				this.dependencies.onError(error, taskId);
+				this.reportError(error, taskId);
 			}
 		}
 	}
 
 	// The ProgressReporter given to onAssignment: one new agent.progress record per call, retried
 	// with the same record key. Once the coordinator ends the task it rejects instead of writing,
-	// so a behavior stops at its next report (task_lifecycle.md: no writes after an end phase)
+	// so a behavior stops at its next report (task_lifecycle.md: no writes after an end phase).
+	// A retry still waiting when onAssignment returns writes nothing either
 	private async report(
 		taskId: TaskId,
 		progress: Draft<AgentProgress>,
+		run: { over: boolean },
 	): Promise<void> {
 		const collection = hivemind.agent.progress.$nsid;
 		const record = hivemind.agent.progress.main.parse({
@@ -759,6 +792,11 @@ export class AgentAssignmentRunner {
 			if (this.ended.has(taskId)) {
 				throw new Error(
 					`AgentAssignmentRunner: task ${taskId} has ended; its task space takes no more writes`,
+				);
+			}
+			if (run.over) {
+				throw new Error(
+					`AgentAssignmentRunner: the assignment for ${taskId} is no longer carried out; its progress is not written`,
 				);
 			}
 			try {
@@ -874,7 +912,13 @@ export class HivemindAgent implements AgentClient {
 	async start(): Promise<void> {
 		await this.publishProfile();
 		this.assignments.start();
-		await this.router.start();
+		try {
+			await this.router.start();
+		} catch (error) {
+			// A task space opened while the feeds were being followed is released as well
+			await this.assignments.stop();
+			throw error;
+		}
 	}
 
 	// Stop following the feeds and task spaces and wait for answers already being written and for

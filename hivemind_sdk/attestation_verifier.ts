@@ -180,7 +180,9 @@ export class DidAttestationVerifier implements AttestationVerifier {
 		keyId: string | undefined,
 		reason: AttestationRejectionReason,
 	): false {
-		const taskId = (assignment as Partial<Assignment> | null)?.taskId;
+		// A malformed record can carry anything as its taskId; only a string is passed on
+		const candidate = (assignment as Partial<Assignment> | null)?.taskId;
+		const taskId = typeof candidate === "string" ? candidate : undefined;
 		this.dependencies.onRejected?.({ taskId, keyId, reason });
 		return false;
 	}

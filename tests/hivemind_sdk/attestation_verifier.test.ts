@@ -409,6 +409,16 @@ describe("DidAttestationVerifier: refused assignments", () => {
 		assert.deepEqual(harness.lookups, []);
 	});
 
+	it("reports no taskId for a record whose taskId is not a string", async () => {
+		const harness = harnessFor(() => null);
+		const numbered = { ...UNSIGNED, taskId: 42 } as unknown as Assignment;
+
+		assert.equal(await harness.verifier.verify(numbered, [COORDINATOR]), false);
+		assert.deepEqual(harness.rejections, [
+			{ taskId: undefined, keyId: undefined, reason: "malformedAssignment" },
+		]);
+	});
+
 	it("refuses without an onRejected callback too", async () => {
 		const coordinator = await newCoordinator();
 		const verifier = new DidAttestationVerifier({
