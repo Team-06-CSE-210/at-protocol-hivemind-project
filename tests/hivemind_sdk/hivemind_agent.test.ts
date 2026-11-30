@@ -1258,8 +1258,8 @@ test("withdraws the agent's other open offers once it wins, and reports them los
 	world.runner.closed(world.taskId, true);
 	await eventually(() => assert.equal(world.assignments.length, 1));
 	await world.runner.settled();
-	// Only the other accept is withdrawn; a decline competes with nothing
-	assert.deepEqual(world.withdrawn, [other]);
+	// Every other open offer is withdrawn, the decline too
+	assert.deepEqual(world.withdrawn, [other, declined]);
 	// The withdrawn task's collection ends later; its task space was never opened to this agent
 	await world.spaces.createTaskSpace(other, RIDER);
 	world.runner.closed(other, true);

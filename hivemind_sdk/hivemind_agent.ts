@@ -427,7 +427,7 @@ export class AgentOfferRouter {
 // The assignment portion of AgentClient: once an answered task's collection ends, open its task
 // space. Access means the agent won (task_lifecycle.md, Who learns what); a refusal means it lost.
 // A won assignment is acted on only if its attestation verifies, it names this agent and task,
-// and no other assignment is being carried out (ADR-008). The agent's other open accepts are then
+// and no other assignment is being carried out (ADR-008). The agent's other open offers are then
 // withdrawn, and the behavior carries the task out, writing agent.progress into the task space
 // until the coordinator ends the task (completed, or cancelled by the requester).
 //
@@ -490,7 +490,7 @@ export interface AgentAssignmentRunnerDependencies {
 }
 
 export class AgentAssignmentRunner {
-	// Tasks with an accepted offer whose collection has not ended; withdrawn once the agent wins
+	// Tasks with an offer or decline whose collection has not ended; withdrawn once the agent wins
 	private readonly openOffers = new Set<TaskId>();
 	// Tasks whose task space is being opened or followed, until they are lost or handled
 	private readonly checking = new Set<TaskId>();
@@ -526,10 +526,9 @@ export class AgentAssignmentRunner {
 		this.config = config;
 	}
 
-	// From AgentOfferRouterDependencies.onSent: an accept reached the offer intake. Declines are
-	// not withdrawn later; they compete with nothing
+	// From AgentOfferRouterDependencies.onSent: an offer or a decline reached the offer intake
 	offered(offer: AgentOffer): void {
-		if (!this.stopped && offer.decision === "accept") {
+		if (!this.stopped) {
 			this.openOffers.add(offer.taskId);
 		}
 	}

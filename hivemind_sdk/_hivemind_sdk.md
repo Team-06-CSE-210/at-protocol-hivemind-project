@@ -91,8 +91,8 @@ prevents a pending answer from being written. Assignment verification and `onLos
 
 An agent holds at most one active task (ADR-008): the coordinator skips the offers of an agent that
 is assigned to another task. The router still answers every dispatch, so an agent may have open
-offers on several tasks. Once `AgentAssignmentRunner` sees that the agent won a task, it withdraws
-the agent's other open accepts with `withdraw(taskId)`.
+offers on several tasks. Once K5 sees that the agent won a task, it should withdraw the agent's
+other open offers with `withdraw(taskId)`, so those tasks can close early.
 
 Once every dispatch of a task is deleted and no decision or write is running, the router forgets
 the task, so a long-running agent keeps state only for open dispatches (`trackedTasks` counts
@@ -145,10 +145,10 @@ Only an assignment record written by the coordinator is taken, once per task. Th
 only if its attestation verifies against a trusted coordinator, it names this agent and this task,
 and no other assignment is being carried out (ADR-008). A refused verification is tried again,
 because a DID document may be unreachable for a moment. Anything refused is reported through
-`onError` and not acted on. Before `onAssignment` runs, the agent's other open accepts are withdrawn;
-declines are left in place. Each call of the `ProgressReporter` writes one `agent.progress` record
-into the task space under a new key, retried with the same key; the behavior reports `accepted`
-first and ends with `completed` or `failed`.
+`onError` and not acted on. Before `onAssignment` runs, the agent's other open offers are
+withdrawn. Each call of the `ProgressReporter` writes one `agent.progress` record into the task
+space under a new key, retried with the same key; the behavior reports `accepted` first and ends
+with `completed` or `failed`.
 
 The runner keeps following the task space while the behavior carries the task out. Once the
 coordinator's `taskState` shows an end phase, for example `cancelled` after the requester deleted
