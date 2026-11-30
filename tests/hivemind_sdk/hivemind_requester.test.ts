@@ -499,7 +499,10 @@ test("selects an offered option before the deadline and follows cancellation", a
 	};
 	await publishOptions("2099-01-01T12:00:00.000Z");
 	assert.deepEqual(received, [[], ["option-1", "option-2"]]);
-	await assert.rejects(task.select("unknown"), /Unknown option/);
+	await assert.rejects(
+		task.select("unknown"),
+		/select: unknown option unknown/,
+	);
 	await task.select("option-2");
 	const [, collection, key, selection] = writes.mock.calls[1].arguments;
 	assert.equal(writes.mock.calls[1].arguments[0], space);
@@ -512,7 +515,10 @@ test("selects an offered option before the deadline and follows cancellation", a
 
 	unsubscribe();
 	await publishOptions("2000-01-01T12:00:00.000Z");
-	await assert.rejects(task.select("option-1"), /deadline/);
+	await assert.rejects(
+		task.select("option-1"),
+		/select: the selection deadline has passed/,
+	);
 	assert.equal(writes.mock.callCount(), 2);
 
 	const phases: string[] = [];
