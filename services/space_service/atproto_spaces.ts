@@ -41,7 +41,7 @@ export interface AtprotoSpacesContext {
 }
 
 // The policies from type_definition/policy_types/, with {coordinator} filled in, one per space
-// type this class creates
+// type this class creates.
 export interface AtprotoSpacePolicies {
 	task: SpacePolicy;
 	requestIntake: SpacePolicy;
@@ -50,8 +50,9 @@ export interface AtprotoSpacePolicies {
 }
 
 // The intakes and feed spaces are managed spaces: the PDS asks the coordinator's service who may
-// read or write. A policy naming another managing app, or one whose {coordinator} was never filled in, would hide every
-// write without an error, so it is refused up front.
+// write to an intake and who may read a feed. A policy naming another managing app, or one whose
+// {coordinator} was never filled in, would hide every write or lock out every agent without an
+// error, so it is refused up front.
 function assertCoordinatorManaged(
 	name: string,
 	policy: SpacePolicy,
@@ -98,21 +99,29 @@ export class AtprotoSpaces implements SpaceService {
 	// Create the request intake and the offer intake if they do not exist yet.
 	// An intake that exists keeps the policy it was created with (see _space_service.md).
 	async setUpIntakes(): Promise<void> {
-		await this.createIntake(
+		await this.createSpaceIfMissing(
 			SPACE_TYPES.requestIntake,
+			INTAKE_SPACE_KEY,
 			this.policies.requestIntake,
 		);
-		await this.createIntake(SPACE_TYPES.offerIntake, this.policies.offerIntake);
+		await this.createSpaceIfMissing(
+			SPACE_TYPES.offerIntake,
+			INTAKE_SPACE_KEY,
+			this.policies.offerIntake,
+		);
 	}
 
-	private async createIntake(
-		type: (typeof SPACE_TYPES)["requestIntake" | "offerIntake"],
+	// Every space this class creates is created this way: a space that exists was created by an
+	// earlier run or a retry (the coordinator repeats a write until it succeeds, ADR-007), and
+	// keeps the policy it was created with
+	private async createSpaceIfMissing(
+		type: (typeof SPACE_TYPES)[keyof typeof SPACE_TYPES],
+		key: string,
 		policy: SpacePolicy,
 	): Promise<void> {
 		try {
-			await this.authority.createSpace(type, INTAKE_SPACE_KEY, policy);
+			await this.authority.createSpace(type, key, policy);
 		} catch (error) {
-			// Created by an earlier run or a retry; the coordinator repeats setup until it succeeds
 			if (!(error instanceof SpaceAlreadyExistsError)) {
 				throw error;
 			}
@@ -155,28 +164,20 @@ export class AtprotoSpaces implements SpaceService {
 		});
 	}
 
-	// * * * * * * * * * * * * * * * * * *
-	// Feed spaces (S3)
-	// * * * * * * * * * * * * * * * * * *
-
-	// Create the space behind a feed declaration; a space that exists already counts as set up.
-	// Who may read it (eligible agents) the coordinator answers live through checkUserAccess.
+	// Create the space behind a feed declaration if it does not exist yet. Agents compute the same
+	// address from the declaration URI in their profile; who may read is the coordinator's answer
+	// to the PDS (eligible agents), so the space has no member list.
 	async setUpFeedSpace(feed: AtUri): Promise<SpaceRef> {
-		try {
-			await this.authority.createSpace(
-				SPACE_TYPES.feed,
-				await feedKeyOf(feed),
-				this.policies.feed,
-			);
-		} catch (error) {
-			if (!(error instanceof SpaceAlreadyExistsError)) {
-				throw error;
-			}
-		}
+		await this.createSpaceIfMissing(
+			SPACE_TYPES.feed,
+			await feedKeyOf(feed),
+			this.policies.feed,
+		);
 		return feedSpaceRef(this.coordinator, feed);
 	}
 
-	// Write a task's call for offers under the task ID; writing it again replaces it
+	// Write a task's call for offers into a feed space, keyed by the task ID, so writing it again
+	// replaces it. TaskRunner builds the dispatch: coarsened, without the requester.
 	async writeDispatch(feed: AtUri, dispatch: Dispatch): Promise<void> {
 		const collection = hivemind.coordinator.dispatch.$nsid;
 		await this.gateway.putSpaceRecord(
@@ -187,8 +188,8 @@ export class AtprotoSpaces implements SpaceService {
 		);
 	}
 
-	// Delete a task's dispatch: the call for offers is over. Deleting one that is gone, or that was
-	// never written, changes nothing (both gateways treat it as done)
+	// Delete a task's dispatch: the call for offers is over. Deleting a dispatch that is already
+	// gone, or was never written, succeeds on both gateways, so a repeated close changes nothing.
 	async closeDispatch(feed: AtUri, taskId: TaskId): Promise<void> {
 		await this.gateway.deleteSpaceRecord(
 			await feedSpaceRef(this.coordinator, feed),
@@ -197,25 +198,15 @@ export class AtprotoSpaces implements SpaceService {
 		);
 	}
 
-	// * * * * * * * * * * * * * * * * * *
-	// Task spaces (S6)
-	// * * * * * * * * * * * * * * * * * *
-
 	async createTaskSpace(taskId: TaskId, requester: Did): Promise<SpaceRef> {
 		const space = taskSpaceRef(this.coordinator, taskId);
 
-		try {
-			await this.authority.createSpace(
-				SPACE_TYPES.task,
-				taskId,
-				this.policies.task,
-			);
-		} catch (error) {
-			// The coordinator may retry after creating the space but before adding the requester.
-			if (!(error instanceof SpaceAlreadyExistsError)) {
-				throw error;
-			}
-		}
+		// A retry may come after creating the space but before adding the requester
+		await this.createSpaceIfMissing(
+			SPACE_TYPES.task,
+			taskId,
+			this.policies.task,
+		);
 
 		await this.authority.putMember(space, requester, {
 			read: true,
