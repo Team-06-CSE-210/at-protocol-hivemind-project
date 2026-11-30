@@ -10,3 +10,9 @@ export interface DataConfig {
 export const DEFAULT_DATA_CONFIG: DataConfig = {
 	databasePath: "data/coordinator.sqlite",
 };
+
+// The local Hivemind PDS starts empty with a new coordinator DID every time, so the local
+// coordinator keeps nothing either
+export const LOCAL_DATA_CONFIG: DataConfig = {
+	databasePath: ":memory:",
+};

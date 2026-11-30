@@ -15,3 +15,9 @@ export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
 	firehoseUrl: "wss://bsky.network",
 	xrpcPort: 2_590,
 };
+
+// The local Hivemind PDS (LOCAL_IDENTITY_CONFIG): its own firehose stands in for the relay
+export const LOCAL_RUNTIME_CONFIG: RuntimeConfig = {
+	...DEFAULT_RUNTIME_CONFIG,
+	firehoseUrl: "ws://localhost:2583",
+};

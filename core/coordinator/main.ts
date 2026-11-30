@@ -43,7 +43,11 @@ import {
 	type BillingConfig,
 	DEFAULT_BILLING_CONFIG,
 } from "./config/billing_config.js";
-import { type DataConfig, DEFAULT_DATA_CONFIG } from "./config/data_config.js";
+import {
+	type DataConfig,
+	DEFAULT_DATA_CONFIG,
+	LOCAL_DATA_CONFIG,
+} from "./config/data_config.js";
 import {
 	DEFAULT_ENVIRONMENT_CONFIG,
 	type EnvironmentConfig,
@@ -51,6 +55,7 @@ import {
 import {
 	DEFAULT_IDENTITY_CONFIG,
 	type IdentityConfig,
+	LOCAL_IDENTITY_CONFIG,
 } from "./config/identity_config.js";
 import {
 	DEFAULT_OBSERVER_CONFIG,
@@ -58,6 +63,7 @@ import {
 } from "./config/observer_config.js";
 import {
 	DEFAULT_RUNTIME_CONFIG,
+	LOCAL_RUNTIME_CONFIG,
 	type RuntimeConfig,
 } from "./config/runtime_config.js";
 import {
@@ -120,6 +126,122 @@ export const DEFAULT_COORDINATOR_CONFIGS: CoordinatorConfigs = {
 	observer: DEFAULT_OBSERVER_CONFIG,
 };
 
+// The local Hivemind PDS of core/hivemind_pds/start_local.ts (README steps 5 and 6). There is no
+// payment service, so operators are active as soon as they register.
+export const LOCAL_COORDINATOR_CONFIGS: CoordinatorConfigs = {
+	...DEFAULT_COORDINATOR_CONFIGS,
+	identity: LOCAL_IDENTITY_CONFIG,
+	runtime: LOCAL_RUNTIME_CONFIG,
+	data: LOCAL_DATA_CONFIG,
+	billing: { ...DEFAULT_BILLING_CONFIG, paymentRequired: false },
+};
+
+// Sections a --config file may override, value by value. The environment section is left out:
+// the names of the secret variables stay in code.
+const FILE_SECTIONS = [
+	"identity",
+	"runtime",
+	"data",
+	"observer",
+	"tasks",
+	"billing",
+] as const;
+
+// Top-level keys of a --config file that belong to someone else: the demo runner's settings
+const FOREIGN_SECTIONS = new Set(["demo"]);
+
+export class ConfigFileError extends Error {}
+
+// The configs main() runs with, from its command line:
+//   --local          the local Hivemind PDS of start_local.ts
+//   --config <file>  a JSON file whose sections override single values, e.g. a deployment on
+//                    another domain (deploy/hivemind.example.json); applied after --local
+//   --log <file>     write the protocol log there as JSON lines (ObserverConfig.logFile)
+export async function coordinatorConfigsFromArguments(
+	args: readonly string[],
+): Promise<CoordinatorConfigs> {
+	// 1. The flags
+	let local = false;
+	let configFile: string | undefined;
+	let logFile: string | undefined;
+	for (let index = 0; index < args.length; index++) {
+		const flag = args[index];
+		if (flag === "--local") {
+			local = true;
+			continue;
+		}
+		if (flag === "--config" || flag === "--log") {
+			const value = args[++index];
+			if (value === undefined || value.startsWith("--")) {
+				throw new ConfigFileError(`${flag} needs a file`);
+			}
+			if (flag === "--config") {
+				configFile = value;
+			} else {
+				logFile = value;
+			}
+			continue;
+		}
+		throw new ConfigFileError(`Unknown argument: ${flag}`);
+	}
+
+	// 2. The base, the file's values over it, then the log file
+	const base = local ? LOCAL_COORDINATOR_CONFIGS : DEFAULT_COORDINATOR_CONFIGS;
+	const configs =
+		configFile === undefined
+			? base
+			: withFileValues(
+					base,
+					JSON.parse(await readFile(configFile, "utf8")),
+					configFile,
+				);
+	return logFile === undefined
+		? configs
+		: { ...configs, observer: { ...configs.observer, logFile } };
+}
+
+// Override the base's values with a file's, refusing keys the configs do not have and values of
+// another type, so a misspelled setting fails at start instead of being ignored
+function withFileValues(
+	base: CoordinatorConfigs,
+	file: unknown,
+	fileName: string,
+): CoordinatorConfigs {
+	if (typeof file !== "object" || file === null || Array.isArray(file)) {
+		throw new ConfigFileError(`${fileName}: expected a JSON object`);
+	}
+	const merged: Record<string, unknown> = { ...base };
+	for (const [section, values] of Object.entries(file)) {
+		if (FOREIGN_SECTIONS.has(section)) {
+			continue;
+		}
+		if (!(FILE_SECTIONS as readonly string[]).includes(section)) {
+			throw new ConfigFileError(`${fileName}: unknown section "${section}"`);
+		}
+		if (typeof values !== "object" || values === null) {
+			throw new ConfigFileError(`${fileName}: "${section}" must be an object`);
+		}
+		const current = base[
+			section as (typeof FILE_SECTIONS)[number]
+		] as unknown as Record<string, unknown>;
+		for (const [key, value] of Object.entries(values)) {
+			const known = Object.hasOwn(current, key) || key === "logFile";
+			if (!known) {
+				throw new ConfigFileError(
+					`${fileName}: unknown setting "${section}.${key}"`,
+				);
+			}
+			if (current[key] !== undefined && typeof value !== typeof current[key]) {
+				throw new ConfigFileError(
+					`${fileName}: "${section}.${key}" must be a ${typeof current[key]}`,
+				);
+			}
+		}
+		merged[section] = { ...current, ...values };
+	}
+	return merged as unknown as CoordinatorConfigs;
+}
+
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Wiring
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -171,6 +293,7 @@ export async function startCoordinator(
 		gateway,
 		indexer,
 		clock,
+		paymentRequired: configs.billing.paymentRequired,
 	});
 	const billing = new BillingRuntime(stores, configs.billing);
 
@@ -457,8 +580,10 @@ if (
 	process.argv[1] !== undefined &&
 	import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-	main().catch((error) => {
-		console.error(error);
-		process.exit(1);
-	});
+	coordinatorConfigsFromArguments(process.argv.slice(2))
+		.then(main)
+		.catch((error) => {
+			console.error(error);
+			process.exit(1);
+		});
 }

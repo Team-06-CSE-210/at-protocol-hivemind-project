@@ -15,7 +15,9 @@
 		"check": "biome check .",
 		"fix": "biome check --write .",
 		"lex:build": "node scripts/build_lexicons.ts",
-		"demo": "npm run build && node dist/demo/autonomous_taxi/run_demo.js"
+		"demo": "npm run build && node --env-file-if-exists=.env dist/demo/autonomous_taxi/run_demo.js",
+		"pds:local": "node --env-file=.env dist/core/hivemind_pds/start_local.js",
+		"coordinator": "node --env-file-if-exists=.env dist/core/coordinator/main.js"
 	},
 	"repository": {
 		"type": "git",
