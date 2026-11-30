@@ -672,10 +672,15 @@ export class TaskRunner {
 			terms: offerPayload(winner),
 			issuedAt: l.toDatetimeString(now),
 		};
-		const assignment: Assignment = {
-			...unsigned,
-			attestation: await signer.sign(unsigned),
-		};
+		// Nothing is stored yet, so a failed signature frees the agent right away
+		let attestation: Assignment["attestation"];
+		try {
+			attestation = await signer.sign(unsigned);
+		} catch (error) {
+			this.freeAgent(winner.agent, task.taskId);
+			throw error;
+		}
+		const assignment: Assignment = { ...unsigned, attestation };
 
 		// 2. Store and publish: billed once, the winner joins the task space with the assignment.
 		//    The task space watch then waits for its progress
