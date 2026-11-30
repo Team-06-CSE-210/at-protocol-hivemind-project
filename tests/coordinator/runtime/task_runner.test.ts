@@ -534,6 +534,99 @@ describe("task runner: end phases", () => {
 });
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// The assigned agent's start (ADR-010)
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// A task assigned to TAXI_ONE: it offers, TAXI_TWO declines, so collection ends at once
+async function assignedToTaxiOne(harness: Harness, name: string) {
+	const taskId = taskIdFor(name);
+	harness.spaces.pushRequest(created(RIDER, `r-${name}`, rideRequest(taskId)));
+	harness.spaces.pushOffer(
+		created(TAXI_ONE, `o1-${name}`, rideOffer(taskId, 300)),
+	);
+	harness.spaces.pushOffer(created(TAXI_TWO, `o2-${name}`, decline(taskId)));
+	await settle(harness);
+	assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+	assert.equal(harness.spaces.lastState(taskId)?.assignedAgent, TAXI_ONE);
+	return taskId;
+}
+
+const progressRecord = (status: string) => ({
+	$type: "com.hivemind-network.agent.progress",
+	status,
+	createdAt: "2026-11-19T12:10:00.000Z",
+});
+
+describe("task runner: the assigned agent's start", () => {
+	test("a task whose agent reports nothing within the start window fails, and the agent is free again", async () => {
+		const harness = await seededHarness();
+		const first = await assignedToTaxiOne(harness, "silent");
+
+		await advance(harness, DEFAULT_TASKS_CONFIG.startWindowMs - 1);
+		assert.equal(harness.spaces.phaseOf(first), "assigned");
+		await advance(harness, 1);
+		assert.equal(harness.spaces.phaseOf(first), "failed");
+		assert.equal(harness.spaces.lastState(first)?.assignedAgent, TAXI_ONE);
+
+		// ADR-008: the failed task no longer holds the taxi, so it can take the next one
+		await assignedToTaxiOne(harness, "next");
+	});
+
+	test("the agent's first progress lifts the start deadline", async () => {
+		const harness = await seededHarness();
+		const taskId = await assignedToTaxiOne(harness, "started");
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p1", progressRecord("accepted")),
+		);
+		await settle(harness);
+
+		await advance(harness, 10 * DEFAULT_TASKS_CONFIG.startWindowMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p2", progressRecord("completed")),
+		);
+		await settle(harness);
+		assert.equal(harness.spaces.phaseOf(taskId), "completed");
+	});
+
+	test("progress from anyone but the assigned agent does not count as its start", async () => {
+		const harness = await seededHarness();
+		const taskId = await assignedToTaxiOne(harness, "impostor");
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_TWO, "p1", progressRecord("accepted")),
+		);
+		await settle(harness);
+		await advance(harness, DEFAULT_TASKS_CONFIG.startWindowMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "failed");
+	});
+
+	test("after a restart an agent that has not started gets a full start window again", async () => {
+		const first = await seededHarness();
+		const taskId = await assignedToTaxiOne(first, "restart");
+		await advance(first, DEFAULT_TASKS_CONFIG.startWindowMs - 10_000);
+		await first.runner.stop();
+
+		// Down for 20 s: the original deadline passes meanwhile
+		first.clock.advanceBy(20_000);
+		const second = await startHarness(
+			first.stores,
+			new FakeSpaceService(),
+			first.clock,
+		);
+		await settle(second);
+		assert.equal(second.spaces.phaseOf(taskId), "assigned");
+
+		await advance(second, DEFAULT_TASKS_CONFIG.startWindowMs - 1);
+		assert.equal(second.spaces.phaseOf(taskId), "assigned");
+		await advance(second, 1);
+		assert.equal(second.spaces.phaseOf(taskId), "failed");
+	});
+});
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Restart
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

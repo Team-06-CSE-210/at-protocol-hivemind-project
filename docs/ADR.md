@@ -210,3 +210,24 @@ Before PR #49, an offer the coordinator failed to store was reported and lost un
 
 - An offer change is kept if one of its retries succeeds while its task still collects. An outage shorter than the answer window usually allows that, but not always: the delay doubles up to a minute, so a database that recovers late in the window may see the next retry only after collection ended.
 - An outage as long as the answer window reports one error per attempt, about fifteen per offer change.
+
+## ADR-010: An assigned task fails when its agent does not start
+
+Date: 2026-11-30. Status: proposed (demo-sprint).
+
+### Context
+
+An assigned task ended only when its agent wrote `completed` or `failed`. An agent that crashed, went offline or could not verify its assignment left the task in `assigned` for good, and with ADR-008 the agent stayed reserved: the coordinator never assigned it again, even after a restart, which rebuilds the reservations from the stored tasks. On the in-memory network this could not happen; with separate processes on a real network it can.
+
+### Decision
+
+- The assigned agent has `TasksConfig.startWindowMs` (60 s) to write its first `agent.progress`. Without one the task ends in `failed`, and the agent is free again.
+- The window counts from the assignment. After a restart it counts again from the start of the coordinator, so progress written while the coordinator was down arrives first.
+- The first progress from the assigned agent is stored with the task (`TaskRecord.agentStartedAt`) and lifts the deadline. Progress from anyone else does not count.
+- No new phase: `assigned` → `failed` is already allowed (`task_lifecycle.md`).
+
+### Consequences
+
+- A requester learns within about a minute that its ride will not happen, instead of waiting forever. The task is not handed to the next-best offer: its dispatches are closed and its offers no longer current, so the requester asks again.
+- An agent that starts slowly (verifying against a DID document that is briefly unreachable, ADR-007 retries) has to report `accepted` within the window. Behaviors report it first, before they carry the task out (`hivemind_sdk/_hivemind_sdk.md`, Assignments), as `TaxiBehavior` does; the SDK's verification retries take about 31 s at most.
+- An agent that goes silent after it started still holds its task. A deadline for that needs regular progress from agents (a heartbeat), which the protocol does not ask for yet.

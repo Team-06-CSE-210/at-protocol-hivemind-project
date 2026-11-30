@@ -128,6 +128,9 @@ export class TaskRunner {
 	private readonly queues = new Map<string, Promise<void>>();
 	private readonly stopIntakes: Array<() => void> = [];
 	private stopped = false;
+	// When start() ran: an unstarted agent's deadline counts from here at the earliest, so its
+	// progress written while the coordinator was down arrives first (ADR-010)
+	private startedAt = 0;
 
 	constructor(
 		private readonly dependencies: TaskRunnerDependencies,
@@ -143,6 +146,7 @@ export class TaskRunner {
 
 	async start(): Promise<void> {
 		const { stores, spaces } = this.dependencies;
+		this.startedAt = this.dependencies.clock.now().getTime();
 
 		// 1. Resume tasks with work left first, so intake records already handled find their task.
 		//    Agents that hold an assigned task count as occupied before anything is assigned.
@@ -751,6 +755,15 @@ export class TaskRunner {
 		await this.finish(task, "cancelled");
 	}
 
+	// The assigned agent reported nothing within the start window: it crashed, is offline or
+	// refused the assignment. The task fails and the agent is free again (ADR-010)
+	private async failUnstarted(taskId: TaskId): Promise<void> {
+		const task = await this.dependencies.stores.tasks.get(taskId);
+		if (task?.state.phase === "assigned" && task.agentStartedAt === undefined) {
+			await this.finish(task, "failed");
+		}
+	}
+
 	private async expire(taskId: TaskId): Promise<void> {
 		const task = await this.dependencies.stores.tasks.get(taskId);
 		if (task?.state.phase === "awaitingSelection") {
@@ -821,6 +834,13 @@ export class TaskRunner {
 			const parsed = hivemind.agent.progress.main.safeParse(record);
 			if (!parsed.success) {
 				return;
+			}
+			// The first progress shows the agent took the task: its start deadline no longer applies.
+			// Stored without publishing, since the state the spaces show does not change
+			if (task.agentStartedAt === undefined) {
+				task.agentStartedAt = l.toDatetimeString(this.dependencies.clock.now());
+				await this.dependencies.stores.tasks.put(task);
+				this.cancelTimer(task.taskId);
 			}
 			const { status } = parsed.value;
 			if (status === "completed") {
@@ -1023,6 +1043,20 @@ export class TaskRunner {
 				new Date(selectionDeadline),
 				() => {
 					this.enqueue(taskId, () => this.expire(taskId)).catch(this.onError);
+				},
+			);
+		}
+		// The assigned agent's first progress, counted from the assignment or from this start
+		if (phase === "assigned" && task.agentStartedAt === undefined) {
+			const startDeadline =
+				Math.max(Date.parse(task.state.updatedAt), this.startedAt) +
+				this.config.startWindowMs;
+			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
+				new Date(startDeadline),
+				() => {
+					this.enqueue(taskId, () => this.failUnstarted(taskId)).catch(
+						this.onError,
+					);
 				},
 			);
 		}
