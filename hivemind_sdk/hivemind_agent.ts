@@ -35,6 +35,10 @@ import {
 	moduleForPayload,
 	taskTypeOf,
 } from "../core/protocol/type_definition/task_types/task_index.js";
+import {
+	type AssignmentConfig,
+	DEFAULT_ASSIGNMENT_CONFIG,
+} from "./assignment_config.js";
 import { DidAttestationVerifier } from "./attestation_verifier.js";
 import {
 	DEFAULT_OFFER_ROUTING_CONFIG,
@@ -66,15 +70,18 @@ export interface AgentOfferRouterDependencies {
 	onError(error: unknown, change: RecordChange): void;
 	// Observe completed Gateway writes; this is not an acknowledgement from the coordinator
 	onSent?(offer: AgentOffer, rkey: string): void;
-	// Learn that a task's collection ended (all its dispatches deleted) and whether the agent
-	// answered it: a record key was generated, so its offer or decline may have reached the intake.
-	// AgentAssignmentRunner.closed checks there whether the agent won
-	onClosed?(taskId: TaskId, answered: boolean): void;
+	// Learn that a task's collection ended (all its dispatches deleted) and what the agent's record
+	// in the offer intake may hold: an accept (a write of it was tried and no decline replaced
+	// it), a decline, or nothing. AgentAssignmentRunner.closed checks an accepted task for a win
+	onClosed?(taskId: TaskId, answer: OfferDecision | undefined): void;
 	// Inject time, record keys and retry waits for deterministic tests
 	now?: () => Date;
 	createRkey?: () => string;
 	sleep?: (delayMs: number) => Promise<unknown>;
 }
+
+// What an agent answered: the decision of agent.offer
+export type OfferDecision = AgentOffer["decision"];
 
 interface PendingOffer {
 	dispatch: Dispatch;
@@ -84,6 +91,12 @@ interface PendingOffer {
 	offer?: AgentOffer;
 	rkey?: string;
 	write?: Promise<void>;
+	// The agent won another task: whatever the behavior decides, the answer is a decline (ADR-008)
+	declined?: boolean;
+	// A write of an accept was tried, so the intake may hold one, until a decline replaced it
+	mayHoldAccept?: boolean;
+	// The record was deleted (withdraw); the intake holds no answer
+	withdrawn?: boolean;
 }
 
 export class AgentOfferRouter {
@@ -197,6 +210,44 @@ export class AgentOfferRouter {
 			}
 		}
 		pending.sent = false;
+		pending.withdrawn = true;
+		pending.mayHoldAccept = false;
+	}
+
+	// Answer every other task the agent accepted, or is still deciding on, with a decline (busy)
+	// under the same record key: once it has won a task it serves no other (ADR-008). Unlike a
+	// withdrawal, a decline is an answer, so those tasks can still close before respondBy. A
+	// decision or write still running ends in the decline. Rejects once all are done if any
+	// decline could not be written
+	async declineOthers(won: TaskId): Promise<void> {
+		const writes: Promise<void>[] = [];
+		for (const [taskId, pending] of this.offers) {
+			if (
+				taskId === won ||
+				pending.closed ||
+				pending.declined ||
+				pending.offer?.decision === "decline"
+			) {
+				continue;
+			}
+			pending.declined = true;
+			if (pending.offer !== undefined) {
+				pending.offer = this.busyDecline(taskId);
+			}
+			// A running decision or write in route() writes the decline itself
+			if (!pending.busy && pending.offer !== undefined) {
+				writes.push(this.writeOffer(pending));
+			}
+		}
+		const failures = (await Promise.allSettled(writes)).filter(
+			(result) => result.status === "rejected",
+		);
+		if (failures.length > 0) {
+			throw new AggregateError(
+				failures.map((failure) => failure.reason),
+				"AgentOfferRouter: could not decline every other open task",
+			);
+		}
 	}
 
 	// Resolve declaration addresses and release every earlier watch if a later one fails
@@ -332,10 +383,13 @@ export class AgentOfferRouter {
 						pending.dispatch.payload,
 					);
 				}
-				// Keep the decision even if generating a record key or writing fails
-				pending.offer = offer;
+				// Keep the decision even if generating a record key or writing fails; an agent that
+				// won another task while the behavior decided answers with a decline instead
+				pending.offer = pending.declined
+					? this.busyDecline(dispatch.taskId)
+					: offer;
 			}
-			await this.writeOffer(pending, pending.offer);
+			await this.writeOffer(pending);
 		} finally {
 			pending.busy = false;
 			this.forgetIfClosed(dispatch.taskId);
@@ -355,22 +409,27 @@ export class AgentOfferRouter {
 		}
 		const tracked =
 			this.dispatchesByTask.has(taskId) || this.offers.has(taskId);
-		const answered = this.offers.get(taskId)?.rkey !== undefined;
+		const answer = answerIn(this.offers.get(taskId));
 		this.dispatchesByTask.delete(taskId);
 		this.offers.delete(taskId);
 		if (tracked) {
-			this.dependencies.onClosed?.(taskId, answered);
+			this.dependencies.onClosed?.(taskId, answer);
 		}
 	}
 
-	// Retry with the same terms and key, while the latest dispatch is still open
-	private async writeOffer(
-		pending: PendingOffer,
-		offer: AgentOffer,
-	): Promise<void> {
+	// Write the latest decision, retrying with the same terms and key while the latest dispatch is
+	// still open. A decline set while an accept was being written replaces it (declineOthers)
+	private async writeOffer(pending: PendingOffer): Promise<void> {
+		const offer = pending.offer;
+		if (offer === undefined) {
+			return;
+		}
 		for (let attempt = 1; attempt <= this.config.maxWriteAttempts; attempt++) {
 			if (this.stopped || pending.closed || !this.isOpen(pending.dispatch)) {
 				return;
+			}
+			if (offer.decision === "accept") {
+				pending.mayHoldAccept = true;
 			}
 			try {
 				if (!pending.rkey) {
@@ -405,11 +464,28 @@ export class AgentOfferRouter {
 				return;
 			}
 			pending.sent = true;
+			if (offer.decision === "decline") {
+				pending.mayHoldAccept = false;
+			}
 			if (pending.rkey) {
 				this.dependencies.onSent?.(structuredClone(offer), pending.rkey);
 			}
+			if (pending.offer !== offer) {
+				await this.writeOffer(pending);
+			}
 			return;
 		}
+	}
+
+	// The answer of an agent that has won another task
+	private busyDecline(taskId: TaskId): AgentOffer {
+		return hivemind.agent.offer.main.parse({
+			$type: hivemind.agent.offer.$nsid,
+			taskId,
+			decision: "decline",
+			declineReason: "busy",
+			createdAt: l.toDatetimeString(this.now()),
+		});
 	}
 
 	// Read the injected clock or real time
@@ -427,37 +503,18 @@ export class AgentOfferRouter {
 // Assignments (K5)
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// The assignment portion of AgentClient: once an answered task's collection ends, open its task
-// space. Access means the agent won (task_lifecycle.md, Who learns what); a refusal means it lost.
-// A won assignment is acted on only if its attestation verifies, it names this agent and task,
-// and no other assignment is being carried out (ADR-008). The agent's other open offers are then
-// withdrawn, and the behavior carries the task out, writing agent.progress into the task space
-// until the coordinator ends the task (completed, or cancelled by the requester).
+// The assignment portion of AgentClient: once an accepted task's collection ends, open its task
+// space. Access means the agent won (task_lifecycle.md, Who learns what); a refusal for the
+// whole access window (assignment_config.ts) means it lost. A declined task cannot be won, so it
+// counts as lost as soon as it closes. A won assignment is acted on only if its attestation
+// verifies, it names this agent and task, and no other assignment is being carried out
+// (ADR-008). The agent's other open tasks are then declined, and the behavior carries the task
+// out, writing agent.progress into the task space until the coordinator ends the task
+// (completed, or cancelled by the requester).
 //
 // Wiring with AgentOfferRouter:
-//   onSent: (offer) => runner.offered(offer)
-//   onClosed: (taskId, answered) => runner.closed(taskId, answered)
-//   withdraw: (taskId) => router.withdraw(taskId)
-
-// How long the runner keeps trying. The coordinator closes a task's dispatches before it adds the
-// winner to the task space, and tries a failed write again after 1 s, doubling up to 1 min
-// (ADR-007), so the first looks can be refused. A DID document or a space host can also be
-// briefly unreachable. The runner's waits double the same way
-export interface AssignmentConfig {
-	// Tries per task space before a refusal counts as lost, per verification, and per progress
-	// write
-	maxAttempts: number;
-	// Wait after the first failed try; each later wait doubles, up to maxRetryDelayMs
-	retryDelayMs: number;
-	maxRetryDelayMs: number;
-}
-
-// Six tries over about 31 s: enough for four failed coordinator writes in a row
-export const DEFAULT_ASSIGNMENT_CONFIG: AssignmentConfig = {
-	maxAttempts: 6,
-	retryDelayMs: 1_000,
-	maxRetryDelayMs: 60_000,
-};
+//   onClosed: (taskId, answer) => runner.closed(taskId, answer)
+//   declineOthers: (won) => router.declineOthers(won)
 
 // The longest wait setTimeout supports; Node waits 1 ms instead of anything longer
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -484,10 +541,10 @@ export interface AgentAssignmentRunnerDependencies {
 	verifier: AttestationVerifier;
 	// Carry out a verified assignment, or learn that an answered task went to another agent
 	behavior: Pick<AgentBehavior, "onAssignment" | "onLost">;
-	// Withdraw one of the agent's open offers, e.g. AgentOfferRouter.withdraw
-	withdraw(taskId: TaskId): Promise<void>;
-	// Report what the runner could not do: an assignment it refused, a failed withdrawal or
-	// progress write, a task space it could not open, or a behavior that threw
+	// Decline the agent's other open tasks once it has won one, e.g. AgentOfferRouter.declineOthers
+	declineOthers(won: TaskId): Promise<void>;
+	// Report what the runner could not do: an assignment it refused, a decline or progress write
+	// that failed, a task space it could not open, or a behavior that threw
 	onError(error: unknown, taskId: TaskId): void;
 	// Inject time, record keys and retry waits for deterministic tests
 	now?: () => Date;
@@ -496,8 +553,6 @@ export interface AgentAssignmentRunnerDependencies {
 }
 
 export class AgentAssignmentRunner {
-	// Tasks with an offer or decline whose collection has not ended; withdrawn once the agent wins
-	private readonly openOffers = new Set<TaskId>();
 	// Tasks whose task space is being opened or followed, until they are lost or handled
 	private readonly checking = new Set<TaskId>();
 	// Tasks whose assignment record arrived; each is handled once
@@ -525,7 +580,12 @@ export class AgentAssignmentRunner {
 			config.retryDelayMs < 0 ||
 			!Number.isFinite(config.maxRetryDelayMs) ||
 			config.maxRetryDelayMs < config.retryDelayMs ||
-			config.maxRetryDelayMs > MAX_TIMER_DELAY_MS
+			config.maxRetryDelayMs > MAX_TIMER_DELAY_MS ||
+			!Number.isFinite(config.accessWindowMs) ||
+			config.accessWindowMs < 0 ||
+			!Number.isFinite(config.maxAccessRetryDelayMs) ||
+			config.maxAccessRetryDelayMs < config.retryDelayMs ||
+			config.maxAccessRetryDelayMs > MAX_TIMER_DELAY_MS
 		) {
 			throw new Error("AgentAssignmentRunner: invalid retry configuration");
 		}
@@ -533,18 +593,15 @@ export class AgentAssignmentRunner {
 		this.config = config;
 	}
 
-	// From AgentOfferRouterDependencies.onSent: an offer or a decline reached the offer intake
-	offered(offer: AgentOffer): void {
-		if (!this.stopped) {
-			this.openOffers.add(offer.taskId);
+	// From AgentOfferRouterDependencies.onClosed: the task's collection ended. An accepted task is
+	// won if its task space opens within the access window, and lost if it stays refused; a
+	// declined one is lost now. A task the agent did not answer is none of its business
+	closed(taskId: TaskId, answer: OfferDecision | undefined): void {
+		if (this.stopped || answer === undefined || this.checking.has(taskId)) {
+			return;
 		}
-	}
-
-	// From AgentOfferRouterDependencies.onClosed: the task's collection ended. An answered task is
-	// won if its task space opens, and lost if it stays refused
-	closed(taskId: TaskId, answered: boolean): void {
-		this.openOffers.delete(taskId);
-		if (this.stopped || !answered || this.checking.has(taskId)) {
+		if (answer === "decline") {
+			this.lose(taskId);
 			return;
 		}
 		this.checking.add(taskId);
@@ -596,10 +653,12 @@ export class AgentAssignmentRunner {
 		}
 	}
 
-	// Follow the task space, trying again while it is refused: the winner is added to it just
-	// after the task's dispatches are deleted
+	// Follow the task space, trying again while it is refused: the coordinator adds the winner
+	// when it assigns, which in choose mode waits for the requester's selection. A refusal through
+	// the whole access window means the task went to another agent
 	private async open(taskId: TaskId): Promise<void> {
 		const space = taskSpaceRef(this.dependencies.coordinator, taskId);
+		let waitedMs = 0;
 		for (let attempt = 1; ; attempt++) {
 			if (this.stopped) {
 				return;
@@ -618,16 +677,30 @@ export class AgentAssignmentRunner {
 				}
 				return;
 			} catch (error) {
-				if (attempt >= this.config.maxAttempts) {
+				const delayMs = this.retryDelay(
+					attempt,
+					this.config.maxAccessRetryDelayMs,
+				);
+				if (waitedMs + delayMs > this.config.accessWindowMs) {
 					this.checking.delete(taskId);
 					if (error instanceof SpaceAccessDeniedError) {
-						this.dependencies.behavior.onLost?.(taskId);
+						this.lose(taskId);
 						return;
 					}
 					throw error;
 				}
-				await this.sleep(attempt);
+				waitedMs += delayMs;
+				await this.wait(delayMs);
 			}
+		}
+	}
+
+	// Tell the behavior that a task it answered went to another agent
+	private lose(taskId: TaskId): void {
+		try {
+			this.dependencies.behavior.onLost?.(taskId);
+		} catch (error) {
+			this.reportError(error, taskId);
 		}
 	}
 
@@ -712,8 +785,14 @@ export class AgentAssignmentRunner {
 			// The reporter of this run; it writes nothing once the run is over
 			const run = { over: false };
 			try {
-				await this.withdrawOtherOffers(taskId);
-				// Withdrawing waits for the offer intake: the task may have been cancelled, or the
+				// Decline the agent's other open tasks (ADR-008); a failure is reported, and the
+				// task goes ahead
+				try {
+					await this.dependencies.declineOthers(taskId);
+				} catch (error) {
+					this.reportError(error, taskId);
+				}
+				// Declining waits for the offer intake: the task may have been cancelled, or the
 				// runner stopped, in the meantime
 				if (this.ended.has(taskId)) {
 					throw new Error(
@@ -753,22 +832,6 @@ export class AgentAssignmentRunner {
 			}
 		}
 		return false;
-	}
-
-	// The coordinator skips the other offers of an assigned agent (ADR-008); withdrawing them also
-	// removes them from the offer intake. A task withdrawn here is reported lost once it closes
-	private async withdrawOtherOffers(won: TaskId): Promise<void> {
-		for (const taskId of [...this.openOffers]) {
-			if (taskId === won) {
-				continue;
-			}
-			this.openOffers.delete(taskId);
-			try {
-				await this.dependencies.withdraw(taskId);
-			} catch (error) {
-				this.reportError(error, taskId);
-			}
-		}
 	}
 
 	// The ProgressReporter given to onAssignment: one new agent.progress record per call, retried
@@ -821,12 +884,17 @@ export class AgentAssignmentRunner {
 		return (this.dependencies.now ?? (() => new Date()))();
 	}
 
-	// The wait after the given failed try: retryDelayMs, doubling, at most maxRetryDelayMs
+	// Wait after the given failed verification or progress write
 	private sleep(attempt: number): Promise<unknown> {
-		const delayMs = Math.min(
-			this.config.retryDelayMs * 2 ** (attempt - 1),
-			this.config.maxRetryDelayMs,
-		);
+		return this.wait(this.retryDelay(attempt, this.config.maxRetryDelayMs));
+	}
+
+	// The wait after the given failed try: retryDelayMs, doubling, at most maxDelayMs
+	private retryDelay(attempt: number, maxDelayMs: number): number {
+		return Math.min(this.config.retryDelayMs * 2 ** (attempt - 1), maxDelayMs);
+	}
+
+	private wait(delayMs: number): Promise<unknown> {
 		return (this.dependencies.sleep ?? sleep)(delayMs);
 	}
 }
@@ -868,7 +936,7 @@ export class HivemindAgent implements AgentClient {
 				trustedCoordinators,
 				verifier: dependencies.verifier ?? networkVerifier(),
 				behavior,
-				withdraw: (taskId) => this.router.withdraw(taskId),
+				declineOthers: (won) => this.router.declineOthers(won),
 				onError: (error) => onError(error),
 				now,
 				sleep: dependencies.sleep,
@@ -881,8 +949,7 @@ export class HivemindAgent implements AgentClient {
 			feeds: profile.feeds ?? [],
 			behavior,
 			onError: (error) => onError(error),
-			onSent: (offer) => this.assignments.offered(offer),
-			onClosed: (taskId, answered) => this.assignments.closed(taskId, answered),
+			onClosed: (taskId, answer) => this.assignments.closed(taskId, answer),
 			now,
 		});
 	}
@@ -906,7 +973,7 @@ export class HivemindAgent implements AgentClient {
 	}
 
 	// Publish the profile, then follow the feeds it lists and answer their dispatches; a task the
-	// agent answered is checked for an assignment once its collection ends
+	// agent accepted is checked for an assignment once its collection ends
 	// -> rejects if a feed space cannot be followed, e.g. before the operator enrolled the agent;
 	//    the profile is published first either way, so enrollment can go ahead
 	async start(): Promise<void> {
@@ -927,6 +994,21 @@ export class HivemindAgent implements AgentClient {
 		await this.router.stop();
 		await this.assignments.stop();
 	}
+}
+
+// What the offer intake may hold from the agent for a task: nothing once the record is deleted
+// or if no write was tried, an accept while one may have reached it, a decline otherwise
+function answerIn(
+	pending: PendingOffer | undefined,
+): OfferDecision | undefined {
+	if (
+		pending === undefined ||
+		pending.withdrawn ||
+		pending.rkey === undefined
+	) {
+		return undefined;
+	}
+	return pending.mayHoldAccept ? "accept" : "decline";
 }
 
 // The verifier for the real network: DID documents through @atproto/identity, cached in memory,

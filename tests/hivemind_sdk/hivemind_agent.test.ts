@@ -30,6 +30,7 @@ import {
 	feedSpaceRef,
 	taskSpaceRef,
 } from "../../core/protocol/protocol_config/space_definition.js";
+import { DEFAULT_ASSIGNMENT_CONFIG } from "../../hivemind_sdk/assignment_config.js";
 import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
 import {
 	AgentAssignmentRunner,
@@ -756,11 +757,11 @@ test("HivemindAgent.start rejects for a feed it cannot follow, after publishing 
 	await agent.stop();
 });
 
-test("tells onClosed once per forgotten task, and whether the agent answered it", async (t) => {
-	const closed: Array<[TaskId, boolean]> = [];
+test("tells onClosed once per forgotten task, and what the agent answered", async (t) => {
+	const closed: Array<[TaskId, string | undefined]> = [];
 	const world = await harness({
-		onClosed: (taskId, answered) => {
-			closed.push([taskId, answered]);
+		onClosed: (taskId, answer) => {
+			closed.push([taskId, answer]);
 		},
 	});
 	t.after(() => world.router.stop());
@@ -790,9 +791,143 @@ test("tells onClosed once per forgotten task, and whether the agent answered it"
 	await eventually(() => assert.equal(closed.length, 2));
 	await world.router.settled();
 	assert.deepEqual(closed, [
-		[world.dispatch.taskId, true],
-		[unanswered, false],
+		[world.dispatch.taskId, "accept"],
+		[unanswered, undefined],
 	]);
+});
+
+// The offer intake as the coordinator reads it, and the decision of each record
+async function followOfferIntake(
+	t: TestContext,
+	world: Awaited<ReturnType<typeof harness>>,
+) {
+	const changes: RecordChange[] = [];
+	const stop = await world.spaces.watchOfferIntake((change) => {
+		changes.push(change);
+	});
+	t.after(stop);
+	const decisionsFor = (taskId: TaskId) =>
+		changes
+			.map((change) => hivemind.agent.offer.main.parse(change.record))
+			.filter((offer) => offer.taskId === taskId)
+			.map(({ decision, declineReason }) =>
+				declineReason ? `${decision} (${declineReason})` : decision,
+			);
+	return { changes, decisionsFor };
+}
+
+test("declineOthers answers the agent's other accepted tasks again with a decline under the same key", async (t) => {
+	const closed: Array<[TaskId, string | undefined]> = [];
+	const world = await harness({
+		onClosed: (taskId, answer) => {
+			closed.push([taskId, answer]);
+		},
+	});
+	t.after(() => world.router.stop());
+	const intake = await followOfferIntake(t, world);
+	const won = world.dispatch.taskId;
+	const other = taskIdFor("other");
+	await world.router.start();
+	await world.publish();
+	await world.publish({ ...world.dispatch, taskId: other });
+	await eventually(() => assert.equal(world.sent.length, 2));
+
+	await world.router.declineOthers(won);
+	await eventually(() => assert.equal(intake.changes.length, 3));
+	assert.deepEqual(intake.decisionsFor(won), ["accept"]);
+	assert.deepEqual(intake.decisionsFor(other), ["accept", "decline (busy)"]);
+	const [, otherCreate, otherUpdate] = intake.changes;
+	assert.equal(otherUpdate.action, "update");
+	assert.equal(otherUpdate.rkey, otherCreate.rkey);
+
+	// Closing both: the won task may hold an accept, the other one holds a decline
+	for (const taskId of [won, other]) {
+		await world.coordinator.deleteSpaceRecord(
+			world.feed,
+			hivemind.coordinator.dispatch.$nsid,
+			taskId,
+		);
+	}
+	await eventually(() => assert.equal(closed.length, 2));
+	assert.deepEqual(closed, [
+		[won, "accept"],
+		[other, "decline"],
+	]);
+	assert.deepEqual(world.errors, []);
+});
+
+test("a decision still running when the agent wins another task ends in a decline", async (t) => {
+	const other = taskIdFor("other");
+	let release = () => {};
+	const deciding = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const world = await harness({
+		behavior: {
+			onDispatch: async (dispatch) => {
+				if (dispatch.taskId === other) {
+					await deciding;
+				}
+				const { payload } = rideOffer(dispatch.taskId, 180);
+				assert.ok(payload);
+				return { decision: "accept", payload };
+			},
+		},
+	});
+	t.after(async () => {
+		release();
+		await world.router.stop();
+	});
+	const intake = await followOfferIntake(t, world);
+	await world.router.start();
+	await world.publish();
+	await world.publish({ ...world.dispatch, taskId: other });
+	await eventually(() => assert.equal(world.sent.length, 1));
+
+	await world.router.declineOthers(world.dispatch.taskId);
+	release();
+	await world.router.settled();
+	await eventually(() => assert.equal(intake.changes.length, 2));
+	// The operator's accept never reaches the intake
+	assert.deepEqual(intake.decisionsFor(other), ["decline (busy)"]);
+	assert.deepEqual(world.errors, []);
+});
+
+test("an accept still being written when the agent wins another task is replaced by a decline", async (t) => {
+	const world = await harness();
+	const other = taskIdFor("other");
+	// Hold the first write for the other task until the agent has won
+	let releaseWrite = () => {};
+	const writeHeld = new Promise<void>((resolve) => {
+		releaseWrite = resolve;
+	});
+	let holding = false;
+	const put = world.taxi.putSpaceRecord.bind(world.taxi);
+	world.taxi.putSpaceRecord = async (space, collection, rkey, record) => {
+		const offer = hivemind.agent.offer.main.safeParse(record);
+		if (offer.success && offer.value.taskId === other && !holding) {
+			holding = true;
+			await writeHeld;
+		}
+		return put(space, collection, rkey, record);
+	};
+	t.after(async () => {
+		releaseWrite();
+		await world.router.stop();
+	});
+	const intake = await followOfferIntake(t, world);
+	await world.router.start();
+	await world.publish();
+	await world.publish({ ...world.dispatch, taskId: other });
+	await eventually(() => assert.ok(holding));
+
+	await world.router.declineOthers(world.dispatch.taskId);
+	releaseWrite();
+	await world.router.settled();
+	await eventually(() =>
+		assert.deepEqual(intake.decisionsFor(other), ["accept", "decline (busy)"]),
+	);
+	assert.deepEqual(world.errors, []);
 });
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -849,10 +984,11 @@ async function assignmentHarness(
 	const errors: Array<{ error: unknown; taskId: TaskId }> = [];
 	const assignments: Assignment[] = [];
 	const lost: TaskId[] = [];
-	const withdrawn: TaskId[] = [];
+	// The tasks the runner won and declined the agent's other open tasks for
+	const declinedFor: TaskId[] = [];
 	const hooks: {
 		onSleep?: () => Promise<void>;
-		onWithdraw?: () => Promise<void>;
+		onDecline?: () => Promise<void>;
 	} = {};
 	const delays: number[] = [];
 	const dependencies: AgentAssignmentRunnerDependencies = {
@@ -873,9 +1009,9 @@ async function assignmentHarness(
 				lost.push(lostTask);
 			},
 		},
-		withdraw: async (withdrawnTask) => {
-			withdrawn.push(withdrawnTask);
-			await hooks.onWithdraw?.();
+		declineOthers: async (won) => {
+			declinedFor.push(won);
+			await hooks.onDecline?.();
 		},
 		onError: (error, failedTask) => {
 			errors.push({ error, taskId: failedTask });
@@ -907,7 +1043,7 @@ async function assignmentHarness(
 		errors,
 		assignments,
 		lost,
-		withdrawn,
+		declinedFor,
 		hooks,
 		statuses,
 		stopReading,
@@ -946,7 +1082,7 @@ test("acts on a verified assignment once its task space opens, and its progress 
 		await world.runner.stop();
 	});
 	await world.assign();
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() =>
 		assert.deepEqual(world.statuses, ["accepted", "completed"]),
 	);
@@ -970,7 +1106,7 @@ test("keeps trying a refused task space while the coordinator adds the winner", 
 		world.hooks.onSleep = undefined;
 		await world.assign();
 	};
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() =>
 		assert.deepEqual(world.statuses, ["accepted", "completed"]),
 	);
@@ -989,7 +1125,7 @@ test("waits for the assignment record when access comes first", async (t) => {
 		read: true,
 		write: true,
 	});
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await world.runner.settled();
 	assert.deepEqual(world.assignments, []);
 	await world.writeAssignment(
@@ -1001,17 +1137,22 @@ test("waits for the assignment record when access comes first", async (t) => {
 	assert.deepEqual(world.errors, []);
 });
 
-test("reports a task lost once its task space stays refused through doubling waits", async (t) => {
+test("reports a task lost once its task space stays refused through the access window", async (t) => {
 	const world = await assignmentHarness();
 	t.after(async () => {
 		world.stopReading();
 		await world.runner.stop();
 	});
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.deepEqual(world.lost, [world.taskId]));
 	await world.runner.settled();
-	// Six tries over 31 s, like the coordinator's own retries (ADR-007)
-	assert.deepEqual(world.delays, [1_000, 2_000, 4_000, 8_000, 16_000]);
+	// Waits doubling from 1 s up to 8 s, until two minutes of waiting are used up
+	assert.deepEqual(world.delays, [
+		1_000,
+		2_000,
+		4_000,
+		...Array<number>(14).fill(8_000),
+	]);
 	assert.deepEqual(world.assignments, []);
 	assert.deepEqual(world.errors, []);
 });
@@ -1049,7 +1190,7 @@ test("stops writing progress once the coordinator ends the task, and takes the n
 		read: true,
 		write: true,
 	});
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await world.runner.settled();
 	await world.writeAssignment(
 		await signedAssignment(world.keys.signer, world.taskId),
@@ -1072,7 +1213,7 @@ test("stops writing progress once the coordinator ends the task, and takes the n
 		next,
 		await signedAssignment(world.keys.signer, next),
 	);
-	world.runner.closed(next, true);
+	world.runner.closed(next, "accept");
 	await eventually(() => assert.deepEqual(started, [world.taskId, next]));
 	await world.runner.settled();
 	assert.deepEqual(world.errors, []);
@@ -1084,36 +1225,32 @@ test("does not start an assignment whose task has already ended", async (t) => {
 		world.stopReading();
 		await world.runner.stop();
 	});
-	const other = taskIdFor("other");
-	world.runner.offered(rideOffer(other, 240));
 	await world.assign();
 	await world.endTask("cancelled");
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.equal(world.errors.length, 1));
 	await world.runner.settled();
 	assert.match(String(world.errors[0].error), /the task has already ended/);
-	// The agent did not win anything it can carry out, so its other offer stays
-	assert.deepEqual(world.withdrawn, []);
+	// The agent did not win anything it can carry out, so its other tasks stay as answered
+	assert.deepEqual(world.declinedFor, []);
 	assert.deepEqual(world.assignments, []);
 	assert.deepEqual(world.statuses, []);
 });
 
-test("does not start an assignment whose task ends while other offers are withdrawn", async (t) => {
+test("does not start an assignment whose task ends while the other tasks are declined", async (t) => {
 	const world = await assignmentHarness();
 	t.after(async () => {
 		world.stopReading();
 		await world.runner.stop();
 	});
-	const other = taskIdFor("other");
-	world.runner.offered(rideOffer(other, 240));
-	// The requester cancels while the agent withdraws its other offer
-	world.hooks.onWithdraw = () => world.endTask("cancelled");
+	// The requester cancels while the agent declines its other open tasks
+	world.hooks.onDecline = () => world.endTask("cancelled");
 	await world.assign();
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.equal(world.errors.length, 1));
 	await world.runner.settled();
 	assert.match(String(world.errors[0].error), /the task has already ended/);
-	assert.deepEqual(world.withdrawn, [other]);
+	assert.deepEqual(world.declinedFor, [world.taskId]);
 	assert.deepEqual(world.assignments, []);
 	assert.deepEqual(world.statuses, []);
 });
@@ -1138,36 +1275,32 @@ test("starts no assignment once it is stopping, even if the verification succeed
 		world.stopReading();
 		await world.runner.stop();
 	});
-	const other = taskIdFor("other");
-	world.runner.offered(rideOffer(other, 240));
 	await world.assign();
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.equal(verifying, true));
 	const stopping = world.runner.stop();
 	release();
 	await stopping;
-	// Nothing was started: no offer withdrawn, no behavior called, no progress written
-	assert.deepEqual(world.withdrawn, []);
+	// Nothing was started: no task declined, no behavior called, no progress written
+	assert.deepEqual(world.declinedFor, []);
 	assert.deepEqual(world.assignments, []);
 	assert.deepEqual(world.statuses, []);
 	assert.deepEqual(world.errors, []);
 });
 
-test("starts no assignment when it is stopped while other offers are withdrawn", async (t) => {
+test("starts no assignment when it is stopped while the other tasks are declined", async (t) => {
 	const world = await assignmentHarness();
 	let stopping: Promise<void> | undefined;
 	t.after(async () => {
 		world.stopReading();
 		await world.runner.stop();
 	});
-	const other = taskIdFor("other");
-	world.runner.offered(rideOffer(other, 240));
-	world.hooks.onWithdraw = async () => {
+	world.hooks.onDecline = async () => {
 		stopping = world.runner.stop();
 	};
 	await world.assign();
-	world.runner.closed(world.taskId, true);
-	await eventually(() => assert.deepEqual(world.withdrawn, [other]));
+	world.runner.closed(world.taskId, "accept");
+	await eventually(() => assert.deepEqual(world.declinedFor, [world.taskId]));
 	await eventually(() => assert.ok(stopping));
 	await stopping;
 	assert.deepEqual(world.assignments, []);
@@ -1208,7 +1341,7 @@ test("writes nothing for a progress retry still waiting when the assignment is o
 		await world.runner.stop();
 	});
 	await world.assign();
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.equal(waiting, true));
 	await world.runner.settled();
 	wake();
@@ -1242,7 +1375,7 @@ test("keeps working when onError itself throws", async (t) => {
 		...signed,
 		terms: rideOffer(world.taskId, 60).payload as TypedObject,
 	});
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.equal(calls, 1));
 	await world.runner.settled();
 	await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1252,7 +1385,11 @@ test("keeps working when onError itself throws", async (t) => {
 test("refuses a retry delay longer than setTimeout can wait", async () => {
 	const world = await assignmentHarness();
 	world.stopReading();
-	const config = { maxAttempts: 2, retryDelayMs: 1_000 };
+	const config = {
+		...DEFAULT_ASSIGNMENT_CONFIG,
+		maxAttempts: 2,
+		retryDelayMs: 1_000,
+	};
 	assert.throws(
 		() =>
 			new AgentAssignmentRunner(world.dependencies, {
@@ -1270,6 +1407,49 @@ test("refuses a retry delay longer than setTimeout can wait", async () => {
 	);
 });
 
+test("a winner the requester picks late in the selection window still gets its task", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	// Choose mode: the requester selects after 45 s of the agent's waits
+	let waitedMs = 0;
+	world.hooks.onSleep = async () => {
+		waitedMs = world.delays.reduce((sum, delayMs) => sum + delayMs, 0);
+		if (waitedMs >= 45_000) {
+			world.hooks.onSleep = undefined;
+			await world.assign();
+		}
+	};
+	world.runner.closed(world.taskId, "accept");
+	await eventually(() =>
+		assert.deepEqual(world.statuses, ["accepted", "completed"]),
+	);
+	assert.ok(waitedMs >= 45_000);
+	assert.deepEqual(world.lost, []);
+	assert.deepEqual(world.errors, []);
+});
+
+test("a declined task counts as lost when it closes, without a look at its task space", async (t) => {
+	const world = await assignmentHarness();
+	const looked: string[] = [];
+	const watch = world.taxi.watchSpace.bind(world.taxi);
+	world.taxi.watchSpace = async (space, onChange) => {
+		looked.push(space);
+		return watch(space, onChange);
+	};
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	world.runner.closed(world.taskId, "decline");
+	await world.runner.settled();
+	assert.deepEqual(world.lost, [world.taskId]);
+	assert.deepEqual(looked, []);
+	assert.deepEqual(world.errors, []);
+});
+
 test("does not look at a task the agent did not answer", async (t) => {
 	const world = await assignmentHarness();
 	t.after(async () => {
@@ -1277,7 +1457,7 @@ test("does not look at a task the agent did not answer", async (t) => {
 		await world.runner.stop();
 	});
 	await world.assign();
-	world.runner.closed(world.taskId, false);
+	world.runner.closed(world.taskId, undefined);
 	await world.runner.settled();
 	assert.deepEqual(world.assignments, []);
 	assert.deepEqual(world.lost, []);
@@ -1295,7 +1475,7 @@ test("refuses a tampered assignment and reports it", async (t) => {
 		...signed,
 		terms: rideOffer(world.taskId, 60).payload as TypedObject,
 	});
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.equal(world.errors.length, 1));
 	await world.runner.settled();
 	assert.match(String(world.errors[0].error), /attestation does not verify/);
@@ -1317,7 +1497,7 @@ test("refuses a validly signed assignment that names another agent", async (t) =
 	await world.writeAssignment(
 		await signedAssignment(world.keys.signer, world.taskId, TAXI_TWO),
 	);
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.equal(world.errors.length, 1));
 	await world.runner.settled();
 	assert.match(String(world.errors[0].error), /names another agent or task/);
@@ -1338,7 +1518,7 @@ test("drops an assignment record that the coordinator did not write", async (t) 
 	const rider = new LocalSimGateway(world.network, RIDER);
 	const signed = await signedAssignment(world.keys.signer, world.taskId);
 	await world.writeAssignment(signed, rider);
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await world.runner.settled();
 	assert.deepEqual(world.assignments, []);
 	await world.writeAssignment(signed);
@@ -1362,7 +1542,7 @@ test("retries a verification refused while the DID document cannot be fetched", 
 		await world.runner.stop();
 	});
 	await world.assign(await signedAssignment(keys.signer, world.taskId));
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.equal(world.assignments.length, 1));
 	await world.runner.settled();
 	assert.equal(lookups, 3);
@@ -1395,9 +1575,9 @@ test("acts on one assignment at a time", async (t) => {
 		second,
 		await signedAssignment(world.keys.signer, second),
 	);
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.deepEqual(started, [world.taskId]));
-	world.runner.closed(second, true);
+	world.runner.closed(second, "accept");
 	await eventually(() => assert.equal(world.errors.length, 1));
 	assert.match(
 		String(world.errors[0].error),
@@ -1409,32 +1589,21 @@ test("acts on one assignment at a time", async (t) => {
 	assert.deepEqual(started, [world.taskId]);
 });
 
-test("withdraws the agent's other open offers once it wins, and reports them lost", async (t) => {
+test("declines the agent's other open tasks once it wins, and they count as lost when they close", async (t) => {
 	const world = await assignmentHarness();
 	t.after(async () => {
 		world.stopReading();
 		await world.runner.stop();
 	});
 	const other = taskIdFor("other");
-	const declined = taskIdFor("declined");
-	world.runner.offered(rideOffer(world.taskId, 180));
-	world.runner.offered(rideOffer(other, 240));
-	world.runner.offered({
-		$type: "com.hivemind-network.agent.offer",
-		taskId: declined,
-		decision: "decline",
-		createdAt: l.toDatetimeString(START),
-	});
 	await world.assign();
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.equal(world.assignments.length, 1));
 	await world.runner.settled();
-	// Every other open offer is withdrawn, the decline too
-	assert.deepEqual(world.withdrawn, [other, declined]);
-	// The withdrawn task's collection ends later; its task space was never opened to this agent
-	await world.spaces.createTaskSpace(other, RIDER);
-	world.runner.closed(other, true);
-	await eventually(() => assert.deepEqual(world.lost, [other]));
+	assert.deepEqual(world.declinedFor, [world.taskId]);
+	// The declined task's collection ends later; nobody looks at its task space
+	world.runner.closed(other, "decline");
+	assert.deepEqual(world.lost, [other]);
 	assert.deepEqual(world.errors, []);
 });
 
@@ -1459,7 +1628,7 @@ test("retries a failed progress write with the same record key", async (t) => {
 		await world.runner.stop();
 	});
 	await world.assign();
-	world.runner.closed(world.taskId, true);
+	world.runner.closed(world.taskId, "accept");
 	await eventually(() =>
 		assert.deepEqual(world.statuses, ["accepted", "completed"]),
 	);
@@ -1654,7 +1823,7 @@ async function assigningAgent(
 	};
 }
 
-test("HivemindAgent withdraws its other open offer once it wins a task", async (t) => {
+test("HivemindAgent declines its other open task once it wins one, under the same record key", async (t) => {
 	const world = await assigningAgent(t);
 	const won = world.dispatch.taskId;
 	const other = taskIdFor("other");
@@ -1674,15 +1843,17 @@ test("HivemindAgent withdraws its other open offer once it wins a task", async (
 		await signedAssignment(world.keys.signer, won),
 	);
 	await eventually(() => assert.deepEqual(world.started, [won]));
-	// The offer for the other task is deleted from the offer intake
-	await eventually(() =>
-		assert.ok(
-			world.offers.some(
-				(change) =>
-					change.action === "delete" && change.rkey === otherOffer.rkey,
-			),
-		),
-	);
+	// The offer for the other task is answered again: a decline, which still counts as an answer
+	await eventually(() => {
+		const update = world.offers.find(
+			(change) => change.action === "update" && change.rkey === otherOffer.rkey,
+		);
+		assert.ok(update?.record);
+		const record = hivemind.agent.offer.main.parse(update.record);
+		assert.equal(record.decision, "decline");
+		assert.equal(record.declineReason, "busy");
+	});
+	assert.ok(!world.offers.some((change) => change.action === "delete"));
 	assert.deepEqual(world.errors, []);
 });
 
