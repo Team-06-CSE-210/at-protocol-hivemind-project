@@ -2,11 +2,6 @@ import { pathToFileURL } from "node:url";
 import { AtpAgent } from "@atproto/api";
 import { P256Keypair } from "@atproto/crypto";
 import { TestNetworkNoAppView } from "@atproto/dev-env";
-import {
-	type DidCredentials,
-	hivemindDidEntries,
-	withHivemindEntries,
-} from "../coordinator/authentication/did_document.js";
 import { DEFAULT_ENVIRONMENT_CONFIG } from "../coordinator/config/environment_config.js";
 import {
 	DEFAULT_IDENTITY_CONFIG,
@@ -14,6 +9,7 @@ import {
 } from "../coordinator/config/identity_config.js";
 import { readSecrets } from "../coordinator/library/environment.js";
 import type { Did } from "../protocol/interfaces/internal/types.js";
+import { publishCoordinatorIdentity as publishEntries } from "./coordinator_identity.js";
 
 // Development only: a Hivemind PDS and a PLC directory in this process (@atproto/dev-env, on the
 // frozen Spaces alpha), with the coordinator's account and its DID entries (ADR-006). Production
@@ -72,39 +68,26 @@ export async function startLocalHivemindPds(
 	}
 	const coordinatorDid = agent.assertDid;
 
-	// 3. Publishing the DID entries: a PLC update, as dev-env's own service-profile.ts makes one
-	const publishCoordinatorIdentity = async (
+	// 3. Publishing the DID entries: dev-env sends no mail, so the token is read from the PDS's
+	//    database
+	const publishCoordinatorIdentity = (
 		attestationDidKey: string,
 		serviceUrl: string,
-	) => {
-		// What the PDS maintains for the account (an update replaces the lists), plus our entries
-		const { data: recommended } =
-			await agent.com.atproto.identity.getRecommendedDidCredentials();
-		const identity = { ...DEFAULT_IDENTITY_CONFIG, serviceUrl };
-		const credentials = withHivemindEntries(
-			recommended as DidCredentials,
-			hivemindDidEntries(identity, attestationDidKey),
+	) =>
+		publishEntries(
+			agent,
+			{ ...DEFAULT_IDENTITY_CONFIG, serviceUrl },
+			attestationDidKey,
+			async () => {
+				const { token } = await network.pds.ctx.accountManager.db.db
+					.selectFrom("email_token")
+					.select("token")
+					.where("did", "=", coordinatorDid)
+					.where("purpose", "=", "plc_operation")
+					.executeTakeFirstOrThrow();
+				return token;
+			},
 		);
-
-		// The update needs the email token the PDS sends out; dev-env sends no mail, so it is
-		// read from the PDS's database
-		await agent.com.atproto.identity.requestPlcOperationSignature();
-		const { token } = await network.pds.ctx.accountManager.db.db
-			.selectFrom("email_token")
-			.select("token")
-			.where("did", "=", coordinatorDid)
-			.where("purpose", "=", "plc_operation")
-			.executeTakeFirstOrThrow();
-
-		// The PDS signs with its rotation key, the PLC directory applies the operation
-		const { data } = await agent.com.atproto.identity.signPlcOperation({
-			token,
-			...credentials,
-		});
-		await agent.com.atproto.identity.submitPlcOperation({
-			operation: data.operation,
-		});
-	};
 
 	return {
 		pdsUrl: network.pds.url,

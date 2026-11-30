@@ -231,3 +231,24 @@ An assigned task ended only when its agent wrote `completed` or `failed`. An age
 - A requester learns within about a minute that its ride will not happen, instead of waiting forever. The task is not handed to the next-best offer: its dispatches are closed and its offers no longer current, so the requester asks again.
 - An agent that starts slowly (verifying against a DID document that is briefly unreachable, ADR-007 retries) has to report `accepted` within the window. Behaviors report it first, before they carry the task out (`hivemind_sdk/_hivemind_sdk.md`, Assignments), as `TaxiBehavior` does; the SDK's verification retries take about 31 s at most.
 - An agent that goes silent after it started still holds its task. A deadline for that needs regular progress from agents (a heartbeat), which the protocol does not ask for yet.
+
+## ADR-011: The demo deployment's coordinator is a did:plc on the Hivemind PDS
+
+Date: 2026-11-30. Status: proposed (demo-sprint).
+
+### Context
+
+ADR-006 plans the production coordinator as `did:web:hivemind-network.com`. Setting that account up takes a bootstrap key, a `did.json` served at the domain's root that is replaced once the account exists, and a service-auth token signed by hand (`core/hivemind_pds/_hivemind_pds.md`); none of it has run against a deployed PDS. The demo deployment has to work on a domain the team controls today, with as few moving parts as possible.
+
+### Decision
+
+- The demo deployment's coordinator is an ordinary account on the Hivemind PDS, which gives it a `did:plc` registered at `plc.directory`.
+- Its two entries (`#hivemind_attestation`, `#hivemind_coordinator`, ADR-006) are added with a PLC operation that the PDS signs with its rotation key, as `start_local.ts` does locally. The PDS mails a token that authorizes the operation; on a PDS without email the administrator reads it from the PDS's account database. `scripts/set_up_coordinator.ts` does all of it, and changes nothing when the entries are already right.
+- The coordinator itself does not change: it logs in by handle, takes its DID from the session, and checks its DID document at every start, whatever the method (`main.ts`). The deployment's values come from a config file (`main.js --config`, `deploy/hivemind.example.json`).
+- `did:web` stays the plan for production (ADR-006).
+
+### Consequences
+
+- Nothing has to be served at the domain's root; the PDS and the coordinator each need one host name.
+- The coordinator's DID depends on the PDS's rotation key and on `plc.directory`. Losing the key means losing control of the DID, so it is backed up with the PDS's data.
+- Moving to `did:web` later gives the coordinator a new DID: feed declarations name their coordinator, so they are declared again.
