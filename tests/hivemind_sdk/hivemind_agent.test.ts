@@ -11,6 +11,7 @@ import type {
 	AgentOffer,
 	AtUri,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import {
 	feedKeyOf,
 	feedSpaceRef,
@@ -356,7 +357,7 @@ test("drops dispatches whose writer is not the configured coordinator", async (t
 	const world = await harness();
 	t.after(() => world.router.stop());
 	// Deliberately permit a rogue feed write to check the SDK's own author filter
-	world.network.registerService(`${COORDINATOR}#hivemind_coordinator`, {
+	world.network.registerService(coordinatorServiceId(COORDINATOR), {
 		checkUserAccess: async () => true,
 	});
 	await world.router.start();

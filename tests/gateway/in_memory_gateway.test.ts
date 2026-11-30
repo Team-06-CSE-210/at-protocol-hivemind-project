@@ -10,6 +10,7 @@ import type {
 	Did,
 	TypedObject,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import {
 	offerIntakeSpaceRef,
 	requestIntakeSpaceRef,
@@ -25,7 +26,7 @@ import {
 const COORDINATOR = "did:example:coordinator" as Did;
 const RIDER = "did:example:rider" as Did;
 const TAXI = "did:example:taxi" as Did;
-const COORDINATOR_SERVICE = `${COORDINATOR}#hivemind_coordinator`;
+const COORDINATOR_SERVICE = coordinatorServiceId(COORDINATOR);
 
 // Deliveries are queued as microtasks, so one timer turn is enough to settle
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 5));

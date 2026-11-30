@@ -20,6 +20,7 @@ import type {
 	Did,
 	TypedObject,
 } from "../../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../../core/protocol/protocol_config/coordinator_service.js";
 import {
 	createTaskId,
 	INTAKE_SPACE_KEY,
@@ -67,7 +68,7 @@ const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
 // lets the rider (an active requester) write to its request intake and nobody else in.
 async function requestIntakeWorld() {
 	const network = new AtProtocolNetwork();
-	network.registerService(`${COORDINATOR}#hivemind_coordinator`, {
+	network.registerService(coordinatorServiceId(COORDINATOR), {
 		checkUserAccess: async (_space, user, access) =>
 			user === RIDER && access === "write",
 	});
