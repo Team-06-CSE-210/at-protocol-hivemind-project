@@ -28,6 +28,7 @@ Every folder has an overview doc named `_<folder>.md`. Imports point toward `cor
 | `npm run typecheck` | generates the lexicon code and type-checks without writing `dist/` |
 | `npm run check` | Biome lint and format check |
 | `npm run fix` | applies Biome's fixes |
+| `npm run demo` | builds and runs the taxi demo on the in-memory network, with its protocol log (`demo/autonomous_taxi/_autonomous_taxi.md`) |
 
 The [CI workflow](.github/workflows/ci.yml) runs `npm ci`, `npm run check`, and `npm test` with the Node version in `.nvmrc` on pull requests and pushes to `develop` and `main`. Keep shared TypeScript module tests under `tests/` so the repository check runs them automatically. Add a separate job when a module needs a different toolchain or infrastructure.
 
@@ -45,6 +46,10 @@ These tests use `LocalSimGateway` and the coordinator's real access and collecti
 not start a PDS. The full demo still needs the other missing services described below.
 
 ## Running the demo locally
+
+**Quick start.** `npm run demo` runs one ride with the real coordinator, SDK clients and taxi simulation on the in-memory network, and shows every protocol step; add `-- --headless` to run it without the map, `-- --log <file>` to keep the protocol log. What it still stands in for, and how to open the map, is in [`demo/autonomous_taxi/_autonomous_taxi.md`](demo/autonomous_taxi/_autonomous_taxi.md).
+
+The steps below run the same demo on a local PDS.
 
 The taxi demo in steps. Steps marked **(tbd)** do not work yet; they say what they will do once the missing parts exist ([Missing parts](#missing-parts)). Steps 1 to 5 work today.
 
@@ -161,7 +166,7 @@ Press Ctrl+C in each terminal, starting with the fleet, then the coordinator, th
 | local coordinator configuration | step 6 | `main()` only has the production defaults |
 | demo setup (accounts, zone) | steps 7, 8 | not started |
 | `hivemind_sdk/` | steps 9, 10, 11 | onboarding (`HivemindOrganization`, `HivemindAgent.publishProfile`), offers (`HivemindAgent.start`) and the requester client with its task handle (`HivemindRequester`) exist; missing are feed declarations (K2) and assignment handling with an `AttestationVerifier` (K5) |
-| demo runner | steps 9, 10 | nothing starts the fleet or sends a request yet |
+| demo runner | steps 7 to 11 | `npm run demo` runs them on the in-memory network (`demo/autonomous_taxi/`); on the local PDS it needs the coordinator's local configuration (C2) |
 | `view/` | step 11 | empty |
 
 ## Keys and passwords
