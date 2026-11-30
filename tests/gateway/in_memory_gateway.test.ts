@@ -99,6 +99,7 @@ describe("in-memory: managed spaces", () => {
 		assert.deepEqual(changes, [`${TAXI} com.hivemind-network.agent.offer`]);
 		assert.equal(network.hiddenWrites.length, 1);
 		assert.equal(network.hiddenWrites[0].author, RIDER);
+		// The taxi should still be denied because it has no assignment yet
 		await assert.rejects(
 			world.rider.watchSpace(intake, () => {}),
 			SpaceAccessDeniedError,
