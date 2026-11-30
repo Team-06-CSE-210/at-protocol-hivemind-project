@@ -23,6 +23,10 @@ import {
 	TAXI_ONE,
 } from "../coordinator/fixtures.js";
 
+// Onboarding as K1 describes it: the operator registers and pays, the agent publishes its profile,
+// and the operator enrolls the agent, against the coordinator's real register handler on the
+// in-memory network. The other tests check what HivemindOrganization sends and accepts.
+
 test("an active operator can enroll an agent after its profile is published and indexed", async (t) => {
 	const network = new AtProtocolNetwork();
 	const stores = createMemoryStores(COORDINATOR);
