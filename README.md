@@ -12,12 +12,12 @@
 | `hivemind_sdk/` | the SDK requesters, agents and organizations use to take part |
 | `demo/` | the autonomous taxi demo |
 | `view/` | the demo's map: Next.js (React) and Leaflet, fed by the demo runner (see `view/_view.md`) |
-| `tests/` | tests, in folders named after what they test; `tests/e2e/` runs one ride on a real PDS |
-| `scripts/` | build scripts (`build_lexicons.ts`) and identity tools (`generate_attestation_key.ts`, `set_up_coordinator.ts`, `did_document.ts`) |
+| `tests/` | tests, in folders named after what they test; `tests/e2e/` runs one ride on a real PDS (see `tests/_tests.md`) |
+| `scripts/` | build and test scripts and the coordinator's identity tools (see `scripts/_scripts.md`) |
 | `deploy/` | the demo deployment: Docker Compose, HTTPS, the deployment's config (see `deploy/_deploy.md`) |
 | `docs/` | decisions (`ADR.md`), conventions, the style sheet, glossary |
 
-Every folder has an overview doc named `_<folder>.md`. Imports point toward `core/`, never out of it; only `core/coordinator/main.ts` imports from `services/`.
+Every code folder in this table has an overview doc named `_<folder>.md` that also describes its subfolders; `core/protocol/` is described in `core/_core.md`. Imports point toward `core/`, never out of it; only `core/coordinator/main.ts` imports from `services/`.
 
 ## Commands
 
