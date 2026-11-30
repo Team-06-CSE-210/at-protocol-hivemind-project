@@ -100,15 +100,15 @@
 <text x="108.0" y="782.5" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#300a70" text-anchor="start">HivemindOrganization (OrganizationClient)</text>
 <rect x="736.6" y="769.0" width="241.4" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#5412c4" stroke-width="0.6" stroke-opacity="0.6"/>
 <text x="742.6" y="780.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#420e9a" text-anchor="start">hivemind_sdk/hivemind_organization.ts</text>
-<text x="108.0" y="817.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">SDK for operators and feed owners. Registration and enrollment are built (K1); feeds follow with K2.</text>
+<text x="108.0" y="817.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">SDK for operators and feed owners: registration and enrollment (K1), feeds and private allowlists (K2).</text>
 <text x="108.0" y="836.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#273449" text-anchor="start">registerAsOperator(): Registration</text>
 <text x="108.0" y="853.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#273449" text-anchor="start">enrollAgent(agent): Registration</text>
-<text x="108.0" y="870.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#6b7280" text-anchor="start">declareFeed(rkey, declaration): AtUri  · K2</text>
-<text x="108.0" y="887.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#6b7280" text-anchor="start">setFeedMember(member): void  · K2</text>
+<text x="108.0" y="870.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#273449" text-anchor="start">declareFeed(rkey, declaration): AtUri</text>
+<text x="108.0" y="887.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#273449" text-anchor="start">setFeedMember(member): void</text>
 <circle cx="112.0" cy="900.0" r="2.3" fill="#5412c4"/>
-<text x="122.0" y="904.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">Calls the coordinator&#x27;s register procedure at did#hivemind_coordinator and checks the answer with its lexicon</text>
-<circle cx="112.0" cy="917.0" r="2.3" fill="#9ca3af"/>
-<text x="122.0" y="921.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">feed.declaration: task types, coverage (GeoCircle or GeoPolygon), answerWindowMs (50 ms–10 min), access, coordinator DID</text>
+<text x="122.0" y="904.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">Calls the coordinator&#x27;s register and setFeedMember procedures at did#hivemind_coordinator and checks the answers with their lexicons</text>
+<circle cx="112.0" cy="917.0" r="2.3" fill="#5412c4"/>
+<text x="122.0" y="921.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">feed.declaration: task types, coverage (GeoCircle or GeoPolygon), answerWindowMs (50 ms–10 min), access, coordinator DID</text>
 </g>
 <g id="agent_client">
 <rect x="96.0" y="968.0" width="894.0" height="194.0" rx="10" fill="#f4effd" stroke="#5412c4" stroke-width="1.6"/>
@@ -117,7 +117,7 @@
 <text x="108.0" y="989.5" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#300a70" text-anchor="start">HivemindAgent (AgentClient)</text>
 <rect x="780.0" y="976.0" width="198.0" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#5412c4" stroke-width="0.6" stroke-opacity="0.6"/>
 <text x="786.0" y="987.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#420e9a" text-anchor="start">hivemind_sdk/hivemind_agent.ts</text>
-<text x="108.0" y="1024.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">Runs one agent on the network and calls the operator&#x27;s AgentBehavior. Profile and offers are built (K1, K4); assignments are K5.</text>
+<text x="108.0" y="1024.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">Runs one agent on the network and calls the operator&#x27;s AgentBehavior: profile, offers and assignments (K1, K4, K5).</text>
 <text x="108.0" y="1043.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#273449" text-anchor="start">AgentClientOptions: gateway, coordinator, profile, behavior, trustedCoordinators, onError, now?</text>
 <text x="108.0" y="1060.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#273449" text-anchor="start">publishProfile() · start() · stop()</text>
 <circle cx="112.0" cy="1073.0" r="2.3" fill="#5412c4"/>
@@ -126,7 +126,7 @@
 <text x="122.0" y="1094.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">AgentOfferRouter follows its feed spaces: a dispatch (coarsened request, respondBy) → onDispatch → agent.offer (accept + payload, or decline</text>
 <text x="122.0" y="1111.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">+ reason) into the offer intake; withdraws offers</text>
 <circle cx="112.0" cy="1124.0" r="2.3" fill="#9ca3af"/>
-<text x="122.0" y="1128.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Learns that it won when it is granted the task space, verifies the attestation, then onAssignment → agent.progress (K5, PR #57)</text>
+<text x="122.0" y="1128.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">Learns that it won when it is granted the task space, verifies the attestation, then onAssignment → agent.progress (K5)</text>
 </g>
 <g id="taxi_behavior">
 <rect x="96" y="1234.0" width="437.0" height="296.0" rx="10" fill="#fcf0f5" stroke="#b81f63" stroke-width="1.6"/>
@@ -156,27 +156,23 @@
 <text x="122.0" y="1513.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">coordinator&#x27;s module</text>
 </g>
 <g id="verifier">
-<rect x="553.0" y="1234.0" width="437.0" height="296.0" rx="10" fill="#f8f8f9" stroke="#9c96a6" stroke-width="1.6" stroke-dasharray="7 5"/>
-<path d="M554.0 1266.0 V1244.0 Q554.0 1235.0 563.0 1235.0 H980.0 Q989.0 1235.0 989.0 1244.0 V1266.0 Z" fill="#e9e8eb"/>
-<line x1="553.0" y1="1266.0" x2="990.0" y2="1266.0" stroke="#9c96a6" stroke-width="0.8" opacity="0.6" stroke-dasharray="7 5"/>
-<rect x="565.0" y="1242.0" width="53.9" height="17" rx="8.5" fill="#e5e7eb" stroke="#9ca3af" stroke-width="0.8"/>
-<text x="592.0" y="1254.5" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="9.5" font-weight="700" fill="#4b5563" text-anchor="middle" letter-spacing="0.6">PLANNED</text>
-<text x="626.9" y="1255.5" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#645e6e" text-anchor="start">AttestationVerifier</text>
-<rect x="885.4" y="1242.0" width="92.6" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#9c96a6" stroke-width="0.6" stroke-opacity="0.6"/>
-<text x="891.4" y="1253.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#70697c" text-anchor="start">hivemind_sdk/</text>
-<text x="565.0" y="1290.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Interface defined (attestation.ts); implementation in PR #57 (K5).</text>
-<text x="565.0" y="1309.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#6b7280" text-anchor="start">verify(assignment, trustedCoordinators): boolean</text>
-<circle cx="569.0" cy="1322.0" r="2.3" fill="#9c96a6"/>
-<text x="579.0" y="1326.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">The coordinator must be one the operator trusts</text>
-<circle cx="569.0" cy="1339.0" r="2.3" fill="#9c96a6"/>
-<text x="579.0" y="1343.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Resolves attestation.keyId = did#hivemind_attestation</text>
-<text x="579.0" y="1360.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">from the coordinator&#x27;s DID document</text>
-<circle cx="569.0" cy="1373.0" r="2.3" fill="#9c96a6"/>
-<text x="579.0" y="1377.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Checks the P-256 signature over the DAG-CBOR of the</text>
-<text x="579.0" y="1394.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">assignment without its attestation field</text>
-<circle cx="569.0" cy="1407.0" r="2.3" fill="#9c96a6"/>
-<text x="579.0" y="1411.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Must encode exactly like attestedBytes in</text>
-<text x="579.0" y="1428.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">attestation_signer.ts</text>
+<rect x="553.0" y="1234.0" width="437.0" height="296.0" rx="10" fill="#f4effd" stroke="#5412c4" stroke-width="1.6"/>
+<path d="M554.0 1266.0 V1244.0 Q554.0 1235.0 563.0 1235.0 H980.0 Q989.0 1235.0 989.0 1244.0 V1266.0 Z" fill="#dbc9fa"/>
+<line x1="553.0" y1="1266.0" x2="990.0" y2="1266.0" stroke="#5412c4" stroke-width="0.8" opacity="0.6"/>
+<text x="565.0" y="1255.5" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#300a70" text-anchor="start">DidAttestationVerifier (AttestationVerifier)</text>
+<rect x="885.4" y="1242.0" width="92.6" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#5412c4" stroke-width="0.6" stroke-opacity="0.6"/>
+<text x="891.4" y="1253.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#420e9a" text-anchor="start">hivemind_sdk/</text>
+<text x="565.0" y="1290.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">Checks every assignment before the agent acts on it (K5, PR #57);</text>
+<text x="565.0" y="1307.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">HivemindAgent refuses an assignment that fails.</text>
+<text x="565.0" y="1326.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="400" fill="#273449" text-anchor="start">verify(assignment, trustedCoordinators): boolean</text>
+<circle cx="569.0" cy="1339.0" r="2.3" fill="#5412c4"/>
+<text x="579.0" y="1343.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">The coordinator must be one the operator trusts</text>
+<circle cx="569.0" cy="1356.0" r="2.3" fill="#5412c4"/>
+<text x="579.0" y="1360.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">Resolves attestation.keyId = did#hivemind_attestation from the</text>
+<text x="579.0" y="1377.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">coordinator&#x27;s DID document</text>
+<circle cx="569.0" cy="1390.0" r="2.3" fill="#5412c4"/>
+<text x="579.0" y="1394.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">A failed first check is repeated once with an uncached DID</text>
+<text x="579.0" y="1411.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">document (key published or rotated since)</text>
 </g>
 <g id="fleet">
 <rect x="96" y="1546.0" width="894" height="107.0" rx="10" fill="#fcf0f5" stroke="#b81f63" stroke-width="1.6"/>
@@ -200,11 +196,11 @@
 <rect x="767.6" y="1675.0" width="210.4" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#b81f63" stroke-width="0.6" stroke-opacity="0.6"/>
 <text x="773.6" y="1686.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#90184d" text-anchor="start">demo/autonomous_taxi/run_demo.ts</text>
 <circle cx="112.0" cy="1719.0" r="2.3" fill="#b81f63"/>
-<text x="122.0" y="1723.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">npm run demo: the coordinator with its protocol observer, a zone, an operator with three taxis and a rider, on the in-memory network</text>
+<text x="122.0" y="1723.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">npm run demo: a zone, an operator with three taxis and a rider; --network memory (default), local, or a deployment&#x27;s config</text>
 <circle cx="112.0" cy="1736.0" r="2.3" fill="#b81f63"/>
 <text x="122.0" y="1740.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">The rider requests a ride and follows it through its task handle; events to the map (SSE :8787/events); --headless for a check</text>
 <circle cx="112.0" cy="1753.0" r="2.3" fill="#9ca3af"/>
-<text x="122.0" y="1757.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Stand-ins until their packages: the zone via putRecord (K2), the payment, AssignmentStandIn (K5); on the local PDS: C2</text>
+<text x="122.0" y="1757.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Stand-in until its package: the operator&#x27;s payment, in memory; on a PDS the coordinator runs with paymentRequired false</text>
 </g>
 <g id="map_view">
 <rect x="96.0" y="1788.0" width="894.0" height="90.0" rx="10" fill="#fcf0f5" stroke="#b81f63" stroke-width="1.6"/>
@@ -355,7 +351,7 @@
 <circle cx="1384.0" cy="1590.0" r="2.3" fill="#09a7cd"/>
 <text x="1394.0" y="1594.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#055f75" text-anchor="start">start_local.ts</text>
 <text x="1504.4" y="1594.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">dev only: PDS + PLC directory in one process, the coordinator account (coordinator.test), and</text>
-<text x="1394.0" y="1611.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">publishCoordinatorIdentity(): a PLC update adding the two Hivemind DID entries</text>
+<text x="1394.0" y="1611.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">publishes the two Hivemind DID entries through coordinator_identity.ts (also used by scripts/set_up_coordinator.ts)</text>
 </g>
 <g id="hpds_prod">
 <rect x="1368" y="1640.0" width="924" height="107.0" rx="10" fill="#f8f9f9" stroke="#95a4a7" stroke-width="1.6" stroke-dasharray="7 5"/>
@@ -367,7 +363,7 @@
 <rect x="2249.4" y="1648.0" width="30.6" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#95a4a7" stroke-width="0.6" stroke-opacity="0.6"/>
 <text x="2255.4" y="1659.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#68797d" text-anchor="start">ops</text>
 <circle cx="1384.0" cy="1692.0" r="2.3" fill="#95a4a7"/>
-<text x="1394.0" y="1696.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Deployed PDS (pds.hivemind-network.com) from pds.env.example</text>
+<text x="1394.0" y="1696.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Demo deployment built in deploy/ (O1): Docker Compose, Caddy, the PDS image by digest, a did:plc coordinator (ADR-011); not run on a server yet</text>
 <circle cx="1384.0" cy="1709.0" r="2.3" fill="#95a4a7"/>
 <text x="1394.0" y="1713.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">did:web account, set up once by hand: bootstrap key → createAccount with service auth → did.json from scripts/did_document.ts</text>
 <text x="1394.0" y="1730.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">→ activateAccount. Documented from the PDS code, not run yet.</text>
@@ -740,7 +736,7 @@
 <text x="4412.5" y="1541.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">account, PDS, PLC directory, webDomain, serviceUrl, key and service fragments</text>
 <circle cx="4336.0" cy="1554.0" r="2.3" fill="#ca440c"/>
 <text x="4346.0" y="1558.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#732707" text-anchor="start">tasks</text>
-<text x="4390.6" y="1558.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">answer window 50 ms–10 min, selection window 60 s, retries 1 s → 60 s</text>
+<text x="4390.6" y="1558.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">answer window 50 ms–10 min, selection and start windows 60 s, retries 1 s → 60 s</text>
 <circle cx="4336.0" cy="1571.0" r="2.3" fill="#ca440c"/>
 <text x="4346.0" y="1575.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#732707" text-anchor="start">billing</text>
 <text x="4405.2" y="1575.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">USD: 900 per agent, 1,000 included, 200 per 1,000 extra (minor units)</text>
@@ -798,7 +794,7 @@
 <rect x="4846.8" y="2083.0" width="111.2" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#a79b96" stroke-width="0.6" stroke-opacity="0.6"/>
 <text x="4852.8" y="2094.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#7d6f69" text-anchor="start">core/coordinator</text>
 <circle cx="3536.0" cy="2127.0" r="2.3" fill="#a79b96"/>
-<text x="3546.0" y="2131.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">A local run configuration: point main() at start_local&#x27;s PDS (account coordinator.test, its PDS and PLC URLs, serviceUrl http://localhost:2590) · C2</text>
+<text x="3546.0" y="2131.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Built since (C2): npm run coordinator -- --local, and --config &lt;file&gt; for a deployment</text>
 <circle cx="3536.0" cy="2144.0" r="2.3" fill="#a79b96"/>
 <text x="3546.0" y="2148.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Save the firehose position and resume from it: backfill of older records, and no stale direct reads (records get revisions)</text>
 <circle cx="3536.0" cy="2161.0" r="2.3" fill="#a79b96"/>
@@ -1036,9 +1032,9 @@
 <text x="82.0" y="2868.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">TypeScript types and validators for every lexicon. Every module above uses them: the types at compile time, the validators at runtime to check incoming records and method inputs. Every interface uses these message types and defines none of its own.</text>
 </g>
 <g id="scripts">
-<rect x="70" y="3003.0" width="1437.5" height="141.0" rx="10" fill="#f4f6f8" stroke="#566780" stroke-width="1.6"/>
-<path d="M71 3035.0 V3013.0 Q71 3004.0 80 3004.0 H1497.5 Q1506.5 3004.0 1506.5 3013.0 V3035.0 Z" fill="#dce1e7"/>
-<line x1="70" y1="3035.0" x2="1507.5" y2="3035.0" stroke="#566780" stroke-width="0.8" opacity="0.6"/>
+<rect x="70.0" y="3003.0" width="1437.5" height="141.0" rx="10" fill="#f4f6f8" stroke="#566780" stroke-width="1.6"/>
+<path d="M71.0 3035.0 V3013.0 Q71.0 3004.0 80.0 3004.0 H1497.5 Q1506.5 3004.0 1506.5 3013.0 V3035.0 Z" fill="#dce1e7"/>
+<line x1="70.0" y1="3035.0" x2="1507.5" y2="3035.0" stroke="#566780" stroke-width="0.8" opacity="0.6"/>
 <text x="82.0" y="3024.5" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#313b49" text-anchor="start">scripts/</text>
 <rect x="1433.9" y="3011.0" width="61.6" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#566780" stroke-width="0.6" stroke-opacity="0.6"/>
 <text x="1439.9" y="3022.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#445164" text-anchor="start">scripts/</text>
@@ -1046,11 +1042,17 @@
 <text x="96.0" y="3059.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#313b49" text-anchor="start">build_lexicons.ts</text>
 <text x="228.4" y="3059.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">lexicons → core/protocol/generated</text>
 <circle cx="86.0" cy="3072.0" r="2.3" fill="#566780"/>
-<text x="96.0" y="3076.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#313b49" text-anchor="start">generate_attestation_key.ts</text>
-<text x="301.5" y="3076.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">a P-256 key: private hex on stdout, did:key on stderr</text>
+<text x="96.0" y="3076.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#313b49" text-anchor="start">test.ts</text>
+<text x="155.2" y="3076.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">npm test: builds into a temporary folder and runs every test there</text>
 <circle cx="86.0" cy="3089.0" r="2.3" fill="#566780"/>
-<text x="96.0" y="3093.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#313b49" text-anchor="start">did_document.ts</text>
-<text x="213.7" y="3093.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">the did:web document for production, from the PDS&#x27;s credentials + Hivemind&#x27;s entries</text>
+<text x="96.0" y="3093.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#313b49" text-anchor="start">generate_attestation_key.ts</text>
+<text x="301.5" y="3093.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">a P-256 key: private hex on stdout, did:key on stderr</text>
+<circle cx="86.0" cy="3106.0" r="2.3" fill="#566780"/>
+<text x="96.0" y="3110.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#313b49" text-anchor="start">set_up_coordinator.ts</text>
+<text x="257.6" y="3110.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">the deployed coordinator&#x27;s account and its two DID entries, through a PLC operation (O1)</text>
+<circle cx="86.0" cy="3123.0" r="2.3" fill="#566780"/>
+<text x="96.0" y="3127.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.8" font-weight="600" fill="#313b49" text-anchor="start">did_document.ts</text>
+<text x="213.7" y="3127.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">the did:web document for production, from the PDS&#x27;s credentials + Hivemind&#x27;s entries</text>
 </g>
 <g id="tests">
 <rect x="1527.5" y="3003.0" width="1437.5" height="141.0" rx="10" fill="#f4f6f8" stroke="#566780" stroke-width="1.6"/>
@@ -1060,15 +1062,15 @@
 <rect x="2903.8" y="3011.0" width="49.2" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#566780" stroke-width="0.6" stroke-opacity="0.6"/>
 <text x="2909.8" y="3022.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#445164" text-anchor="start">tests/</text>
 <circle cx="1543.5" cy="3055.0" r="2.3" fill="#566780"/>
-<text x="1553.5" y="3059.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">286 tests (node:test, run from dist/)</text>
+<text x="1553.5" y="3059.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">370 tests (node:test): npm test builds them into a temporary folder and runs them there</text>
 <circle cx="1543.5" cy="3072.0" r="2.3" fill="#566780"/>
-<text x="1553.5" y="3076.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">coordinator: library, authentication, runtime (task runner incl. failed writes, offer routing, task following, one task per agent, protocol observer), stores contract on SQLite and memory</text>
+<text x="1553.5" y="3076.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">coordinator: library, authentication, runtime (task runner incl. failed writes, start window, offer routing, task following, one task per agent, protocol observer), stores contract on SQLite and memory, command line</text>
 <circle cx="1543.5" cy="3089.0" r="2.3" fill="#566780"/>
 <text x="1553.5" y="3093.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">gateway contract on both gateways; the PDS gateway against an in-process PDS (@atproto/dev-env)</text>
 <circle cx="1543.5" cy="3106.0" r="2.3" fill="#566780"/>
 <text x="1553.5" y="3110.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">published identity end to end: a real PDS calls checkUserAccess on the coordinator; the SDK; the services (spaces, routing, ranking)</text>
 <circle cx="1543.5" cy="3123.0" r="2.3" fill="#566780"/>
-<text x="1553.5" y="3127.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">task type conformance (taxi_ride), taxi behaviour, the demo network</text>
+<text x="1553.5" y="3127.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">task type conformance (taxi_ride), taxi behaviour, the demo in memory and on a PDS; e2e: one ride on a real PDS with the coordinator as main.js runs it (T1)</text>
 </g>
 <g id="docs">
 <rect x="2985.0" y="3003.0" width="1437.5" height="141.0" rx="10" fill="#f4f6f8" stroke="#566780" stroke-width="1.6"/>
@@ -1078,13 +1080,13 @@
 <rect x="4367.5" y="3011.0" width="43.0" height="16" rx="4" fill="#ffffff" fill-opacity="0.75" stroke="#566780" stroke-width="0.6" stroke-opacity="0.6"/>
 <text x="4373.5" y="3022.5" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="400" fill="#445164" text-anchor="start">docs/</text>
 <circle cx="3001.0" cy="3055.0" r="2.3" fill="#566780"/>
-<text x="3011.0" y="3059.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">ADR-001 … ADR-009: frozen alpha, structure, intakes, identity, retried writes, one task per agent, offer retries</text>
+<text x="3011.0" y="3059.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">ADR-001 … ADR-011: frozen alpha, structure, intakes, identity, retried writes, one task per agent, offer retries, start window, demo coordinator</text>
 <circle cx="3001.0" cy="3072.0" r="2.3" fill="#566780"/>
 <text x="3011.0" y="3076.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">Glossary, style sheet, commit and branching convention</text>
 <circle cx="3001.0" cy="3089.0" r="2.3" fill="#566780"/>
 <text x="3011.0" y="3093.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">An overview _&lt;folder&gt;.md in every folder</text>
 <circle cx="3001.0" cy="3106.0" r="2.3" fill="#566780"/>
-<text x="3011.0" y="3110.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">README: commands, the demo (npm run demo on the in-memory network; on the local PDS the steps marked tbd), keys and passwords</text>
+<text x="3011.0" y="3110.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2937" text-anchor="start">README: commands, the demo in memory and on the local PDS, keys and passwords; deploy/_deploy.md: the demo deployment</text>
 </g>
 <g id="quality">
 <rect x="4442.5" y="3003.0" width="1437.5" height="141.0" rx="10" fill="#f4f6f8" stroke="#566780" stroke-width="1.6"/>
@@ -1216,21 +1218,21 @@
 <rect x="2946" y="2680.0" width="2228" height="21" fill="#eef2ff" opacity="0.7"/>
 <text x="2954.0" y="2694.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#273449" text-anchor="start">attestation.ts</text>
 <text x="3145.0" y="2694.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#273449" text-anchor="start">AttestationSigner · AttestationVerifier</text>
-<text x="3540.0" y="2694.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1f2937" text-anchor="start">● coordinator (P256AttestationSigner) · ○ verifier: K5 (PR #57)</text>
+<text x="3540.0" y="2694.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1f2937" text-anchor="start">● coordinator (P256AttestationSigner) · ● hivemind_sdk/ (DidAttestationVerifier)</text>
 <text x="2954.0" y="2715.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#273449" text-anchor="start">client_lib.ts</text>
 <text x="3145.0" y="2715.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#273449" text-anchor="start">AgentBehavior</text>
 <text x="3540.0" y="2715.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1f2937" text-anchor="start">● TaxiBehavior (demo)</text>
 <rect x="2946" y="2722.0" width="2228" height="21" fill="#eef2ff" opacity="0.7"/>
 <text x="2954.0" y="2736.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#273449" text-anchor="start"></text>
 <text x="3145.0" y="2736.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#273449" text-anchor="start">AgentClient, RequesterClient, OrganizationClient</text>
-<text x="3540.0" y="2736.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1f2937" text-anchor="start">● hivemind_sdk/ (K2, K5 still open)</text>
+<text x="3540.0" y="2736.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1f2937" text-anchor="start">● hivemind_sdk/</text>
 <text x="2954.0" y="2757.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#273449" text-anchor="start">protocol_log.ts</text>
 <text x="3145.0" y="2757.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#273449" text-anchor="start">ProtocolLogEntry</text>
 <text x="3540.0" y="2757.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1f2937" text-anchor="start">● runtime/protocol_observer.ts</text>
 <path d="M543.0 436.0 L543.0 450.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
 <path d="M543.0 747.0 L543.0 761.0" fill="none" stroke="#a3abb5" stroke-width="1.7" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#arrPlan)"/>
 <path d="M314.5 1162.0 L314.5 1234.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
-<path d="M771.5 1162.0 L771.5 1234.0" fill="none" stroke="#a3abb5" stroke-width="1.7" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#arrPlan)"/>
+<path d="M771.5 1162.0 L771.5 1234.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
 <path d="M256.0 1546.0 L256.0 1530.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
 <path d="M96.0 1720.5 L68.0 1720.5 L68.0 538.5 L96.0 538.5" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
 <path d="M68.0 849.5 L96.0 849.5" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
@@ -1241,9 +1243,9 @@
 <path d="M990.0 1004.0 L1062.0 1004.0 L1062.0 532.0 L1350.0 532.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
 <path d="M990.0 1068.0 L1082.0 1068.0 L1082.0 1140.0 L1368.0 1140.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
 <path d="M990.0 1098.0 L1102.0 1098.0 L1102.0 1021.0 L1368.0 1021.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
-<path d="M990.0 1138.0 L1122.0 1138.0 L1122.0 1309.0 L1368.0 1309.0" fill="none" stroke="#a3abb5" stroke-width="1.7" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#arrPlan)" marker-start="url(#arrPlanStart)"/>
+<path d="M990.0 1138.0 L1122.0 1138.0 L1122.0 1309.0 L1368.0 1309.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)" marker-start="url(#arrPlanStart)"/>
 <path d="M990.0 603.0 L1142.0 603.0 L1142.0 1253.0 L1368.0 1253.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)" marker-start="url(#arrLiveStart)"/>
-<path d="M990.0 1304.0 L1062.0 1304.0 L1062.0 1845.0 L1350.0 1845.0" fill="none" stroke="#a3abb5" stroke-width="1.7" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#arrPlan)"/>
+<path d="M990.0 1304.0 L1062.0 1304.0 L1062.0 1845.0 L1350.0 1845.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
 <path d="M1470.0 560.0 L1470.0 744.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
 <path d="M1995.0 560.0 L1995.0 590.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
 <path d="M2310.0 370.0 L3520.0 370.0" fill="none" stroke="#334155" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#arrLive)"/>
@@ -1300,7 +1302,7 @@
 <rect x="551.0" y="746.5" width="33.7" height="20.5" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#a3abb5" stroke-width="0.6"/>
 <text x="556.0" y="760.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="400" fill="#6b7280" text-anchor="start">uses</text>
 <rect x="261.2" y="1181.0" width="106.7" height="34" rx="17" fill="#ffffff" stroke="#1e293b" stroke-width="1.3"/><text x="314.5" y="1195.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="9" font-weight="400" fill="#64748b" text-anchor="middle" font-style="italic">«interface»</text><text x="314.5" y="1209.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">AgentBehavior</text>
-<rect x="697.7" y="1181.0" width="147.6" height="34" rx="17" fill="#f8fafc" stroke="#a3abb5" stroke-width="1.3" stroke-dasharray="4 3"/><text x="771.5" y="1195.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="9" font-weight="400" fill="#64748b" text-anchor="middle" font-style="italic">«interface»</text><text x="771.5" y="1209.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#6b7280" text-anchor="middle">AttestationVerifier</text>
+<rect x="697.7" y="1181.0" width="147.6" height="34" rx="17" fill="#ffffff" stroke="#1e293b" stroke-width="1.3"/><text x="771.5" y="1195.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="9" font-weight="400" fill="#64748b" text-anchor="middle" font-style="italic">«interface»</text><text x="771.5" y="1209.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">AttestationVerifier</text>
 <rect x="264.0" y="1529.5" width="110.9" height="20.5" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.6"/>
 <text x="269.0" y="1543.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="400" fill="#1e293b" text-anchor="start">vehicles, pricing</text>
 <rect x="72.0" y="1700.0" width="45.6" height="20.5" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.6"/>
@@ -1314,9 +1316,9 @@
 <text x="1162.3" y="401.8" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">(proxied) · putSpaceRecord</text>
 <text x="1162.3" y="416.6" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">requester.request</text>
 <circle cx="1042.0" cy="783.0" r="12" fill="#111827" stroke="#ffffff" stroke-width="2"/><text x="1042.0" y="787.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
-<circle cx="1072.0" cy="783.0" r="12" fill="#9ca3af" stroke="#ffffff" stroke-width="2"/><text x="1072.0" y="787.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+<circle cx="1072.0" cy="783.0" r="12" fill="#111827" stroke="#ffffff" stroke-width="2"/><text x="1072.0" y="787.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
 <rect x="1163.5" y="461.2" width="162.5" height="50.4" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.6"/>
-<text x="1168.5" y="475.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">register · enrollAgent; K2:</text>
+<text x="1168.5" y="475.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">register · enrollAgent ·</text>
 <text x="1168.5" y="489.8" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">setFeedMember · putRecord</text>
 <text x="1168.5" y="504.6" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">feed.declaration</text>
 <circle cx="1062.0" cy="980.0" r="12" fill="#111827" stroke="#ffffff" stroke-width="2"/><text x="1062.0" y="984.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
@@ -1328,22 +1330,22 @@
 <rect x="1157.3" y="986.2" width="168.7" height="20.8" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.6"/>
 <text x="1162.3" y="1000.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">putSpaceRecord agent.offer</text>
 <circle cx="1102.0" cy="1055.0" r="12" fill="#111827" stroke="#ffffff" stroke-width="2"/><text x="1102.0" y="1059.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">8</text>
-<rect x="1206.2" y="1328.2" width="119.8" height="50.4" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#a3abb5" stroke-width="0.6"/>
-<text x="1211.2" y="1342.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#6b7280" text-anchor="start">agent: reads the</text>
-<text x="1211.2" y="1356.8" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#6b7280" text-anchor="start">assignment, writes</text>
-<text x="1211.2" y="1371.6" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#6b7280" text-anchor="start">agent.progress</text>
-<circle cx="1166.0" cy="1309.0" r="13.5" fill="#9ca3af" stroke="#ffffff" stroke-width="2"/><text x="1166.0" y="1313.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">12</text>
-<circle cx="1196.0" cy="1309.0" r="13.5" fill="#9ca3af" stroke="#ffffff" stroke-width="2"/><text x="1196.0" y="1313.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">13</text>
+<rect x="1206.2" y="1328.2" width="119.8" height="50.4" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.6"/>
+<text x="1211.2" y="1342.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">agent: reads the</text>
+<text x="1211.2" y="1356.8" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">assignment, writes</text>
+<text x="1211.2" y="1371.6" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">agent.progress</text>
+<circle cx="1166.0" cy="1309.0" r="13.5" fill="#111827" stroke="#ffffff" stroke-width="2"/><text x="1166.0" y="1313.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">12</text>
+<circle cx="1196.0" cy="1309.0" r="13.5" fill="#111827" stroke="#ffffff" stroke-width="2"/><text x="1196.0" y="1313.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">13</text>
 <rect x="1175.7" y="1194.2" width="150.3" height="50.4" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.6"/>
 <text x="1180.7" y="1208.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">rider: follows its task</text>
 <text x="1180.7" y="1222.8" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">space, writes</text>
 <text x="1180.7" y="1237.6" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">requester.selection</text>
 <circle cx="1176.0" cy="1253.0" r="13.5" fill="#111827" stroke="#ffffff" stroke-width="2"/><text x="1176.0" y="1257.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">10</text>
 <circle cx="1206.0" cy="1253.0" r="13.5" fill="#111827" stroke="#ffffff" stroke-width="2"/><text x="1206.0" y="1257.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">13</text>
-<rect x="1187.9" y="1810.2" width="138.1" height="35.6" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#a3abb5" stroke-width="0.6"/>
-<text x="1192.9" y="1824.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#6b7280" text-anchor="start">resolve keyId</text>
-<text x="1192.9" y="1838.8" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#6b7280" text-anchor="start">#hivemind_attestation</text>
-<circle cx="1062.0" cy="1805.0" r="13.5" fill="#9ca3af" stroke="#ffffff" stroke-width="2"/><text x="1062.0" y="1809.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">12</text>
+<rect x="1187.9" y="1810.2" width="138.1" height="35.6" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.6"/>
+<text x="1192.9" y="1824.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">resolve keyId</text>
+<text x="1192.9" y="1838.8" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">#hivemind_attestation</text>
+<circle cx="1062.0" cy="1805.0" r="13.5" fill="#111827" stroke="#ffffff" stroke-width="2"/><text x="1062.0" y="1809.3" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">12</text>
 <rect x="1480.0" y="569.2" width="168.7" height="35.6" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.6"/>
 <text x="1485.0" y="583.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">notifyWrite: a space write</text>
 <text x="1485.0" y="597.8" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.8" font-weight="400" fill="#1e293b" text-anchor="start">goes to the space&#x27;s host</text>
@@ -1416,47 +1418,47 @@
 <rect x="2454.0" y="1865.5" width="199.8" height="20.5" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.6"/>
 <text x="2459.0" y="1879.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="400" fill="#1e293b" text-anchor="start">createSession (logInCoordinator)</text>
 <circle cx="4156.0" cy="1463.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="4156.0" y="1467.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">C1</text>
-<circle cx="4956.0" cy="1723.0" r="12.5" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="4956.0" y="1727.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">C2</text>
+<circle cx="4956.0" cy="1723.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="4956.0" y="1727.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">C2</text>
 <circle cx="3119.0" cy="557.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="3119.0" y="561.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S1</text>
-<circle cx="3148.0" cy="557.0" r="12.5" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="3148.0" y="561.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">S2</text>
-<circle cx="3177.0" cy="557.0" r="12.5" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="3177.0" y="561.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">S3</text>
+<circle cx="3148.0" cy="557.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="3148.0" y="561.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S2</text>
+<circle cx="3177.0" cy="557.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="3177.0" y="561.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S3</text>
 <circle cx="3206.0" cy="557.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="3206.0" y="561.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S6</text>
 <circle cx="5876.0" cy="367.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="5876.0" y="371.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S4</text>
 <circle cx="5876.0" cy="545.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="5876.0" y="549.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S5</text>
 <circle cx="947.0" cy="758.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="947.0" y="762.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K1</text>
-<circle cx="976.0" cy="758.0" r="12.5" fill="#fef3c7" stroke="#b45309" stroke-width="1.6"/><text x="976.0" y="762.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#78350f" text-anchor="middle">K2</text>
+<circle cx="976.0" cy="758.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="976.0" y="762.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K2</text>
 <circle cx="918.0" cy="965.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="918.0" y="969.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K1</text>
 <circle cx="947.0" cy="965.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="947.0" y="969.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K4</text>
-<circle cx="976.0" cy="965.0" r="12.5" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="976.0" y="969.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">K5</text>
+<circle cx="976.0" cy="965.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="976.0" y="969.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K5</text>
 <circle cx="947.0" cy="447.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="947.0" y="451.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K3</text>
 <circle cx="976.0" cy="447.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="976.0" y="451.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K6</text>
-<circle cx="976.0" cy="1231.0" r="12.5" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="976.0" y="1235.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">K5</text>
+<circle cx="976.0" cy="1231.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="976.0" y="1235.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K5</text>
 <circle cx="976.0" cy="1664.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="976.0" y="1668.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">D1</text>
 <circle cx="976.0" cy="1785.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="976.0" y="1789.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">D2</text>
 <circle cx="976.0" cy="307.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="976.0" y="311.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">D2</text>
-<circle cx="2951.0" cy="3000.0" r="12.5" fill="#fef3c7" stroke="#b45309" stroke-width="1.6"/><text x="2951.0" y="3004.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#78350f" text-anchor="middle">T1</text>
-<circle cx="2278.0" cy="1637.0" r="12.5" fill="#fef3c7" stroke="#b45309" stroke-width="1.6"/><text x="2278.0" y="1641.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#78350f" text-anchor="middle">O1</text>
-<circle cx="2296.0" cy="1966.0" r="12.5" fill="#fef3c7" stroke="#b45309" stroke-width="1.6"/><text x="2296.0" y="1970.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#78350f" text-anchor="middle">O1</text>
+<circle cx="2951.0" cy="3000.0" r="12.5" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="2951.0" y="3004.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">T1</text>
+<circle cx="2278.0" cy="1637.0" r="12.5" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="2278.0" y="1641.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">O1</text>
+<circle cx="2296.0" cy="1966.0" r="12.5" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="2296.0" y="1970.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">O1</text>
 <circle cx="86.0" cy="3284.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="86.0" y="3288.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">C1</text>
 <text x="110.0" y="3282.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Coordinator DB Interface</text>
 <text x="110.0" y="3300.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#24 · done (PR #31)</text>
 <text x="246.4" y="3300.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">core/coordinator/data/ · core/protocol/interfaces/internal/stores.ts</text>
-<circle cx="86.0" cy="3330.0" r="14" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="86.0" y="3334.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">C2</text>
+<circle cx="86.0" cy="3330.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="86.0" y="3334.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">C2</text>
 <text x="110.0" y="3328.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Coordinator Startup: Services &amp; Local Config</text>
-<text x="110.0" y="3346.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e3a8a" text-anchor="start">#35 · in progress: selectServices done (PR #53), local configuration open</text>
-<text x="544.0" y="3346.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">core/coordinator/main.ts · core/coordinator/config/ · core/hivemind_pds/start_local.ts</text>
+<text x="110.0" y="3346.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#35 · done (demo-sprint)</text>
+<text x="277.8" y="3346.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">core/coordinator/main.ts · core/coordinator/config/ · core/hivemind_pds/start_local.ts</text>
 <circle cx="86.0" cy="3376.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="86.0" y="3380.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S1</text>
 <text x="110.0" y="3374.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Request Routing: Request Intake Space to Coordinator</text>
 <text x="110.0" y="3392.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#23 · done (PR #52)</text>
 <text x="248.5" y="3392.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">services/space_service/atproto_spaces.ts</text>
-<circle cx="86.0" cy="3422.0" r="14" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="86.0" y="3426.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">S2</text>
+<circle cx="86.0" cy="3422.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="86.0" y="3426.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S2</text>
 <text x="110.0" y="3420.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Offer Routing: Offer Intake Space to Coordinator</text>
-<text x="110.0" y="3438.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e3a8a" text-anchor="start">#27 · in develop (PR #49); tests in PR #55, open</text>
-<text x="401.2" y="3438.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">services/space_service/atproto_spaces.ts</text>
-<circle cx="86.0" cy="3468.0" r="14" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="86.0" y="3472.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">S3</text>
+<text x="110.0" y="3438.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#27 · done (PR #49, PR #55)</text>
+<text x="294.1" y="3438.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">services/space_service/atproto_spaces.ts</text>
+<circle cx="86.0" cy="3468.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="86.0" y="3472.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S3</text>
 <text x="110.0" y="3466.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Request Routing: Coordinator to Feed Spaces</text>
-<text x="110.0" y="3484.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e3a8a" text-anchor="start">#25 · in develop (PR #53); PR #56 open</text>
-<text x="355.1" y="3484.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">services/space_service/atproto_spaces.ts</text>
+<text x="110.0" y="3484.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#25 · done (PR #53, PR #56)</text>
+<text x="294.4" y="3484.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">services/space_service/atproto_spaces.ts</text>
 <circle cx="86.0" cy="3514.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="86.0" y="3518.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">S4</text>
 <text x="110.0" y="3512.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Routing Service: Feeds for a Request</text>
 <text x="110.0" y="3530.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#36 · done (PR #48)</text>
@@ -1473,10 +1475,10 @@
 <text x="2046.7" y="3374.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Agent Onboarding: Operator Registration &amp; Agent Profile</text>
 <text x="2046.7" y="3392.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#37 · done (PR #50)</text>
 <text x="2185.0" y="3392.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">hivemind_sdk/hivemind_organization.ts · hivemind_agent.ts</text>
-<circle cx="2022.7" cy="3422.0" r="14" fill="#fef3c7" stroke="#b45309" stroke-width="1.6"/><text x="2022.7" y="3426.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#78350f" text-anchor="middle">K2</text>
+<circle cx="2022.7" cy="3422.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="2022.7" y="3426.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K2</text>
 <text x="2046.7" y="3420.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Feed Declaration: Zone to Feed Space</text>
-<text x="2046.7" y="3438.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#78350f" text-anchor="start">#38 · open</text>
-<text x="2134.3" y="3438.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">hivemind_sdk/hivemind_organization.ts</text>
+<text x="2046.7" y="3438.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#38 · done (demo-sprint)</text>
+<text x="2214.6" y="3438.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">hivemind_sdk/hivemind_organization.ts</text>
 <circle cx="2022.7" cy="3468.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="2022.7" y="3472.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K3</text>
 <text x="2046.7" y="3466.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Request Routing: Requester to Request Intake Space</text>
 <text x="2046.7" y="3484.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#22 · done (PR #33)</text>
@@ -1485,10 +1487,10 @@
 <text x="2046.7" y="3512.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Offer Routing: Feed Spaces to Offer Intake Space</text>
 <text x="2046.7" y="3530.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#26 · done (PR #49)</text>
 <text x="2185.8" y="3530.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">hivemind_sdk/hivemind_agent.ts</text>
-<circle cx="3959.3" cy="3284.0" r="14" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="3959.3" y="3288.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">K5</text>
+<circle cx="3959.3" cy="3284.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="3959.3" y="3288.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K5</text>
 <text x="3983.3" y="3282.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Task Routing: Task Space to Agent</text>
-<text x="3983.3" y="3300.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e3a8a" text-anchor="start">#39 · in progress (PR #57)</text>
-<text x="4155.8" y="3300.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">hivemind_sdk/hivemind_agent.ts · attestation_verifier.ts</text>
+<text x="3983.3" y="3300.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#39 · done (PR #57)</text>
+<text x="4121.4" y="3300.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">hivemind_sdk/hivemind_agent.ts · attestation_verifier.ts</text>
 <circle cx="3959.3" cy="3330.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="3959.3" y="3334.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">K6</text>
 <text x="3983.3" y="3328.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Task Routing: Task Space to Requester</text>
 <text x="3983.3" y="3346.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#40 · done (PR #51)</text>
@@ -1501,17 +1503,17 @@
 <text x="3983.3" y="3420.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Demo Frontend</text>
 <text x="3983.3" y="3438.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#21 · done (PR #54)</text>
 <text x="4119.8" y="3438.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">view/ (Next.js · React · Leaflet)</text>
-<circle cx="3959.3" cy="3468.0" r="14" fill="#fef3c7" stroke="#b45309" stroke-width="1.6"/><text x="3959.3" y="3472.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#78350f" text-anchor="middle">T1</text>
+<circle cx="3959.3" cy="3468.0" r="14" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/><text x="3959.3" y="3472.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#14532d" text-anchor="middle">T1</text>
 <text x="3983.3" y="3466.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">E2E Test: One Ride on the Local Network</text>
-<text x="3983.3" y="3484.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#78350f" text-anchor="start">#42 · open</text>
-<text x="4071.0" y="3484.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">tests/e2e/one_ride.test.ts</text>
-<circle cx="3959.3" cy="3514.0" r="14" fill="#fef3c7" stroke="#b45309" stroke-width="1.6"/><text x="3959.3" y="3518.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#78350f" text-anchor="middle">O1</text>
+<text x="3983.3" y="3484.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14532d" text-anchor="start">#42 · done (demo-sprint)</text>
+<text x="4151.4" y="3484.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">tests/e2e/one_ride.test.ts</text>
+<circle cx="3959.3" cy="3514.0" r="14" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6"/><text x="3959.3" y="3518.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a" text-anchor="middle">O1</text>
 <text x="3983.3" y="3512.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2937" text-anchor="start">Hosting: Production PDS, Spaces &amp; did:web Coordinator (Docker)</text>
-<text x="3983.3" y="3530.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#78350f" text-anchor="start">#15 · open</text>
-<text x="4068.3" y="3530.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">core/hivemind_pds/ · Docker · did:web host</text>
+<text x="3983.3" y="3530.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e3a8a" text-anchor="start">#15 · in progress: demo deployment in demo-sprint (did:plc, ADR-011); production did:web open</text>
+<text x="4542.2" y="3530.0" font-family="'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">deploy/ · core/hivemind_pds/ · did:web host</text>
 <text x="60.0" y="82.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="46" font-weight="800" fill="#0f172a" text-anchor="start">Hivemind — architecture, current and planned</text>
 <text x="62.0" y="122.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="400" fill="#334155" text-anchor="start">A ROS-inspired coordination protocol for agents and distributed systems on atproto Spaces</text>
-<text x="62.0" y="152.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#64748b" text-anchor="start">State of develop @ 745830a (merge of PR #54, 30 Nov 2026) · drawn 22 Nov 2026, updated 30 Nov 2026 · @atproto Spaces alpha 0.0.0-spaces-alpha-20261105160032</text>
+<text x="62.0" y="152.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#64748b" text-anchor="start">State of develop @ 0abeca8 (merge of PR #57) + the demo-sprint and codebase-review branches · drawn 22 Nov 2026, updated 30 Nov 2026 · @atproto Spaces alpha 0.0.0-spaces-alpha-20261105160032</text>
 <text x="62.0" y="200.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#64748b" text-anchor="start" font-style="italic">Circles at a box&#x27;s top right (C1, S3, K5, …) are the work packages that build it: GitHub issues, listed in band 8.</text>
 <text x="62.0" y="176.0" font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#64748b" text-anchor="start" font-style="italic">Columns are architectural roles; the small grey-framed tag on each box names its place in the repository.</text>
 <rect x="3560" y="30" width="2350" height="190" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
