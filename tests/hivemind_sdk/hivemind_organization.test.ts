@@ -135,3 +135,15 @@ test("registration calls the coordinator through its service identifier, as PdsG
 		},
 	]);
 });
+
+test("rejects an answer from the coordinator that is not a registration", async () => {
+	const gateway = {
+		callProcedure: async () => ({ subject: OPERATOR, role: "operator" }),
+	} as unknown as AtprotoGateway;
+	const organization = new HivemindOrganization({
+		gateway,
+		coordinator: COORDINATOR,
+	});
+
+	await assert.rejects(organization.registerAsOperator(), /status/);
+});
