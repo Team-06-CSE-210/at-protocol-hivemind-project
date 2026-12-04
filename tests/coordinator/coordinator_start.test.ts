@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, test } from "node:test";
 import { createMemoryStores } from "../../core/coordinator/data/memory_stores.js";
 import { ManualClock } from "../../core/coordinator/library/clock.js";
 import {
+	ConfigFileError,
+	coordinatorConfigsFromArguments,
+	DEFAULT_COORDINATOR_CONFIGS,
+	LOCAL_COORDINATOR_CONFIGS,
 	startCoordinator,
 	startInMemoryCoordinator,
 } from "../../core/coordinator/main.js";
@@ -147,5 +154,88 @@ describe("startCoordinator", () => {
 		);
 		assert.equal(openSubscriptions, 0);
 		assert.equal(spaces.watchedIntakes(), 0);
+	});
+});
+
+describe("the coordinator's command line", () => {
+	// A --config file in a fresh folder
+	const configFile = (content: unknown) => {
+		const file = path.join(
+			mkdtempSync(path.join(tmpdir(), "hivemind-config-")),
+			"hivemind.json",
+		);
+		writeFileSync(file, JSON.stringify(content));
+		return file;
+	};
+
+	test("without arguments it runs with the production defaults", async () => {
+		assert.deepEqual(
+			await coordinatorConfigsFromArguments([]),
+			DEFAULT_COORDINATOR_CONFIGS,
+		);
+	});
+
+	test("--local points at the local Hivemind PDS, keeps nothing and takes operators without payment", async () => {
+		const configs = await coordinatorConfigsFromArguments(["--local"]);
+		assert.deepEqual(configs, LOCAL_COORDINATOR_CONFIGS);
+		assert.equal(configs.identity.pdsUrl, "http://localhost:2583");
+		assert.equal(configs.data.databasePath, ":memory:");
+		assert.equal(configs.billing.paymentRequired, false);
+	});
+
+	test("--config overrides single values and leaves the demo's section alone", async () => {
+		const file = configFile({
+			identity: {
+				accountIdentifier: "coordinator.pds.example.com",
+				pdsUrl: "https://pds.example.com",
+			},
+			runtime: { firehoseUrl: "wss://pds.example.com" },
+			observer: { logFile: "from-file.jsonl" },
+			demo: { handleDomain: "pds.example.com" },
+		});
+		const configs = await coordinatorConfigsFromArguments([
+			"--config",
+			file,
+			"--log",
+			"protocol.jsonl",
+		]);
+		assert.equal(configs.identity.pdsUrl, "https://pds.example.com");
+		assert.equal(
+			configs.identity.serviceUrl,
+			DEFAULT_COORDINATOR_CONFIGS.identity.serviceUrl,
+		);
+		assert.equal(configs.runtime.firehoseUrl, "wss://pds.example.com");
+		assert.equal(
+			configs.runtime.xrpcPort,
+			DEFAULT_COORDINATOR_CONFIGS.runtime.xrpcPort,
+		);
+		assert.equal(configs.observer.logFile, "protocol.jsonl");
+	});
+
+	test("a misspelled setting, a wrong type or an unknown flag stops the start", async () => {
+		for (const content of [
+			{ identity: { pdsURL: "https://pds.example.com" } },
+			{ runtime: { xrpcPort: "2590" } },
+			{ environment: { accountPasswordVariable: "OTHER" } },
+			// logFile belongs to the observer, and must be a file name
+			{ runtime: { logFile: "protocol.jsonl" } },
+			{ observer: { logFile: 42 } },
+			// The protocol fixes the names of the DID entries (ADR-006)
+			{ identity: { attestationKeyFragment: "demo_attestation" } },
+			{ identity: { serviceFragment: "demo_coordinator" } },
+		]) {
+			await assert.rejects(
+				coordinatorConfigsFromArguments(["--config", configFile(content)]),
+				ConfigFileError,
+			);
+		}
+		await assert.rejects(
+			coordinatorConfigsFromArguments(["--locale"]),
+			ConfigFileError,
+		);
+		await assert.rejects(
+			coordinatorConfigsFromArguments(["--config"]),
+			ConfigFileError,
+		);
 	});
 });

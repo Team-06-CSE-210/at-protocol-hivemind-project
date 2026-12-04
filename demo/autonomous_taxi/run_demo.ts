@@ -10,12 +10,20 @@ import {
 import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
 import type { TaskHandle } from "../../core/protocol/interfaces/internal/client_lib.js";
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
+import { isEndPhase } from "../../core/protocol/interfaces/internal/task_phases.js";
 import type {
 	Did,
 	TaskState,
 } from "../../core/protocol/interfaces/internal/types.js";
 import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import { DEFAULT_DEMO_CONFIG, type DemoConfig } from "./config/demo_config.js";
+import {
+	type ConnectionHooks,
+	connectInMemory,
+	connectToPds,
+	type DemoConnection,
+	pdsTargetOf,
+} from "./demo_connection.js";
 import type {
 	DemoEvent,
 	GeoPoint,
@@ -34,12 +42,16 @@ import { stepOf } from "./protocol_steps.js";
 import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 
 // D1 (#41): one ride end to end, streamed to the map (D2, view/). The coordinator, the SDK clients
-// and TaxiBehavior run for real on the in-memory network; demo_network.ts lists the stand-ins for
-// the parts that do not exist yet. The coordinator's protocol observer reports every record, each
-// task's timings and every broken rule; the runner shows them as protocol steps, next to the calls
-// it makes itself.
+// and TaxiBehavior run for real, on the in-memory network or on a PDS (demo_connection.ts). The
+// coordinator's protocol observer reports every record, each task's timings and every broken rule;
+// the runner shows them as protocol steps, next to the calls it makes itself.
 //
-// Run from the repository root: npm run demo -- [--headless] [--log <file>]
+// Run from the repository root:
+//   npm run demo -- [--network memory|local|<config file>] [--headless] [--log <file>]
+// --network: memory (the default) runs everything in this process. local uses the PDS of
+// start_local.ts and the coordinator started with --local; a config file (the deployment's, as
+// main.js --config takes it) uses that PDS and coordinator. On a PDS the demo accounts log in with
+// HIVEMIND_DEMO_PASSWORD, and the protocol log needs the coordinator's password (README).
 // The ride starts when the first map connects to the event stream. With --headless it starts at
 // once, and the process ends with the ride: exit code 0 if the ride completed without anomalies.
 // With --log the protocol log is appended to the file as JSON lines (DemoConfig.protocolLogFile).
@@ -52,16 +64,6 @@ import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 const FLEET_FILE = "demo/autonomous_taxi/config/taxi_fleet.json";
 const SCENARIO_FILE = "demo/autonomous_taxi/config/scenario.json";
 const RIDE_REQUEST_TYPE = "com.hivemind-network.mobility.ride#request";
-
-// Phases after which nobody writes to the task space (task_lifecycle.md, End phases)
-const END_PHASES: ReadonlySet<TaskPhase> = new Set([
-	"completed",
-	"cancelled",
-	"failed",
-	"noCoverage",
-	"noOffers",
-	"expired",
-]);
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Demo state and event stream
@@ -170,6 +172,7 @@ async function runRide(
 	scenario: DemoScenario,
 	config: DemoConfig,
 	stream: EventStream,
+	onTask: (taskId: string) => void,
 ): Promise<Ride> {
 	const { pickup, dropoff, passengers, selectionMode } = scenario.rider;
 	// Checked with the ride lexicon here; the SDK checks it again with the task type's module
@@ -183,6 +186,7 @@ async function runRide(
 		l.asUnknown$TypedObject({ ...payload, $type: RIDE_REQUEST_TYPE }),
 		{ selectionMode },
 	);
+	onTask(task.taskId);
 	let ride: Ride = {
 		taskId: task.taskId,
 		selectionMode,
@@ -216,6 +220,9 @@ async function runRide(
 				...(state.assignedAgent === undefined
 					? {}
 					: { assignedAgent: state.assignedAgent }),
+				...(state.failureReason === undefined
+					? {}
+					: { failureReason: state.failureReason }),
 			});
 			// The state is written again until the space shows it; select once
 			if (state.phase === "awaitingSelection" && !selecting) {
@@ -241,12 +248,22 @@ async function selectBest(
 	await task.select(best.optionId);
 }
 
-// An end phase, and for a completed or failed ride also the assigned taxi's final report
-function hasEnded({ phase, assignedAgent, progress }: Ride): boolean {
-	if (phase === undefined || !END_PHASES.has(phase)) {
+// An end phase, and for a result the taxi reported (completed, or failed by the taxi) also its
+// final report
+function hasEnded({
+	phase,
+	assignedAgent,
+	progress,
+	failureReason,
+}: Ride): boolean {
+	if (phase === undefined || !isEndPhase(phase)) {
 		return false;
 	}
-	const reportedByAgent = phase === "completed" || phase === "failed";
+	// The SDK handle's rule: only a result the agent reported has a report still to come
+	const reportedByAgent =
+		phase === "completed" ||
+		(phase === "failed" &&
+			(failureReason === undefined || failureReason === "agentReported"));
 	return !reportedByAgent || assignedAgent === undefined || progress === phase;
 }
 
@@ -258,11 +275,8 @@ function hasEnded({ phase, assignedAgent, progress }: Ride): boolean {
 async function main(): Promise<void> {
 	const config = DEFAULT_DEMO_CONFIG;
 	const headless = process.argv.includes("--headless");
-	const logFileArgument = process.argv.indexOf("--log");
-	const logFile =
-		logFileArgument === -1
-			? config.protocolLogFile
-			: process.argv[logFileArgument + 1];
+	const logFile = argumentAfter("--log") ?? config.protocolLogFile;
+	const network = argumentAfter("--network") ?? "memory";
 	const fleet = readJson<TaxiFleetConfig>(FLEET_FILE);
 	const scenario = readJson<DemoScenario>(SCENARIO_FILE);
 	const stream = new EventStream(config);
@@ -284,38 +298,94 @@ async function main(): Promise<void> {
 		stream.send({ type: "step", step });
 	};
 	// Every entry of the protocol log: into the file as it is, onto the maps in words
-	const onProtocolLog = (entry: ProtocolLogEntry) => {
-		protocolLog?.write(entry);
+	// On a PDS that ran rides before, the observer reads every space from the start, so it also
+	// reports earlier tasks, in no fixed order. Every entry goes to the log file, but of the task
+	// entries only the ride's own go onto the maps and into the count: a task first seen before the
+	// ride started is an earlier one, and entries of other tasks wait until the ride's task ID is
+	// known. Entries without a task (accounts, feeds) describe what this ride runs on and count
+	let rideStarted = false;
+	let rideTaskId: string | undefined;
+	const earlierTasks = new Set<string>();
+	const waiting: ProtocolLogEntry[] = [];
+	// Tasks whose end the observer has logged, and who waits for the next one
+	const observedEnds = new Set<string>();
+	let onObservedEnd: (() => void) | undefined;
+	// An entry of the ride (or without a task): counted if an anomaly, noted if the end, and shown
+	// as a step
+	const showEntry = (entry: ProtocolLogEntry) => {
 		if (entry.type === "anomaly") {
 			anomalies++;
+		}
+		if (entry.type === "timing" && entry.milestone === "ended") {
+			observedEnds.add(entry.taskId);
+			onObservedEnd?.();
 		}
 		const step = stepOf(entry, stepNames);
 		if (step !== undefined) {
 			show(step);
 		}
 	};
+	const onProtocolLog = (entry: ProtocolLogEntry) => {
+		protocolLog?.write(entry);
+		if (entry.taskId !== undefined) {
+			if (!rideStarted) {
+				earlierTasks.add(entry.taskId);
+			}
+			if (earlierTasks.has(entry.taskId)) {
+				return;
+			}
+			if (rideTaskId === undefined) {
+				waiting.push(entry);
+				return;
+			}
+			if (entry.taskId !== rideTaskId) {
+				return;
+			}
+		}
+		showEntry(entry);
+	};
+	// The ride's task is known: its waiting entries are shown, the others dropped
+	const onRideTask = (taskId: string) => {
+		rideTaskId = taskId;
+		for (const entry of waiting.splice(0)) {
+			if (entry.taskId === taskId) {
+				showEntry(entry);
+			}
+		}
+	};
 	const reportError = (error: unknown) => console.error("Demo error:", error);
 
-	// 1. The network: the coordinator with its protocol observer, then everyone else
-	const world = await startDemoNetwork(
-		fleet,
-		scenario,
-		config,
-		names as Map<Did, string>,
-		{
-			onMove: (did, position: GeoPoint) =>
-				stream.send({ type: "taxiMoved", did, position }),
-			onCall: (call) =>
-				show({ at: new Date().toISOString(), kind: "call", ...call }),
-			onProtocolLog,
-			onError: reportError,
-		},
-	);
+	// 1. The network: the coordinator (here, or its own process on a PDS) with the protocol
+	//    observer, then everyone else
+	const connection = await connect(network, config, {
+		onProtocolLog,
+		onError: reportError,
+		onNote: (note) => console.log(note),
+	});
+	let world: DemoNetwork;
+	try {
+		world = await startDemoNetwork(
+			connection,
+			fleet,
+			scenario,
+			names as Map<Did, string>,
+			{
+				onMove: (did, position: GeoPoint) =>
+					stream.send({ type: "taxiMoved", did, position }),
+				onCall: (call) =>
+					show({ at: new Date().toISOString(), kind: "call", ...call }),
+				onError: reportError,
+			},
+		);
+	} catch (error) {
+		await connection.stop();
+		throw error;
+	}
 
 	// 2. The scene every map starts from; the zone's name for the steps in its feed space
 	const { declaration, uri } = world.zone;
 	zoneNames.set(
-		await feedSpaceRef(world.coordinator.did, uri),
+		await feedSpaceRef(world.coordinator, uri),
 		declaration.displayName,
 	);
 	stream.setScene(
@@ -335,19 +405,47 @@ async function main(): Promise<void> {
 		})),
 	);
 
+	// The observer reads the spaces on its own schedule, so its log can trail the rider: wait
+	// for it to log the ride's end, for a while, so the anomaly count covers the whole ride.
+	// Whether it did: without it, no anomaly is not the same as a clean ride
+	const untilObservedEnd = async (taskId: string): Promise<boolean> => {
+		if (!connection.observing) {
+			return false;
+		}
+		const deadline = Date.now() + config.observedEndWaitMs;
+		while (!observedEnds.has(taskId) && Date.now() < deadline) {
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, deadline - Date.now());
+				onObservedEnd = () => {
+					clearTimeout(timer);
+					resolve();
+				};
+			});
+		}
+		onObservedEnd = undefined;
+		return observedEnds.has(taskId);
+	};
+
 	// 3. The ride: when the first map connects, or at once without one
-	const ride = () =>
-		runRide(world, scenario, config, stream).then((ended) => {
-			console.log(
-				`Ride ${ended.taskId} ended: ${ended.phase}; anomalies on the protocol: ${anomalies}`,
-			);
-			return ended;
-		});
+	const ride = async () => {
+		rideStarted = true;
+		const ended = await runRide(world, scenario, config, stream, onRideTask);
+		const observed = await untilObservedEnd(ended.taskId);
+		const checked = observed
+			? `anomalies on the protocol: ${anomalies}`
+			: connection.observing
+				? `the protocol log did not show the ride's end within ${config.observedEndWaitMs / 1000} s, so the protocol was not fully checked (anomalies so far: ${anomalies})`
+				: "the protocol was not checked (no protocol log)";
+		console.log(`Ride ${ended.taskId} ended: ${ended.phase}; ${checked}`);
+		return { ended, observed };
+	};
 	if (headless) {
-		const ended = await ride();
+		const { ended, observed } = await ride();
 		await world.stop();
 		await protocolLog?.close();
-		process.exitCode = ended.phase === "completed" && anomalies === 0 ? 0 : 1;
+		// 0: completed and checked without anomaly; 2: completed, not checked; 1: anything else
+		process.exitCode =
+			ended.phase !== "completed" || anomalies > 0 ? 1 : observed ? 0 : 2;
 		return;
 	}
 	let started = false;
@@ -364,6 +462,28 @@ async function main(): Promise<void> {
 	console.log(
 		`Waiting for the map: run the view (view/), or: curl -N http://localhost:${config.eventsPort}${config.eventsPath}`,
 	);
+}
+
+// The network --network names: memory, local, or a deployment's config file
+async function connect(
+	network: string,
+	config: DemoConfig,
+	hooks: ConnectionHooks,
+): Promise<DemoConnection> {
+	if (network === "memory") {
+		return connectInMemory(config, hooks);
+	}
+	const target = await pdsTargetOf(network);
+	console.log(
+		`On ${target.configs.identity.pdsUrl}, coordinator ${target.configs.identity.accountIdentifier}`,
+	);
+	return connectToPds(target, config, hooks);
+}
+
+// The value after a command-line flag, if the flag is there
+function argumentAfter(flag: string): string | undefined {
+	const index = process.argv.indexOf(flag);
+	return index === -1 ? undefined : process.argv[index + 1];
 }
 
 // Read a JSON file relative to the repository root, where npm run demo runs

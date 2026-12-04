@@ -4,4 +4,4 @@ Applications built on Hivemind, to show the protocol at work. Each demo runs the
 
 | Folder | What it is |
 | --- | --- |
-| `autonomous_taxi/` | One taxi ride end to end on the in-memory network, streamed to the map in `view/` (`_autonomous_taxi.md`) |
+| `autonomous_taxi/` | One taxi ride end to end, on the in-memory network, the local PDS or a deployed one, streamed to the map in `view/` (`_autonomous_taxi.md`) |

@@ -22,6 +22,8 @@ import { isActiveOperator } from "./access_rules.js";
 
 export interface RegistrationFacts {
 	caller: Did;
+	// Operators start pendingPayment unless this is false (BillingConfig.paymentRequired)
+	paymentRequired?: boolean;
 	input: RegisterInput;
 	// Current registration of the DID being registered (the caller, or the agent for role agent)
 	existing: Registration | undefined;
@@ -68,12 +70,12 @@ function decideOwnRegistration(
 	if (existing !== undefined) {
 		return keepIfSameRole(existing, role);
 	}
-	return {
-		subject: caller,
-		role,
-		status: INITIAL_STATUS[role],
-		registeredAt: now,
-	};
+	// Without a payment service an operator has nothing to wait for
+	const status =
+		role === "operator" && facts.paymentRequired === false
+			? "active"
+			: INITIAL_STATUS[role];
+	return { subject: caller, role, status, registeredAt: now };
 }
 
 function decideAgentRegistration(facts: RegistrationFacts): Registration {

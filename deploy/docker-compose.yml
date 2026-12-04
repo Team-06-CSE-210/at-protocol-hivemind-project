@@ -1,0 +1,56 @@
+# The demo deployment on one server: the Hivemind PDS on the Spaces alpha, the coordinator, and
+# Caddy for HTTPS. deploy/_deploy.md walks through it; run docker compose from this folder.
+name: hivemind
+
+services:
+  # HTTPS for the PDS, the handles of its accounts and the coordinator (Caddyfile)
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PDS_HOSTNAME: ${PDS_HOSTNAME:?set PDS_HOSTNAME in deploy/.env}
+      COORDINATOR_HOSTNAME: ${COORDINATOR_HOSTNAME:?set COORDINATOR_HOSTNAME in deploy/.env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - pds
+
+  # The Hivemind PDS: the atproto image the team checked with "spacesAlpha": true
+  # (branch docs/pds-hosting-setup, 2026-11-15), pinned by digest like every atproto package (ADR-001).
+  # Its secrets are in pds.env (from core/hivemind_pds/pds.env.example)
+  pds:
+    image: ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
+    restart: unless-stopped
+    env_file: ./pds.env
+    environment:
+      PDS_HOSTNAME: ${PDS_HOSTNAME:?set PDS_HOSTNAME in deploy/.env}
+      PDS_PORT: "2583"
+      PDS_DATA_DIRECTORY: /pds
+      PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
+    volumes:
+      - ./data/pds:/pds
+
+  # The coordinator (main.js) with the deployment's config; its secrets are in coordinator.env.
+  # It logs in to the PDS through its public URL, so it starts again until the PDS answers
+  coordinator:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.coordinator
+    restart: unless-stopped
+    env_file: ./coordinator.env
+    volumes:
+      - ./hivemind.json:/config/hivemind.json:ro
+      - coordinator-data:/data
+    depends_on:
+      - pds
+
+volumes:
+  caddy-data:
+  caddy-config:
+  coordinator-data:

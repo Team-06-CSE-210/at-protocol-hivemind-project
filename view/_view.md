@@ -19,8 +19,8 @@ The event format is defined in `demo/autonomous_taxi/demo_events.ts` and documen
 
 ## Running it
 
-1. In the repository root: `npm run demo` (starts the demo runner and waits for the map).
-2. Here: `npm install`, then `npm run dev`, and open http://localhost:3000. The ride starts when the page connects.
+1. In the repository root: `npm run demo` (starts the demo runner and waits for the map). Add `-- --network local` or `-- --network deploy/hivemind.json` to run it on a PDS; the map is the same (`demo/autonomous_taxi/_autonomous_taxi.md`).
+2. Here: `npm ci` (installs exactly what `package-lock.json` pins, as CI does; `npm install` may rewrite the lockfile), then `npm run dev`, and open http://localhost:3000. The ride starts when the page connects.
 
 | Command (in `view/`) | What it does |
 | --- | --- |
@@ -28,4 +28,4 @@ The event format is defined in `demo/autonomous_taxi/demo_events.ts` and documen
 | `npm run build`, `npm start` | Production build, and serving it |
 | `npm run typecheck` | Generates Next.js's route types, then type-checks |
 
-`NEXT_PUBLIC_DEMO_EVENTS_URL` points the map at another event stream (default `http://localhost:8787/events`, from `DemoConfig`). The base map uses OpenStreetMap's tiles, so the browser needs internet access; the demo itself runs offline.
+`NEXT_PUBLIC_DEMO_EVENTS_URL` points the map at another event stream (default `http://localhost:8787/events`, from `DemoConfig`). The base map uses OpenStreetMap's tiles, so the browser needs internet access; the demo itself runs offline in memory.

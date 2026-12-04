@@ -4,6 +4,7 @@ import type {
 	AgentProfile,
 	Assignment,
 	AtUri,
+	Datetime,
 	Did,
 	FeedDeclaration,
 	FeedMember,
@@ -48,6 +49,11 @@ export interface TaskRecord {
 	/** The task state the spaces should show; the coordinator's own copy. */
 	state: TaskState;
 	assignment?: Assignment;
+	/**
+	 * When the assigned agent first reported progress. Until then the task fails once the
+	 * coordinator's start window passes (ADR-010).
+	 */
+	agentStartedAt?: Datetime;
 	/**
 	 * Whether the spaces and billing reflect this record. Every state change stores the task with
 	 * false first; the coordinator then makes the writes the state implies (all idempotent) and sets

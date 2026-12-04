@@ -433,6 +433,83 @@ test("stops following a task that failed before an agent was assigned", async (t
 	assert.equal(stops.mock.callCount(), 1);
 });
 
+// The coordinator also fails an assigned task whose agent wrote no progress within the start
+// window, and says so (failureReason, ADR-010). That agent never reports, so the handle has
+// nothing more to wait for.
+test("stops following an assigned task the coordinator failed because its agent never started", async (t) => {
+	const { task, space, stops, coordinator, terms } = await startRide(t, "auto");
+	const phases: string[] = [];
+	task.onState(({ phase }) => phases.push(phase));
+
+	await writeRecord(coordinator, space, "self", {
+		$type: ASSIGNMENT,
+		taskId: task.taskId,
+		requester: RIDER,
+		agent: TAXI_ONE,
+		request: payload,
+		terms,
+		issuedAt: timestamp(),
+		attestation: {
+			keyId: `${COORDINATOR}#hivemind_attestation`,
+			signature: new Uint8Array([1]),
+		},
+	});
+	for (const phase of ["assigned", "failed"]) {
+		await writeRecord(coordinator, space, "self", {
+			$type: STATE,
+			phase,
+			assignedAgent: TAXI_ONE,
+			...(phase === "failed" ? { failureReason: "agentDidNotStart" } : {}),
+			updatedAt: timestamp(),
+		});
+	}
+	await setImmediate();
+	assert.deepEqual(phases, ["collecting", "assigned", "failed"]);
+	assert.equal(stops.mock.callCount(), 1);
+});
+
+// A failure the agent reported is published by the coordinator, a separate writer, so the state
+// can arrive first; the handle waits for the agent's report
+test("waits for the agent's own failure report even when the failed state arrives first", async (t) => {
+	const { task, space, stops, coordinator, authority, taxi, terms } =
+		await startRide(t, "auto");
+	const progress: string[] = [];
+	task.onProgress(({ status }) => progress.push(status));
+	await authority.putMember(space, taxi.did, { read: true, write: true });
+
+	await writeRecord(coordinator, space, "self", {
+		$type: ASSIGNMENT,
+		taskId: task.taskId,
+		requester: RIDER,
+		agent: TAXI_ONE,
+		request: payload,
+		terms,
+		issuedAt: timestamp(),
+		attestation: {
+			keyId: `${COORDINATOR}#hivemind_attestation`,
+			signature: new Uint8Array([1]),
+		},
+	});
+	await writeRecord(coordinator, space, "self", {
+		$type: STATE,
+		phase: "failed",
+		assignedAgent: TAXI_ONE,
+		failureReason: "agentReported",
+		updatedAt: timestamp(),
+	});
+	await setImmediate();
+	assert.equal(stops.mock.callCount(), 0);
+
+	await writeRecord(taxi, space, TID.nextStr(), {
+		$type: PROGRESS,
+		status: "failed",
+		createdAt: timestamp(),
+	});
+	await setImmediate();
+	assert.deepEqual(progress, ["failed"]);
+	assert.equal(stops.mock.callCount(), 1);
+});
+
 test("does not drop delayed progress when an assigned task is cancelled", async (t) => {
 	const { task, space, stops, coordinator, authority, taxi, terms } =
 		await startRide(t, "auto");

@@ -10,7 +10,7 @@
 			},
 			"taskTypes": ["com.hivemind-network.mobility.ride"],
 			"access": "public",
-			"answerWindowMs": 3000
+			"answerWindowMs": 10000
 		}
 	},
 	"operator": {

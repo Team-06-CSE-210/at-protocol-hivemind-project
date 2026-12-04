@@ -54,6 +54,8 @@ export interface ApiHandlerDependencies {
 	// feed gets its feed space
 	indexer: Pick<PublicIndexer, "apply">;
 	clock: Clock;
+	// Operators start pendingPayment unless this is false (BillingConfig.paymentRequired)
+	paymentRequired?: boolean;
 }
 
 // The agent profile's record key (agent/profile.json)
@@ -90,6 +92,7 @@ export class CoordinatorApiHandlers implements CoordinatorApi {
 		// 2. The decision; it throws the refusals the lexicon declares
 		const registration = decideRegistration({
 			caller,
+			paymentRequired: this.dependencies.paymentRequired,
 			input,
 			existing,
 			callerRegistration,

@@ -210,3 +210,47 @@ Before PR #49, an offer the coordinator failed to store was reported and lost un
 
 - An offer change is kept if one of its retries succeeds while its task still collects. An outage shorter than the answer window usually allows that, but not always: the delay doubles up to a minute, so a database that recovers late in the window may see the next retry only after collection ended.
 - An outage as long as the answer window reports one error per attempt, about fifteen per offer change.
+
+## ADR-010: An assigned task fails when its agent does not start
+
+Date: 2026-11-30. Status: proposed (demo-sprint).
+
+### Context
+
+An assigned task ended only when its agent wrote `completed` or `failed`. An agent that crashed, went offline or could not verify its assignment left the task in `assigned` for good, and with ADR-008 the agent stayed reserved: the coordinator never assigned it again, even after a restart, which rebuilds the reservations from the stored tasks. On the in-memory network this could not happen; with separate processes on a real network it can.
+
+### Decision
+
+- The assigned agent has `TasksConfig.startWindowMs` (60 s) to write its first `agent.progress`. Without one the task ends in `failed`, and the agent is free again.
+- The window counts from the assignment. After a restart it counts again from when the coordinator follows the task space again: its first sync delivers the progress written while the coordinator was down, ahead of the deadline. While the task space cannot be followed, there is no deadline.
+- The first progress from the assigned agent is stored with the task (`TaskRecord.agentStartedAt`) and lifts the deadline, even if storing it fails; the task's next write stores it then. Progress from anyone else does not count.
+- A deadline whose change of phase cannot be stored (a database failure) is tried again with the delays of failed writes (ADR-007), so the agent is not left reserved.
+- No new phase: `assigned` → `failed` is already allowed (`task_lifecycle.md`). The state says why instead: `taskState.failureReason` is `agentDidNotStart` here, `agentReported` when the agent wrote `failed`, and `offersNotRankable` when ranking failed. Readers wait for an agent's final report only after `agentReported`; with the other two, none follows.
+
+### Consequences
+
+- A requester learns within about a minute that its ride will not happen, instead of waiting forever; the SDK's task handle closes itself on it. The task is not handed to the next-best offer: its dispatches are closed and its offers no longer current, so the requester asks again.
+- An agent that starts slowly (verifying against a DID document that is briefly unreachable, ADR-007 retries) has to report `accepted` within the window. Behaviors report it first, before they carry the task out (`hivemind_sdk/_hivemind_sdk.md`, Assignments), as `TaxiBehavior` does; the SDK's verification retries take about 31 s at most.
+- An agent that goes silent after it started still holds its task. A deadline for that needs regular progress from agents (a heartbeat), which the protocol does not ask for yet.
+- A coordinator restarted between an agent's first progress and storing it gives that agent a new start window: the gateway's revision store does not replay changes it delivered once, even if handling them failed. Only a failed database write opens this gap, and it is the same gap every task-space change has (an agent's `completed` too).
+
+## ADR-011: The demo deployment's coordinator is a did:plc on the Hivemind PDS
+
+Date: 2026-11-30. Status: proposed (demo-sprint).
+
+### Context
+
+ADR-006 plans the production coordinator as `did:web:hivemind-network.com`. Setting that account up takes a bootstrap key, a `did.json` served at the domain's root that is replaced once the account exists, and a service-auth token signed by hand (`core/hivemind_pds/_hivemind_pds.md`); none of it has run against a deployed PDS. The demo deployment has to work on a domain the team controls today, with as few moving parts as possible.
+
+### Decision
+
+- The demo deployment's coordinator is an ordinary account on the Hivemind PDS, which gives it a `did:plc` registered at `plc.directory`.
+- Its two entries (`#hivemind_attestation`, `#hivemind_coordinator`, ADR-006) are added with a PLC operation that the PDS signs with its rotation key, as `start_local.ts` does locally. The PDS mails a token that authorizes the operation; on a PDS without email the administrator reads it from the PDS's account database. `scripts/set_up_coordinator.ts` does all of it, and changes nothing when the entries are already right.
+- The coordinator itself does not change: it logs in by handle, takes its DID from the session, and checks its DID document at every start, whatever the method (`main.ts`). The deployment's values come from a config file (`main.js --config`, `deploy/hivemind.example.json`).
+- `did:web` stays the plan for production (ADR-006).
+
+### Consequences
+
+- Nothing has to be served at the domain's root; the PDS and the coordinator each need one host name.
+- The coordinator's DID depends on the PDS's rotation key and on `plc.directory`. Losing the key means losing control of the DID, so it is backed up with the PDS's data.
+- Moving to `did:web` later gives the coordinator a new DID: feed declarations name their coordinator, so they are declared again.

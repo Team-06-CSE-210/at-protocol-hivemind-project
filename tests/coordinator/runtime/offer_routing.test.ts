@@ -248,6 +248,28 @@ test("a later offer supersedes an earlier retry even when neither new offer was 
 	assert.equal(task.offers[0].rkey, "3m5abcde23459");
 });
 
+test("coordinator keeps no arrival order for answers that are done", async (t) => {
+	const world = await collectingHarness(t);
+	const put = world.stores.tasks.put.bind(world.stores.tasks);
+	let attempts = 0;
+	world.stores.tasks.put = async (task) => {
+		if (task.offers.length > 0 && ++attempts === 1) {
+			throw new Error("temporary database failure");
+		}
+		await put(task);
+	};
+	// The runner's own bookkeeping, read from outside for this test only
+	const arrivals = () =>
+		(world.runner as unknown as { latestOfferArrival: Map<string, number> })
+			.latestOfferArrival.size;
+	await world.sendOffer();
+	assert.equal(arrivals(), 1);
+	world.clock.advanceBy(DEFAULT_TASKS_CONFIG.firstRetryDelayMs);
+	await world.runner.settled();
+	assert.equal(attempts, 2);
+	assert.equal(arrivals(), 0);
+});
+
 for (const change of [
 	"updated",
 	"deleted",

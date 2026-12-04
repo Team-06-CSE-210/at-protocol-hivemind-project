@@ -1,0 +1,23 @@
+# HTTPS in front of the demo deployment (docker-compose.yml). Certificates come from Let's
+# Encrypt; the handles of the PDS's accounts get theirs on demand, once the PDS confirms the
+# handle is one of its own (/tls-check), as the official PDS installer sets it up.
+{
+	email {$ACME_EMAIL}
+	on_demand_tls {
+		ask http://pds:2583/tls-check
+	}
+}
+
+# The PDS, and the handles of its accounts (<name>.<PDS_HOSTNAME>)
+{$PDS_HOSTNAME}, *.{$PDS_HOSTNAME} {
+	tls {
+		on_demand
+	}
+	reverse_proxy pds:2583
+}
+
+# The coordinator's XRPC server (#hivemind_coordinator): register, setFeedMember, and the PDS's
+# checkUserAccess calls
+{$COORDINATOR_HOSTNAME} {
+	reverse_proxy coordinator:2590
+}

@@ -12,9 +12,9 @@ The coordinator keeps the phase in `coordinator.taskState` (record key `self`) i
 | --- | --- | --- | --- |
 | `collecting` | The coordinator reads a valid `requester.request` in the request intake space and at least one feed matches. | Creates the task space with the requester as member, writes `taskState`, writes one `coordinator.dispatch` per matched feed. | `awaitingSelection` (choose mode) or `assigned` (auto mode) once `respondBy` passes or every eligible agent has answered; `noOffers` if no offer was accepted or no agent that accepted is free; `failed` if the accepted offers cannot be ranked. |
 | `awaitingSelection` | Ranking is done in choose mode. | Writes the ranked `options` and `selectBy` into `taskState`, leaving out agents that hold another task. | `assigned` on a valid `requester.selection`; `noOffers` if no option's agent is free by then; `expired` once `selectBy` passes. |
-| `assigned` | The best offer (auto) or the selected one (choose) wins, from an agent that holds no other active task (see [One task per agent](#one-task-per-agent)). | Writes `coordinator.assignment`, adds the winning agent to the task space, clears `options`, sets `assignedAgent`, deletes all dispatches of the task. | `completed` or `failed` when the assigned agent writes `agent.progress` with that status. |
+| `assigned` | The best offer (auto) or the selected one (choose) wins, from an agent that holds no other active task (see [One task per agent](#one-task-per-agent)). | Writes `coordinator.assignment`, adds the winning agent to the task space, clears `options`, sets `assignedAgent`, deletes all dispatches of the task. | `completed` or `failed` when the assigned agent writes `agent.progress` with that status; `failed` also when the agent writes no progress at all within the coordinator's start window (a coordinator setting, 60 s by default; ADR-010). |
 
-End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expired`. Once a task reaches one, nobody writes to its space any more, except the coordinator repeating the end phase until the space shows it (see [Failed writes](#failed-writes)).
+End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expired`. Once a task reaches one, nobody writes to its space any more, except the coordinator repeating the end phase until the space shows it (see [Failed writes](#failed-writes)). In TypeScript the list is `END_PHASES` in `core/protocol/interfaces/internal/task_phases.ts`.
 
 | End phase | Cause |
 | --- | --- |
@@ -23,7 +23,7 @@ End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expir
 | `expired` | Choose mode, and the requester did not select before `selectBy`. |
 | `cancelled` | The requester deleted its `requester.request` before an end phase. |
 | `completed` | Reported by the assigned agent. |
-| `failed` | Reported by the assigned agent, or the coordinator could not rank the accepted offers (invalid criteria or feature values). |
+| `failed` | Reported by the assigned agent (`failureReason: agentReported`); the assigned agent wrote no progress within the start window (`agentDidNotStart`, ADR-010); or the coordinator could not rank the accepted offers, invalid criteria or feature values (`offersNotRankable`). Only after `agentReported` is an agent report still to come. |
 
 ## Deadlines
 
