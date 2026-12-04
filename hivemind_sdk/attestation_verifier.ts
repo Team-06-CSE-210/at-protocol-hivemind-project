@@ -8,6 +8,7 @@ import type {
 	Did,
 	TaskId,
 } from "../core/protocol/interfaces/internal/types.js";
+import { ATTESTATION_KEY_FRAGMENT } from "../core/protocol/protocol_config/coordinator_service.js";
 
 // DidAttestationVerifier: the SDK's AttestationVerifier
 // (core/protocol/interfaces/internal/attestation.ts). An agent acts on an assignment only if this
@@ -27,13 +28,6 @@ import type {
 // assignment fetches the coordinator's DID document again:
 //   const resolver = new IdResolver({ plcUrl, didCache: new MemoryCache() });
 //   resolveDidDocument: (did, forceRefresh) => resolver.did.resolve(did, forceRefresh)
-
-// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// Constants
-// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-// Fragment of the attestation key in the coordinator's DID document (ADR-006)
-const ATTESTATION_KEY_FRAGMENT = "hivemind_attestation";
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Dependencies

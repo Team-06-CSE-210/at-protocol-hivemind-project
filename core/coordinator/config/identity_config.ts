@@ -1,4 +1,7 @@
-import { COORDINATOR_SERVICE_FRAGMENT } from "../../protocol/protocol_config/coordinator_service.js";
+import {
+	ATTESTATION_KEY_FRAGMENT,
+	COORDINATOR_SERVICE_FRAGMENT,
+} from "../../protocol/protocol_config/coordinator_service.js";
 
 // Who the coordinator is on the network and where it can be reached.
 // Used by: main.ts, authentication/, runtime/xrpc_server.ts
@@ -32,7 +35,7 @@ export const DEFAULT_IDENTITY_CONFIG: IdentityConfig = {
 	serviceUrl: "https://coordinator.hivemind-network.com",
 	// Clients derive the service from the DID (core/protocol/protocol_config/coordinator_service.ts)
 	serviceFragment: COORDINATOR_SERVICE_FRAGMENT,
-	attestationKeyFragment: "hivemind_attestation",
+	attestationKeyFragment: ATTESTATION_KEY_FRAGMENT,
 };
 
 // The local Hivemind PDS of core/hivemind_pds/start_local.ts (README step 5): its fixed ports and

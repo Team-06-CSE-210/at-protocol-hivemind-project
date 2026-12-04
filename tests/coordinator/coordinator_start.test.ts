@@ -190,6 +190,7 @@ describe("the coordinator's command line", () => {
 				pdsUrl: "https://pds.example.com",
 			},
 			runtime: { firehoseUrl: "wss://pds.example.com" },
+			observer: { logFile: "from-file.jsonl" },
 			demo: { handleDomain: "pds.example.com" },
 		});
 		const configs = await coordinatorConfigsFromArguments([
@@ -216,6 +217,12 @@ describe("the coordinator's command line", () => {
 			{ identity: { pdsURL: "https://pds.example.com" } },
 			{ runtime: { xrpcPort: "2590" } },
 			{ environment: { accountPasswordVariable: "OTHER" } },
+			// logFile belongs to the observer, and must be a file name
+			{ runtime: { logFile: "protocol.jsonl" } },
+			{ observer: { logFile: 42 } },
+			// The protocol fixes the names of the DID entries (ADR-006)
+			{ identity: { attestationKeyFragment: "demo_attestation" } },
+			{ identity: { serviceFragment: "demo_coordinator" } },
 		]) {
 			await assert.rejects(
 				coordinatorConfigsFromArguments(["--config", configFile(content)]),

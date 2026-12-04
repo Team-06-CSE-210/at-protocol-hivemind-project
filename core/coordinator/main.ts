@@ -31,7 +31,11 @@ import type { RequestRouter } from "../protocol/interfaces/internal/request_rout
 import type { SpaceService } from "../protocol/interfaces/internal/space_service.js";
 import type { CoordinatorStores } from "../protocol/interfaces/internal/stores.js";
 import type { Did } from "../protocol/interfaces/internal/types.js";
-import { coordinatorServiceId } from "../protocol/protocol_config/coordinator_service.js";
+import {
+	ATTESTATION_KEY_FRAGMENT,
+	COORDINATOR_SERVICE_FRAGMENT,
+	coordinatorServiceId,
+} from "../protocol/protocol_config/coordinator_service.js";
 import { logInCoordinator } from "./authentication/account_session.js";
 import { P256AttestationSigner } from "./authentication/attestation_signer.js";
 import {
@@ -150,6 +154,24 @@ const FILE_SECTIONS = [
 // Top-level keys of a --config file that belong to someone else: the demo runner's settings
 const FOREIGN_SECTIONS = new Set(["demo"]);
 
+// Settings without a default, and the type a file must give them
+const OPTIONAL_SETTINGS: Readonly<
+	Record<string, Readonly<Record<string, string>>>
+> = {
+	observer: { logFile: "string" },
+};
+
+// Names the protocol fixes for every coordinator (ADR-006): clients derive them from the DID, so
+// a file may not change them
+const PROTOCOL_SETTINGS: Readonly<
+	Record<string, Readonly<Record<string, string>>>
+> = {
+	identity: {
+		serviceFragment: COORDINATOR_SERVICE_FRAGMENT,
+		attestationKeyFragment: ATTESTATION_KEY_FRAGMENT,
+	},
+};
+
 export class ConfigFileError extends Error {}
 
 // The configs main() runs with, from its command line:
@@ -225,15 +247,24 @@ function withFileValues(
 			section as (typeof FILE_SECTIONS)[number]
 		] as unknown as Record<string, unknown>;
 		for (const [key, value] of Object.entries(values)) {
-			const known = Object.hasOwn(current, key) || key === "logFile";
-			if (!known) {
+			const fixed = PROTOCOL_SETTINGS[section]?.[key];
+			if (fixed !== undefined && value !== fixed) {
+				throw new ConfigFileError(
+					`${fileName}: "${section}.${key}" is fixed by the protocol as "${fixed}"`,
+				);
+			}
+			const expected =
+				current[key] !== undefined
+					? typeof current[key]
+					: OPTIONAL_SETTINGS[section]?.[key];
+			if (expected === undefined) {
 				throw new ConfigFileError(
 					`${fileName}: unknown setting "${section}.${key}"`,
 				);
 			}
-			if (current[key] !== undefined && typeof value !== typeof current[key]) {
+			if (typeof value !== expected || value === null) {
 				throw new ConfigFileError(
-					`${fileName}: "${section}.${key}" must be a ${typeof current[key]}`,
+					`${fileName}: "${section}.${key}" must be a ${expected}`,
 				);
 			}
 		}
@@ -502,12 +533,28 @@ export async function startNetworkCoordinator(
 	return {
 		did: coordinator,
 		port: server.port,
+		// Every part is stopped even if one fails; the failures are reported together afterwards
 		stop: async () => {
 			observer?.stop();
-			await protocolLog?.close();
-			await server.close();
-			await running.stop();
-			stores.close();
+			const failures: unknown[] = [];
+			for (const stopPart of [
+				async () => protocolLog?.close(),
+				() => server.close(),
+				() => running.stop(),
+				async () => stores.close(),
+			]) {
+				try {
+					await stopPart();
+				} catch (error) {
+					failures.push(error);
+				}
+			}
+			if (failures.length > 0) {
+				throw new AggregateError(
+					failures,
+					"The coordinator did not stop cleanly",
+				);
+			}
 		},
 	};
 }
