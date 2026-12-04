@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { emailTokenFromPdsData } from "../../core/hivemind_pds/coordinator_identity.js";
+import type { AtpAgent } from "@atproto/api";
+import { DEFAULT_IDENTITY_CONFIG } from "../../core/coordinator/config/identity_config.js";
+import {
+	emailTokenFromPdsData,
+	publishCoordinatorIdentity,
+} from "../../core/hivemind_pds/coordinator_identity.js";
 import type { Did } from "../../core/protocol/interfaces/internal/types.js";
 
 // Reading the PLC-operation token from a PDS's data folder, for a PDS that sends no email
@@ -48,4 +53,67 @@ test("without a token for the coordinator it says where it looked", async () => 
 		emailTokenFromPdsData(folder, COORDINATOR)(),
 		/No PLC operation token for did:plc:coordinator/,
 	);
+});
+
+// An account whose PDS answers the PLC calls, recording which were made
+function plcAccount() {
+	const calls: string[] = [];
+	const signedWith: string[] = [];
+	const agent = {
+		com: {
+			atproto: {
+				identity: {
+					getRecommendedDidCredentials: async () => ({
+						data: {
+							rotationKeys: [],
+							alsoKnownAs: [],
+							verificationMethods: {},
+							services: {},
+						},
+					}),
+					requestPlcOperationSignature: async () => {
+						calls.push("request");
+					},
+					signPlcOperation: async ({ token }: { token: string }) => {
+						calls.push("sign");
+						signedWith.push(token);
+						return { data: { operation: {} } };
+					},
+					submitPlcOperation: async () => {
+						calls.push("submit");
+					},
+				},
+			},
+		},
+	} as unknown as AtpAgent;
+	return { agent, calls, signedWith };
+}
+
+test("a mailed token signs the operation without a new request, which would replace it", async () => {
+	const { agent, calls, signedWith } = plcAccount();
+	await publishCoordinatorIdentity(
+		agent,
+		DEFAULT_IDENTITY_CONFIG,
+		"did:key:zDnaeAttestation",
+		{ mailed: "mailed-token" },
+	);
+	assert.deepEqual(calls, ["sign", "submit"]);
+	assert.deepEqual(signedWith, ["mailed-token"]);
+});
+
+test("a token read from the PDS is read after a new request", async () => {
+	const { agent, calls, signedWith } = plcAccount();
+	await publishCoordinatorIdentity(
+		agent,
+		DEFAULT_IDENTITY_CONFIG,
+		"did:key:zDnaeAttestation",
+		{
+			readAfterRequest: async () => {
+				calls.push("read");
+				return "fresh-token";
+			},
+		},
+	);
+	assert.deepEqual(calls, ["request", "read", "sign", "submit"]);
+	assert.deepEqual(signedWith, ["fresh-token"]);
 });

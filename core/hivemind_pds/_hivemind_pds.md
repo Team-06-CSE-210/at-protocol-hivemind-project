@@ -20,7 +20,7 @@ The admin password, JWT secret and PLC rotation key exist only as environment va
 
 ## The coordinator's account in the demo deployment
 
-The demo deployment (`deploy/_deploy.md`) gives the coordinator an ordinary account on this PDS, with a `did:plc` (ADR-011). `scripts/set_up_coordinator.ts` creates it with an invite code and publishes its two DID entries: the PDS signs the PLC operation once it has the token it would mail to the account, which the script reads from the PDS's account database (`account.sqlite` in its data folder) or takes from the mail.
+The demo deployment (`deploy/_deploy.md`) gives the coordinator an ordinary account on this PDS, with a `did:plc` (ADR-011). `scripts/set_up_coordinator.ts` creates it with an invite code and publishes its two DID entries: the PDS signs the PLC operation once it has the token it would mail to the account, which the script reads from the PDS's account database (`account.sqlite` in its data folder, `--pds-data`). On a PDS that sends email, run it without `--pds-data`: it asks the PDS to mail the token and stops; run it again with `--token <token>`. Every request replaces the account's earlier token, so `--token` requests none.
 
 ## The coordinator's account in production
 

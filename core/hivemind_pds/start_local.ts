@@ -78,14 +78,16 @@ export async function startLocalHivemindPds(
 			agent,
 			{ ...DEFAULT_IDENTITY_CONFIG, serviceUrl },
 			attestationDidKey,
-			async () => {
-				const { token } = await network.pds.ctx.accountManager.db.db
-					.selectFrom("email_token")
-					.select("token")
-					.where("did", "=", coordinatorDid)
-					.where("purpose", "=", "plc_operation")
-					.executeTakeFirstOrThrow();
-				return token;
+			{
+				readAfterRequest: async () => {
+					const { token } = await network.pds.ctx.accountManager.db.db
+						.selectFrom("email_token")
+						.select("token")
+						.where("did", "=", coordinatorDid)
+						.where("purpose", "=", "plc_operation")
+						.executeTakeFirstOrThrow();
+					return token;
+				},
 			},
 		);
 

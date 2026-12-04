@@ -5,15 +5,17 @@
  *    account with an invite code from the PDS admin; the PDS gives it a did:plc.
  * 2. Checks its DID document and, if an entry is missing or stale, publishes #hivemind_attestation
  *    and #hivemind_coordinator with a PLC operation (core/hivemind_pds/coordinator_identity.ts).
- *    The operation needs the token the PDS sends to the account's email; read it from the PDS's
- *    data directory (--pds-data) or pass it from the mail (--token).
+ *    The operation needs a token the PDS sends to the account's email. With --pds-data the script
+ *    requests it and reads it from the PDS's data directory. Without a token source it requests
+ *    one and stops; run it again with the mailed token (--token). Each request replaces the
+ *    previous token, so --token does not request a new one.
  * 3. Checks the document again, as the coordinator does at every start.
  *
  * Secrets from the environment only: HIVEMIND_ACCOUNT_PASSWORD and HIVEMIND_ATTESTATION_KEY (the
  * coordinator's), PDS_ADMIN_PASSWORD (only to create the account).
  *
  * Run with: npm run build && node dist/scripts/set_up_coordinator.js --config deploy/hivemind.json \
- *   (--pds-data <PDS data directory> | --token <token from the email>) [--email <address>]
+ *   [--pds-data <PDS data directory> | --token <token from the email>] [--email <address>]
  */
 import { AtpAgent } from "@atproto/api";
 import { P256Keypair } from "@atproto/crypto";
@@ -24,27 +26,42 @@ import { coordinatorConfigsFromArguments } from "../core/coordinator/main.js";
 import {
 	emailTokenFromPdsData,
 	publishCoordinatorIdentity,
+	requestPlcOperationToken,
 } from "../core/hivemind_pds/coordinator_identity.js";
 import { createInviteCodes } from "../core/hivemind_pds/invites.js";
 import { DEFAULT_PDS_CONFIG } from "../core/hivemind_pds/pds_config.js";
 import type { Did } from "../core/protocol/interfaces/internal/types.js";
 
-// The value after a flag, if the flag is there
-function argumentAfter(flag: string): string | undefined {
-	const index = process.argv.indexOf(flag);
-	return index === -1 ? undefined : process.argv[index + 1];
+const USAGE =
+	"Usage: set_up_coordinator.js --config <file> [--pds-data <dir> | --token <token>] [--email <address>]";
+
+// The flags and their values, all checked before anything is written: a flag without its value
+// or an unknown argument stops the script (as the coordinator's own command line does)
+function parseArguments(args: readonly string[]): Map<string, string> {
+	const flags = new Map<string, string>();
+	for (let index = 0; index < args.length; index++) {
+		const flag = args[index];
+		if (!["--config", "--pds-data", "--token", "--email"].includes(flag)) {
+			throw new Error(`Unknown argument: ${flag}. ${USAGE}`);
+		}
+		const value = args[++index];
+		if (value === undefined || value.startsWith("--")) {
+			throw new Error(`${flag} needs a value. ${USAGE}`);
+		}
+		flags.set(flag, value);
+	}
+	return flags;
 }
 
-const configFile = argumentAfter("--config");
-const pdsData = argumentAfter("--pds-data");
-const token = argumentAfter("--token");
+const flags = parseArguments(process.argv.slice(2));
+const configFile = flags.get("--config");
+const pdsData = flags.get("--pds-data");
+const token = flags.get("--token");
 if (
 	configFile === undefined ||
-	(pdsData === undefined && token === undefined)
+	(pdsData !== undefined && token !== undefined)
 ) {
-	throw new Error(
-		"Usage: set_up_coordinator.js --config <file> (--pds-data <dir> | --token <token>) [--email <address>]",
-	);
+	throw new Error(USAGE);
 }
 const configs = await coordinatorConfigsFromArguments(["--config", configFile]);
 const { identity } = configs;
@@ -74,7 +91,7 @@ try {
 		: [undefined];
 	await agent.createAccount({
 		handle: identity.accountIdentifier,
-		email: argumentAfter("--email") ?? "coordinator@example.com",
+		email: flags.get("--email") ?? "coordinator@example.com",
 		password: accountPassword,
 		inviteCode,
 	});
@@ -93,6 +110,12 @@ const problemsNow = async () =>
 const before = await problemsNow();
 if (before.length === 0) {
 	console.log("The DID document already carries both entries.");
+} else if (pdsData === undefined && token === undefined) {
+	await requestPlcOperationToken(agent);
+	console.log(
+		`The DID document needs its entries (${before.join("; ")}). The PDS mailed a token to the account's email; run again with --token <token>.`,
+	);
+	process.exit(0);
 } else {
 	console.log(`Publishing the DID entries: ${before.join("; ")}`);
 	await publishCoordinatorIdentity(
@@ -100,8 +123,13 @@ if (before.length === 0) {
 		identity,
 		attestationDidKey,
 		token !== undefined
-			? async () => token
-			: emailTokenFromPdsData(pdsData as string, coordinator),
+			? { mailed: token }
+			: {
+					readAfterRequest: emailTokenFromPdsData(
+						pdsData as string,
+						coordinator,
+					),
+				},
 	);
 }
 

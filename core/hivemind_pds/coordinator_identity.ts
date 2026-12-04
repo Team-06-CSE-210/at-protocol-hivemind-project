@@ -19,6 +19,18 @@ import type { Did } from "../protocol/interfaces/internal/types.js";
 // Where an email token comes from: the account's mailbox, or the PDS's own database
 export type EmailTokenSource = () => Promise<string>;
 
+// The token that authorizes the PLC operation. Each request replaces the account's earlier token,
+// so a token the PDS mailed after an earlier request (requestPlcOperationToken) is used as it is;
+// a source that can read the token (the PDS's database) is read after a new request.
+export type PlcOperationToken =
+	| { mailed: string }
+	| { readAfterRequest: EmailTokenSource };
+
+// Ask the PDS to mail the account a token for a PLC operation; it replaces any earlier one
+export async function requestPlcOperationToken(agent: AtpAgent): Promise<void> {
+	await agent.com.atproto.identity.requestPlcOperationSignature();
+}
+
 // Add the entries to the did:plc of the logged-in coordinator account. What the PDS keeps for
 // the account (its signing key, the #atproto_pds service) is passed along, since a PLC update
 // replaces the whole lists.
@@ -29,7 +41,7 @@ export async function publishCoordinatorIdentity(
 		"serviceUrl" | "serviceFragment" | "attestationKeyFragment"
 	>,
 	attestationDidKey: string,
-	emailToken: EmailTokenSource,
+	plcToken: PlcOperationToken,
 ): Promise<void> {
 	// 1. What the PDS maintains for the account, plus ours
 	const { data: recommended } =
@@ -39,9 +51,14 @@ export async function publishCoordinatorIdentity(
 		hivemindDidEntries(identity as IdentityConfig, attestationDidKey),
 	);
 
-	// 2. The PDS mails a token that authorizes the operation
-	await agent.com.atproto.identity.requestPlcOperationSignature();
-	const token = await emailToken();
+	// 2. The token that authorizes the operation: mailed earlier, or requested and read now
+	let token: string;
+	if ("mailed" in plcToken) {
+		token = plcToken.mailed;
+	} else {
+		await requestPlcOperationToken(agent);
+		token = await plcToken.readAfterRequest();
+	}
 
 	// 3. The PDS signs with its rotation key, the PLC directory applies the operation
 	const { data } = await agent.com.atproto.identity.signPlcOperation({
