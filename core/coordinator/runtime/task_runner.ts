@@ -85,6 +85,9 @@ export interface TaskRunnerDependencies {
 interface RunningTask {
 	cancelTimer?: () => void;
 	stopWatching?: () => void;
+	// When this process began to follow the task space: its first sync has delivered every
+	// record written before, progress included (ADR-010)
+	followedAt?: number;
 }
 
 // A task whose writes failed: how often so far, and the timer of the next attempt
@@ -132,9 +135,6 @@ export class TaskRunner {
 	private readonly queues = new Map<string, Promise<void>>();
 	private readonly stopIntakes: Array<() => void> = [];
 	private stopped = false;
-	// When start() ran: an unstarted agent's deadline counts from here at the earliest, so its
-	// progress written while the coordinator was down arrives first (ADR-010)
-	private startedAt = 0;
 
 	constructor(
 		private readonly dependencies: TaskRunnerDependencies,
@@ -150,7 +150,6 @@ export class TaskRunner {
 
 	async start(): Promise<void> {
 		const { stores, spaces } = this.dependencies;
-		this.startedAt = this.dependencies.clock.now().getTime();
 
 		// 1. Resume tasks with work left first, so intake records already handled find their task.
 		//    Agents that hold an assigned task count as occupied before anything is assigned.
@@ -620,7 +619,7 @@ export class TaskRunner {
 				// Store the end phase before calling the error reporter, which may throw. The ranking
 				// error is reported even if storing fails; that error then reaches onError on its own
 				try {
-					await this.finish(task, "failed");
+					await this.finish(task, "failed", "offersNotRankable");
 				} finally {
 					this.onError(error);
 				}
@@ -761,12 +760,18 @@ export class TaskRunner {
 		}
 	}
 
-	private async finish(task: TaskRecord, phase: TaskPhase): Promise<void> {
-		// An assigned agent stays named in the end phase
+	// An assigned agent stays named in the end phase; a failure says why (taskState.failureReason),
+	// so readers know whether an agent report is still on its way
+	private async finish(
+		task: TaskRecord,
+		phase: TaskPhase,
+		failureReason?: FailureReason,
+	): Promise<void> {
 		const { assignedAgent } = task.state;
 		task.state = {
 			...taskState(phase, this.dependencies.clock.now()),
 			...(assignedAgent === undefined ? {} : { assignedAgent }),
+			...(failureReason === undefined ? {} : { failureReason }),
 		};
 		await this.commit(task);
 	}
@@ -785,7 +790,7 @@ export class TaskRunner {
 	private async failUnstarted(taskId: TaskId): Promise<void> {
 		const task = await this.dependencies.stores.tasks.get(taskId);
 		if (task?.state.phase === "assigned" && task.agentStartedAt === undefined) {
-			await this.finish(task, "failed");
+			await this.finish(task, "failed", "agentDidNotStart");
 		}
 	}
 
@@ -878,7 +883,7 @@ export class TaskRunner {
 				await this.finish(task, "completed");
 			}
 			if (status === "failed") {
-				await this.finish(task, "failed");
+				await this.finish(task, "failed", "agentReported");
 			}
 		}
 		// Everything else in the task space is the coordinator's own or written by the wrong role
@@ -1045,6 +1050,12 @@ export class TaskRunner {
 			return;
 		}
 		runningTask.stopWatching = stopWatching;
+		// The progress of the first sync is queued for this task now: an unstarted agent's start
+		// window can count from here
+		runningTask.followedAt = this.dependencies.clock.now().getTime();
+		if (task.state.phase === "assigned" && task.agentStartedAt === undefined) {
+			this.armTimer(task);
+		}
 	}
 
 	// Arms the current phase's deadline; nothing once the runner has stopped
@@ -1071,10 +1082,17 @@ export class TaskRunner {
 				() => this.runDeadline(taskId, () => this.expire(taskId)),
 			);
 		}
-		// The assigned agent's first progress, counted from the assignment or from this start
-		if (phase === "assigned" && task.agentStartedAt === undefined) {
+		// The assigned agent's first progress, counted from the assignment, or after a restart from
+		// when this process follows the task space again: its progress written meanwhile is then
+		// queued ahead of the deadline. No deadline before the space is followed
+		const followedAt = this.running.get(taskId)?.followedAt;
+		if (
+			phase === "assigned" &&
+			task.agentStartedAt === undefined &&
+			followedAt !== undefined
+		) {
 			const startDeadline =
-				Math.max(Date.parse(task.state.updatedAt), this.startedAt) +
+				Math.max(Date.parse(task.state.updatedAt), followedAt) +
 				this.config.startWindowMs;
 			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
 				new Date(startDeadline),
@@ -1210,6 +1228,9 @@ export class TaskRunner {
 }
 
 // A task state without options or deadlines; callers add what the phase needs
+// Why the coordinator ended a task as failed (taskState.failureReason)
+type FailureReason = "agentReported" | "agentDidNotStart" | "offersNotRankable";
+
 function taskState(phase: TaskPhase, at: Date): TaskState {
 	return {
 		$type: "com.hivemind-network.coordinator.taskState",

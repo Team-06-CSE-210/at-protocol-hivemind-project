@@ -220,6 +220,9 @@ async function runRide(
 				...(state.assignedAgent === undefined
 					? {}
 					: { assignedAgent: state.assignedAgent }),
+				...(state.failureReason === undefined
+					? {}
+					: { failureReason: state.failureReason }),
 			});
 			// The state is written again until the space shows it; select once
 			if (state.phase === "awaitingSelection" && !selecting) {
@@ -245,21 +248,23 @@ async function selectBest(
 	await task.select(best.optionId);
 }
 
-// An end phase, and for a completed or failed ride also the assigned taxi's final report
-function hasEnded({ phase, assignedAgent, progress }: Ride): boolean {
+// An end phase, and for a result the taxi reported (completed, or failed by the taxi) also its
+// final report
+function hasEnded({
+	phase,
+	assignedAgent,
+	progress,
+	failureReason,
+}: Ride): boolean {
 	if (phase === undefined || !isEndPhase(phase)) {
 		return false;
 	}
-	const reportedByAgent = phase === "completed" || phase === "failed";
-	// Failed without any progress: the agent never started and the coordinator failed the task
-	// (ADR-010); no report will come
-	const failedUnstarted = phase === "failed" && progress === undefined;
-	return (
-		!reportedByAgent ||
-		assignedAgent === undefined ||
-		progress === phase ||
-		failedUnstarted
-	);
+	// The SDK handle's rule: only a result the agent reported has a report still to come
+	const reportedByAgent =
+		phase === "completed" ||
+		(phase === "failed" &&
+			(failureReason === undefined || failureReason === "agentReported"));
+	return !reportedByAgent || assignedAgent === undefined || progress === phase;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

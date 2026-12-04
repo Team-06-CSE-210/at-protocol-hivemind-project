@@ -75,10 +75,11 @@ What callers can rely on:
 - **`select` checks first, the coordinator decides.** The handle checks the phase, the option and
   `selectBy` on the requester's clock (the `now` option) before it writes `requester.selection`.
 - **The handle closes itself** once the task reached an end phase and the records it still needs
-  have arrived: the assignment if an agent was assigned, and for `completed` or `failed` from an
-  agent that agent's final progress. A `failed` task whose agent wrote no progress was failed by
-  the coordinator because the agent never started (ADR-010); it has no report to wait for. A task cancelled after assignment stays open, because the
-  agent's last progress may still be on its way and no sync round is visible; the caller closes it.
+  have arrived: the assignment if an agent was assigned, and for `completed`, or `failed` with
+  `failureReason: agentReported`, that agent's final progress. A failure the coordinator decided
+  (`agentDidNotStart`, ADR-010; `offersNotRankable`) has no report to wait for. A task cancelled
+  after assignment stays open, because the agent's last progress may still be on its way and no
+  sync round is visible; the caller closes it.
   `close()` ends the watch or a pending retry; the last values stay available to new listeners.
 - **Not checked:** the assignment's attestation. The agent verifies it before acting (K5).
 

@@ -376,17 +376,19 @@ export class RequesterTask implements TaskHandle {
 		if (state.phase === "cancelled" && state.assignedAgent !== undefined) {
 			return;
 		}
-		// The assigned agent reports completed or failed; wait until that report has arrived. A task
-		// the coordinator failed has no report to wait for: before any assignment (ranking failed),
-		// or because the assigned agent wrote no progress within the start window (ADR-010). An agent
-		// that wrote any progress started, so a failed task without its progress is the latter.
-		const failedUnstarted =
-			state.phase === "failed" && this.progress === undefined;
+		// The assigned agent reports completed or failed; wait until that report has arrived. A
+		// failure the coordinator decided has no report to wait for: it says so in failureReason
+		// (agentDidNotStart, ADR-010; offersNotRankable, before any assignment). A failure without a
+		// reason, from a coordinator that does not write one, waits as one the agent reported.
+		const reportedByAgent =
+			state.phase === "completed" ||
+			(state.phase === "failed" &&
+				(state.failureReason === undefined ||
+					state.failureReason === "agentReported"));
 		if (
-			(state.phase === "completed" || state.phase === "failed") &&
+			reportedByAgent &&
 			state.assignedAgent !== undefined &&
-			this.progress?.status !== state.phase &&
-			!failedUnstarted
+			this.progress?.status !== state.phase
 		) {
 			return;
 		}
