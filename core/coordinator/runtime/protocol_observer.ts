@@ -11,6 +11,7 @@ import type {
 	ProtocolPlace,
 	TaskMilestone,
 } from "../../protocol/interfaces/internal/protocol_log.js";
+import { isEndPhase } from "../../protocol/interfaces/internal/task_phases.js";
 import type {
 	AtUri,
 	Datetime,
@@ -36,7 +37,6 @@ import {
 	writerOf,
 	writtenAtOf,
 } from "../library/observation_rules.js";
-import { isEndPhase } from "../library/task_rules.js";
 
 // The protocol observer: follows what is written on the protocol with the coordinator's account,
 // which as the space authority may read every space, and reports it as a protocol log

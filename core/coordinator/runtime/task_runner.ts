@@ -9,6 +9,10 @@ import type {
 	CoordinatorStores,
 	TaskRecord,
 } from "../../protocol/interfaces/internal/stores.js";
+import {
+	isEndPhase,
+	type TaskPhase,
+} from "../../protocol/interfaces/internal/task_phases.js";
 import type {
 	AgentOffer,
 	Assignment,
@@ -37,12 +41,10 @@ import {
 import {
 	canChangePhase,
 	everyEligibleAgentAnswered,
-	isEndPhase,
 	phaseAfterCollection,
 	respondBy,
 	retryDelayMs,
 	selectBy,
-	type TaskPhase,
 } from "../library/task_rules.js";
 import { agentMayReadFeed, requesterMayPostIntoFeed } from "./access_checks.js";
 import type { BillingRuntime } from "./billing.js";
@@ -118,7 +120,9 @@ export class TaskRunner {
 	// Tasks whose writes are tried again; kept apart from running, as ended tasks may need it too
 	private readonly retries = new Map<TaskId, PendingRetry>();
 	private readonly offerChanges = new Map<string, PendingOfferChange>();
-	// Arrival order is independent of whether an answer reached storage successfully
+	// The latest arrival per "agent taskId", independent of whether an answer reached storage
+	// successfully. Kept only while a change of that agent and task is pending, so the map does not
+	// grow with every answer the coordinator has received
 	private readonly latestOfferArrival = new Map<string, number>();
 	private nextOfferArrival = 0;
 	// The task each agent is assigned to, until that task ends: an agent holds at most one active
@@ -258,7 +262,8 @@ export class TaskRunner {
 			return;
 		}
 		const key = recordKey(change);
-		this.offerChanges.get(key)?.cancel?.();
+		const replaced = this.offerChanges.get(key);
+		replaced?.cancel?.();
 		const pending: PendingOfferChange = {
 			change: structuredClone(change),
 			failedAttempts: 0,
@@ -273,6 +278,7 @@ export class TaskRunner {
 			}
 		}
 		this.offerChanges.set(key, pending);
+		this.forgetArrivalIfUnused(replaced?.answerKey);
 		await this.processOfferChange(key, pending);
 	}
 
@@ -286,14 +292,12 @@ export class TaskRunner {
 				return;
 			}
 			if (this.isOfferRetrySuperseded(pending)) {
-				this.offerChanges.delete(key);
+				this.forgetOfferChange(key, pending);
 				return;
 			}
 			try {
 				await this.applyOfferChange(key, pending);
-				if (this.offerChanges.get(key) === pending) {
-					this.offerChanges.delete(key);
-				}
+				this.forgetOfferChange(key, pending);
 			} catch (error) {
 				this.onError(error);
 				if (this.stopped || this.offerChanges.get(key) !== pending) {
@@ -309,7 +313,7 @@ export class TaskRunner {
 					clock.now().getTime() +
 					retryDelayMs(pending.failedAttempts, this.config);
 				if (retryAt >= pending.arrivedAt + this.config.maxAnswerWindowMs) {
-					this.offerChanges.delete(key);
+					this.forgetOfferChange(key, pending);
 					return;
 				}
 				pending.cancel = clock.setTimer(new Date(retryAt), () => {
@@ -373,6 +377,27 @@ export class TaskRunner {
 			(this.latestOfferArrival.get(pending.answerKey) ?? pending.arrival) >
 				pending.arrival
 		);
+	}
+
+	// The change is done: applied, superseded or given up. Its arrival stays only while another
+	// pending change of the same agent and task needs it to tell whether that one is superseded
+	private forgetOfferChange(key: string, pending: PendingOfferChange): void {
+		if (this.offerChanges.get(key) === pending) {
+			this.offerChanges.delete(key);
+		}
+		this.forgetArrivalIfUnused(pending.answerKey);
+	}
+
+	private forgetArrivalIfUnused(answerKey: string | undefined): void {
+		if (answerKey === undefined) {
+			return;
+		}
+		for (const pending of this.offerChanges.values()) {
+			if (pending.answerKey === answerKey) {
+				return;
+			}
+		}
+		this.latestOfferArrival.delete(answerKey);
 	}
 
 	// Return storage failures to the offer retry loop; the general queue reports other task errors

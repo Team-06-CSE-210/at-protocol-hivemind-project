@@ -10,6 +10,7 @@ import {
 import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
 import type { TaskHandle } from "../../core/protocol/interfaces/internal/client_lib.js";
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
+import { isEndPhase } from "../../core/protocol/interfaces/internal/task_phases.js";
 import type {
 	Did,
 	TaskState,
@@ -63,16 +64,6 @@ import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 const FLEET_FILE = "demo/autonomous_taxi/config/taxi_fleet.json";
 const SCENARIO_FILE = "demo/autonomous_taxi/config/scenario.json";
 const RIDE_REQUEST_TYPE = "com.hivemind-network.mobility.ride#request";
-
-// Phases after which nobody writes to the task space (task_lifecycle.md, End phases)
-const END_PHASES: ReadonlySet<TaskPhase> = new Set([
-	"completed",
-	"cancelled",
-	"failed",
-	"noCoverage",
-	"noOffers",
-	"expired",
-]);
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Demo state and event stream
@@ -254,7 +245,7 @@ async function selectBest(
 
 // An end phase, and for a completed or failed ride also the assigned taxi's final report
 function hasEnded({ phase, assignedAgent, progress }: Ride): boolean {
-	if (phase === undefined || !END_PHASES.has(phase)) {
+	if (phase === undefined || !isEndPhase(phase)) {
 		return false;
 	}
 	const reportedByAgent = phase === "completed" || phase === "failed";

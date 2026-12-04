@@ -14,7 +14,7 @@ The coordinator keeps the phase in `coordinator.taskState` (record key `self`) i
 | `awaitingSelection` | Ranking is done in choose mode. | Writes the ranked `options` and `selectBy` into `taskState`, leaving out agents that hold another task. | `assigned` on a valid `requester.selection`; `noOffers` if no option's agent is free by then; `expired` once `selectBy` passes. |
 | `assigned` | The best offer (auto) or the selected one (choose) wins, from an agent that holds no other active task (see [One task per agent](#one-task-per-agent)). | Writes `coordinator.assignment`, adds the winning agent to the task space, clears `options`, sets `assignedAgent`, deletes all dispatches of the task. | `completed` or `failed` when the assigned agent writes `agent.progress` with that status; `failed` also when the agent writes no progress at all within the coordinator's start window (a coordinator setting, 60 s by default; ADR-010). |
 
-End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expired`. Once a task reaches one, nobody writes to its space any more, except the coordinator repeating the end phase until the space shows it (see [Failed writes](#failed-writes)).
+End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expired`. Once a task reaches one, nobody writes to its space any more, except the coordinator repeating the end phase until the space shows it (see [Failed writes](#failed-writes)). In TypeScript the list is `END_PHASES` in `core/protocol/interfaces/internal/task_phases.ts`.
 
 | End phase | Cause |
 | --- | --- |

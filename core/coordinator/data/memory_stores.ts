@@ -10,6 +10,7 @@ import type {
 	TaskRecord,
 	TaskStore,
 } from "../../protocol/interfaces/internal/stores.js";
+import { isEndPhase } from "../../protocol/interfaces/internal/task_phases.js";
 import type {
 	AgentProfile,
 	AtUri,
@@ -20,7 +21,6 @@ import type {
 	SpaceRef,
 	TaskId,
 } from "../../protocol/interfaces/internal/types.js";
-import { isEndPhase } from "../library/task_rules.js";
 import { classifyPublicChange } from "./public_records.js";
 
 // The coordinator's stores in memory, for tests and the in-memory demo. Same behavior as

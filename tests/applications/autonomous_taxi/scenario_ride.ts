@@ -4,6 +4,7 @@ import path from "node:path";
 import type { TestContext } from "node:test";
 import { l } from "@atproto/lex";
 import type { ProtocolLogEntry } from "../../../core/protocol/interfaces/internal/protocol_log.js";
+import { isEndPhase } from "../../../core/protocol/interfaces/internal/task_phases.js";
 import type {
 	Did,
 	TaskState,
@@ -27,15 +28,6 @@ const CONFIG_FOLDER = "demo/autonomous_taxi/config";
 
 // How long the helper waits for the observer to log the ride's end after the rider saw it
 const OBSERVED_END_WAIT_MS = 10_000;
-
-// End phases other than completed (task_lifecycle.md)
-const OTHER_END_PHASES = new Set([
-	"failed",
-	"cancelled",
-	"noCoverage",
-	"noOffers",
-	"expired",
-]);
 
 export async function readDemoConfig<T>(fileName: string): Promise<T> {
 	const text = await readFile(
@@ -107,7 +99,7 @@ export async function runScenarioRide(
 		task.onState((state) => {
 			if (state.phase === "completed") {
 				resolve(state);
-			} else if (OTHER_END_PHASES.has(state.phase)) {
+			} else if (isEndPhase(state.phase)) {
 				reject(new Error(`The ride ended in ${state.phase}`));
 			}
 		}),

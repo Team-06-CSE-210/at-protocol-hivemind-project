@@ -5,11 +5,11 @@ import {
 	canChangePhase,
 	clampAnswerWindow,
 	everyEligibleAgentAnswered,
-	isEndPhase,
 	phaseAfterCollection,
 	respondBy,
 	selectBy,
 } from "../../../core/coordinator/library/task_rules.js";
+import { isEndPhase } from "../../../core/protocol/interfaces/internal/task_phases.js";
 import { START, TAXI_ONE, TAXI_TWO } from "../fixtures.js";
 
 // The lifecycle rules of task_lifecycle.md as functions.
