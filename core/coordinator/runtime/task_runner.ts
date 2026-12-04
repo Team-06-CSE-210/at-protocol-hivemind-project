@@ -860,12 +860,18 @@ export class TaskRunner {
 			if (!parsed.success) {
 				return;
 			}
-			// The first progress shows the agent took the task: its start deadline no longer applies.
-			// Stored without publishing, since the state the spaces show does not change
+			// The first progress shows the agent took the task: its start deadline no longer applies,
+			// even if storing the mark fails. Stored without publishing, since the state the spaces
+			// show does not change; a failed store is reported, and the next write of the task (its
+			// next progress or its end) stores the mark with it
 			if (task.agentStartedAt === undefined) {
 				task.agentStartedAt = l.toDatetimeString(this.dependencies.clock.now());
-				await this.dependencies.stores.tasks.put(task);
 				this.cancelTimer(task.taskId);
+				try {
+					await this.dependencies.stores.tasks.put(task);
+				} catch (error) {
+					this.onError(error);
+				}
 			}
 			const { status } = parsed.value;
 			if (status === "completed") {
@@ -1056,19 +1062,13 @@ export class TaskRunner {
 		if (phase === "collecting" && collectionDeadline !== undefined) {
 			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
 				new Date(collectionDeadline),
-				() => {
-					this.enqueue(taskId, () => this.endCollection(taskId)).catch(
-						this.onError,
-					);
-				},
+				() => this.runDeadline(taskId, () => this.endCollection(taskId)),
 			);
 		}
 		if (phase === "awaitingSelection" && selectionDeadline !== undefined) {
 			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
 				new Date(selectionDeadline),
-				() => {
-					this.enqueue(taskId, () => this.expire(taskId)).catch(this.onError);
-				},
+				() => this.runDeadline(taskId, () => this.expire(taskId)),
 			);
 		}
 		// The assigned agent's first progress, counted from the assignment or from this start
@@ -1078,13 +1078,35 @@ export class TaskRunner {
 				this.config.startWindowMs;
 			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
 				new Date(startDeadline),
-				() => {
-					this.enqueue(taskId, () => this.failUnstarted(taskId)).catch(
-						this.onError,
-					);
-				},
+				() => this.runDeadline(taskId, () => this.failUnstarted(taskId)),
 			);
 		}
+	}
+
+	// A deadline's change of phase. Its timer fires once, so a failure (the database, say) is
+	// reported and the change tried again with the delays of failed writes. Each change checks the
+	// phase first, so once the task moved on, a retry finds nothing to do; a new deadline cancels it
+	private runDeadline(
+		taskId: TaskId,
+		change: () => Promise<void>,
+		failedAttempts = 0,
+	): void {
+		this.enqueue(taskId, async () => {
+			try {
+				await change();
+			} catch (error) {
+				this.onError(error);
+				if (this.stopped || !this.running.has(taskId)) {
+					return;
+				}
+				const { clock } = this.dependencies;
+				const attempts = failedAttempts + 1;
+				this.runningTask(taskId).cancelTimer = clock.setTimer(
+					new Date(clock.now().getTime() + retryDelayMs(attempts, this.config)),
+					() => this.runDeadline(taskId, change, attempts),
+				);
+			}
+		}).catch(this.onError);
 	}
 
 	private cancelTimer(taskId: TaskId): void {

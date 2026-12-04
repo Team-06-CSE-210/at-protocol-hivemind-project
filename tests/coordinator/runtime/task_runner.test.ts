@@ -603,6 +603,56 @@ describe("task runner: the assigned agent's start", () => {
 		assert.equal(harness.spaces.phaseOf(taskId), "failed");
 	});
 
+	test("a start deadline whose write fails is tried again", async () => {
+		const harness = await seededHarness();
+		const taskId = await assignedToTaxiOne(harness, "retried");
+		const put = harness.stores.tasks.put.bind(harness.stores.tasks);
+		let failures = 0;
+		harness.stores.tasks.put = async (task) => {
+			if (task.state.phase === "failed" && failures++ === 0) {
+				throw new Error("temporary database failure");
+			}
+			await put(task);
+		};
+		await advance(harness, DEFAULT_TASKS_CONFIG.startWindowMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+		await advance(harness, DEFAULT_TASKS_CONFIG.firstRetryDelayMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "failed");
+		assert.equal(harness.errors.length, 1);
+	});
+
+	test("an agent that started is not failed when storing its start fails", async () => {
+		const harness = await seededHarness();
+		const taskId = await assignedToTaxiOne(harness, "unstored");
+		const put = harness.stores.tasks.put.bind(harness.stores.tasks);
+		harness.stores.tasks.put = async (task) => {
+			if (
+				task.state.phase === "assigned" &&
+				task.agentStartedAt !== undefined
+			) {
+				throw new Error("temporary database failure");
+			}
+			await put(task);
+		};
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p1", progressRecord("accepted")),
+		);
+		await harness.runner.settled();
+		assert.equal(harness.errors.length, 1);
+		await advance(harness, 10 * DEFAULT_TASKS_CONFIG.startWindowMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+		harness.stores.tasks.put = put;
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p2", progressRecord("completed")),
+		);
+		await harness.runner.settled();
+		assert.equal(harness.errors.length, 1);
+		assert.equal(harness.spaces.phaseOf(taskId), "completed");
+		assert.ok((await harness.stores.tasks.get(taskId))?.agentStartedAt);
+	});
+
 	test("after a restart an agent that has not started gets a full start window again", async () => {
 		const first = await seededHarness();
 		const taskId = await assignedToTaxiOne(first, "restart");
