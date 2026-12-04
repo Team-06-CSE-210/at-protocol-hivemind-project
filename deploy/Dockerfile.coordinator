@@ -1,0 +1,20 @@
+# The coordinator as the demo deployment runs it (docker-compose.yml). Built from the repository
+# root: docker compose build coordinator
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build && npm prune --omit=dev
+
+FROM node:24-bookworm-slim
+WORKDIR /app
+# main.js reads the space policies relative to the working directory (POLICY_FOLDER)
+COPY --from=build /app/package.json ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/core/protocol/type_definition/policy_types ./core/protocol/type_definition/policy_types
+RUN mkdir -p /data && chown node:node /data
+USER node
+EXPOSE 2590
+CMD ["node", "dist/core/coordinator/main.js", "--config", "/config/hivemind.json"]

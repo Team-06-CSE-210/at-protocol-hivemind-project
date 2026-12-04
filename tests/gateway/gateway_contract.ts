@@ -8,6 +8,7 @@ import {
 	type AtprotoGateway,
 	type RecordChange,
 	SpaceAccessDeniedError,
+	SpaceAlreadyExistsError,
 	type SpaceAuthority,
 	type SpacePolicy,
 } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
@@ -155,6 +156,16 @@ export function runGatewayContract(
 			assert.equal(space, taskSpaceRef(coordinator.did, taskId));
 		});
 
+		test("creating an existing space rejects with SpaceAlreadyExistsError", async () => {
+			const taskId = createTaskId();
+			const policy = await loadPolicy("task.json", coordinator.did);
+			await authority.createSpace(SPACE_TYPES.task, taskId, policy);
+			await assert.rejects(
+				authority.createSpace(SPACE_TYPES.task, taskId, policy),
+				SpaceAlreadyExistsError,
+			);
+		});
+
 		test("members and the authority see each other's records, with authors", async () => {
 			const space = await createTaskSpace();
 
@@ -192,6 +203,46 @@ export function runGatewayContract(
 				assert.equal(selectionAtCoordinator?.action, "create");
 				assert.deepEqual(selectionAtCoordinator?.record, selection("opt-1"));
 			});
+		});
+
+		test("watchSpace resolves once the records already in the space reached onChange", async () => {
+			const space = await createTaskSpace();
+			await coordinator.putSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"self",
+				taskState("collecting"),
+			);
+			await rider.putSpaceRecord(
+				space,
+				"com.hivemind-network.requester.selection",
+				"self",
+				selection("opt-1"),
+			);
+
+			// No waiting after the watch resolves: the replay of both writers is already there
+			const { changes } = await watch(rider, space);
+			assert.deepEqual(
+				changes
+					.map(({ action, author, collection }) => ({
+						action,
+						author,
+						collection,
+					}))
+					.sort((one, other) => one.collection.localeCompare(other.collection)),
+				[
+					{
+						action: "create",
+						author: coordinator.did,
+						collection: "com.hivemind-network.coordinator.taskState",
+					},
+					{
+						action: "create",
+						author: rider.did,
+						collection: "com.hivemind-network.requester.selection",
+					},
+				],
+			);
 		});
 
 		test("non-members cannot follow a space", async () => {
@@ -269,6 +320,42 @@ export function runGatewayContract(
 			assert.deepEqual(created.record, selection("opt-1"));
 			assert.deepEqual(updated.record, selection("opt-2"));
 			assert.equal(deleted.record, undefined);
+		});
+
+		test("deleting a record that is not there succeeds and reaches nobody", async () => {
+			const space = await createTaskSpace();
+			const atRider = await watch(rider, space);
+
+			// Never written, then written and deleted twice: a repeated delete changes nothing
+			await coordinator.deleteSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"never",
+			);
+			await coordinator.putSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"self",
+				taskState("collecting"),
+			);
+			await eventually(() => assert.equal(atRider.changes.length, 1));
+			await coordinator.deleteSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"self",
+			);
+			await eventually(() => assert.equal(atRider.changes.length, 2));
+			await coordinator.deleteSpaceRecord(
+				space,
+				"com.hivemind-network.coordinator.taskState",
+				"self",
+			);
+			await world.settle();
+
+			assert.deepEqual(
+				atRider.changes.map(({ action, rkey }) => `${action} ${rkey}`),
+				["create self", "delete self"],
+			);
 		});
 
 		test("stop() ends deliveries", async () => {

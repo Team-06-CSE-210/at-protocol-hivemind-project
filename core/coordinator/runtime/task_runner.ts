@@ -9,12 +9,17 @@ import type {
 	CoordinatorStores,
 	TaskRecord,
 } from "../../protocol/interfaces/internal/stores.js";
+import {
+	isEndPhase,
+	type TaskPhase,
+} from "../../protocol/interfaces/internal/task_phases.js";
 import type {
 	AgentOffer,
 	Assignment,
 	Did,
 	Nsid,
 	OfferOption,
+	RankedOption,
 	RequesterRequest,
 	TaskId,
 	TaskState,
@@ -36,12 +41,10 @@ import {
 import {
 	canChangePhase,
 	everyEligibleAgentAnswered,
-	isEndPhase,
 	phaseAfterCollection,
 	respondBy,
 	retryDelayMs,
 	selectBy,
-	type TaskPhase,
 } from "../library/task_rules.js";
 import { agentMayReadFeed, requesterMayPostIntoFeed } from "./access_checks.js";
 import type { BillingRuntime } from "./billing.js";
@@ -82,6 +85,9 @@ export interface TaskRunnerDependencies {
 interface RunningTask {
 	cancelTimer?: () => void;
 	stopWatching?: () => void;
+	// When this process began to follow the task space: its first sync has delivered every
+	// record written before, progress included (ADR-010)
+	followedAt?: number;
 }
 
 // A task whose writes failed: how often so far, and the timer of the next attempt
@@ -90,11 +96,21 @@ interface PendingRetry {
 	cancel?: () => void;
 }
 
+interface PendingOfferChange extends PendingRetry {
+	change: RecordChange;
+	arrival: number;
+	answerKey?: string;
+	// When the change arrived, in ms; it can only matter for maxAnswerWindowMs after that
+	arrivedAt: number;
+}
+
 type StoredOffer = TaskRecord["offers"][number];
 
-const REQUEST_COLLECTION = "com.hivemind-network.requester.request";
-const SELECTION_COLLECTION = "com.hivemind-network.requester.selection";
-const PROGRESS_COLLECTION = "com.hivemind-network.agent.progress";
+// Record names from the generated lexicon code
+const REQUEST_COLLECTION = hivemind.requester.request.$nsid;
+const OFFER_COLLECTION = hivemind.agent.offer.$nsid;
+const SELECTION_COLLECTION = hivemind.requester.selection.$nsid;
+const PROGRESS_COLLECTION = hivemind.agent.progress.$nsid;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Task Runner
@@ -106,6 +122,15 @@ export class TaskRunner {
 	private readonly running = new Map<TaskId, RunningTask>();
 	// Tasks whose writes are tried again; kept apart from running, as ended tasks may need it too
 	private readonly retries = new Map<TaskId, PendingRetry>();
+	private readonly offerChanges = new Map<string, PendingOfferChange>();
+	// The latest arrival per "agent taskId", independent of whether an answer reached storage
+	// successfully. Kept only while a change of that agent and task is pending, so the map does not
+	// grow with every answer the coordinator has received
+	private readonly latestOfferArrival = new Map<string, number>();
+	private nextOfferArrival = 0;
+	// The task each agent is assigned to, until that task ends: an agent holds at most one active
+	// task (ADR-008). Rebuilt from the stored tasks at start
+	private readonly activeTaskOfAgent = new Map<Did, TaskId>();
 	// Queues by task ID, and by "author collection rkey" for intake records
 	private readonly queues = new Map<string, Promise<void>>();
 	private readonly stopIntakes: Array<() => void> = [];
@@ -127,8 +152,16 @@ export class TaskRunner {
 		const { stores, spaces } = this.dependencies;
 
 		// 1. Resume tasks with work left first, so intake records already handled find their task.
+		//    Agents that hold an assigned task count as occupied before anything is assigned.
 		//    A task that fails to resume is tried again on its own; the others go on
-		for (const task of await stores.tasks.listOpen()) {
+		const openTasks = await stores.tasks.listOpen();
+		for (const task of openTasks) {
+			const { phase, assignedAgent } = task.state;
+			if (phase === "assigned" && assignedAgent !== undefined) {
+				this.activeTaskOfAgent.set(assignedAgent, task.taskId);
+			}
+		}
+		for (const task of openTasks) {
 			await this.enqueue(task.taskId, () => this.resume(task.taskId));
 		}
 
@@ -164,6 +197,13 @@ export class TaskRunner {
 			retry.cancel?.();
 		}
 		this.retries.clear();
+		for (const pending of this.offerChanges.values()) {
+			pending.cancel?.();
+		}
+		this.offerChanges.clear();
+		this.latestOfferArrival.clear();
+		// start() rebuilds them from the stored tasks
+		this.activeTaskOfAgent.clear();
 		await Promise.allSettled([...this.queues.values()]);
 	}
 
@@ -217,40 +257,169 @@ export class TaskRunner {
 	}
 
 	async handleOfferChange(change: RecordChange): Promise<void> {
-		const { author, collection, rkey } = change;
-		await this.enqueue(recordKey(change), async () => {
-			// A deleted offer is withdrawn
-			if (change.action === "delete" || change.record === undefined) {
-				const task = await this.dependencies.stores.tasks.findByRecord(
-					author,
-					collection,
-					rkey,
-				);
-				if (task !== undefined) {
-					await this.enqueue(task.taskId, () =>
-						this.withdrawOffer(task.taskId, author, rkey),
-					);
-				}
-				return;
-			}
+		if (this.stopped || change.collection !== OFFER_COLLECTION) {
+			return;
+		}
+		const key = recordKey(change);
+		const replaced = this.offerChanges.get(key);
+		replaced?.cancel?.();
+		const pending: PendingOfferChange = {
+			change: structuredClone(change),
+			failedAttempts: 0,
+			arrival: ++this.nextOfferArrival,
+			arrivedAt: this.dependencies.clock.now().getTime(),
+		};
+		if (change.action !== "delete") {
 			const parsed = hivemind.agent.offer.main.safeParse(change.record);
-			if (!parsed.success) {
+			if (parsed.success) {
+				pending.answerKey = `${change.author} ${parsed.value.taskId}`;
+				this.latestOfferArrival.set(pending.answerKey, pending.arrival);
+			}
+		}
+		this.offerChanges.set(key, pending);
+		this.forgetArrivalIfUnused(replaced?.answerKey);
+		await this.processOfferChange(key, pending);
+	}
+
+	// Retry through the record and task queues, so deadlines and newer answers can supersede work
+	private async processOfferChange(
+		key: string,
+		pending: PendingOfferChange,
+	): Promise<void> {
+		await this.enqueue(key, async () => {
+			if (this.stopped || this.offerChanges.get(key) !== pending) {
 				return;
 			}
-			const offer = parsed.value;
-			// An offer record stays with the task it was first written for
-			const linked = await this.dependencies.stores.tasks.findByRecord(
+			if (this.isOfferRetrySuperseded(pending)) {
+				this.forgetOfferChange(key, pending);
+				return;
+			}
+			try {
+				await this.applyOfferChange(key, pending);
+				this.forgetOfferChange(key, pending);
+			} catch (error) {
+				this.onError(error);
+				if (this.stopped || this.offerChanges.get(key) !== pending) {
+					return;
+				}
+				pending.failedAttempts++;
+				// Try again with the delays of ADR-007 while the change can still matter (ADR-009).
+				// Offers and withdrawals only count while their task collects, and a task opened
+				// before the change arrived stops collecting within maxAnswerWindowMs of it; once
+				// the task has stopped collecting, the next attempt does nothing and ends the retries
+				const { clock } = this.dependencies;
+				const retryAt =
+					clock.now().getTime() +
+					retryDelayMs(pending.failedAttempts, this.config);
+				if (retryAt >= pending.arrivedAt + this.config.maxAnswerWindowMs) {
+					this.forgetOfferChange(key, pending);
+					return;
+				}
+				pending.cancel = clock.setTimer(new Date(retryAt), () => {
+					pending.cancel = undefined;
+					void this.processOfferChange(key, pending);
+				});
+			}
+		});
+	}
+
+	// Parse each attempt afresh; only the latest change of this inbox record may reach a task
+	private async applyOfferChange(
+		key: string,
+		pending: PendingOfferChange,
+	): Promise<void> {
+		const change = pending.change;
+		const { author, collection, rkey } = change;
+		// A deleted offer is withdrawn
+		if (change.action === "delete" || change.record === undefined) {
+			const task = await this.dependencies.stores.tasks.findByRecord(
 				author,
 				collection,
 				rkey,
 			);
-			if (linked !== undefined && linked.taskId !== offer.taskId) {
+			if (task !== undefined) {
+				await this.enqueueOfferChange(task.taskId, key, pending, () =>
+					this.withdrawOffer(task.taskId, author, rkey),
+				);
+			}
+			return;
+		}
+		const parsed = hivemind.agent.offer.main.safeParse(change.record);
+		if (!parsed.success) {
+			return;
+		}
+		const offer = parsed.value;
+		// An offer record stays with the task it was first written for
+		const linked = await this.dependencies.stores.tasks.findByRecord(
+			author,
+			collection,
+			rkey,
+		);
+		if (linked !== undefined && linked.taskId !== offer.taskId) {
+			return;
+		}
+		await this.enqueueOfferChange(offer.taskId, key, pending, () =>
+			this.receiveOffer(offer.taskId, { agent: author, rkey, offer }, pending),
+		);
+	}
+
+	// The latest change of its inbox record; a newer change (an update or a deletion) replaces it
+	private isCurrentOfferChange(pending: PendingOfferChange): boolean {
+		return this.offerChanges.get(recordKey(pending.change)) === pending;
+	}
+
+	// Only an answer delivered after this one can supersede its retry for the same agent and task
+	private isOfferRetrySuperseded(pending: PendingOfferChange): boolean {
+		return (
+			pending.failedAttempts > 0 &&
+			pending.answerKey !== undefined &&
+			(this.latestOfferArrival.get(pending.answerKey) ?? pending.arrival) >
+				pending.arrival
+		);
+	}
+
+	// The change is done: applied, superseded or given up. Its arrival stays only while another
+	// pending change of the same agent and task needs it to tell whether that one is superseded
+	private forgetOfferChange(key: string, pending: PendingOfferChange): void {
+		if (this.offerChanges.get(key) === pending) {
+			this.offerChanges.delete(key);
+		}
+		this.forgetArrivalIfUnused(pending.answerKey);
+	}
+
+	private forgetArrivalIfUnused(answerKey: string | undefined): void {
+		if (answerKey === undefined) {
+			return;
+		}
+		for (const pending of this.offerChanges.values()) {
+			if (pending.answerKey === answerKey) {
 				return;
 			}
-			await this.enqueue(offer.taskId, () =>
-				this.receiveOffer(offer.taskId, { agent: author, rkey, offer }),
-			);
+		}
+		this.latestOfferArrival.delete(answerKey);
+	}
+
+	// Return storage failures to the offer retry loop; the general queue reports other task errors
+	private async enqueueOfferChange(
+		taskId: TaskId,
+		key: string,
+		pending: PendingOfferChange,
+		step: () => Promise<void>,
+	): Promise<void> {
+		let failure: { error: unknown } | undefined;
+		await this.enqueue(taskId, async () => {
+			if (this.stopped || this.offerChanges.get(key) !== pending) {
+				return;
+			}
+			try {
+				await step();
+			} catch (error) {
+				failure = { error };
+			}
 		});
+		if (failure) {
+			throw failure.error;
+		}
 	}
 
 	// * * * * * * * * * * * * * * * * * *
@@ -333,6 +502,7 @@ export class TaskRunner {
 	private async receiveOffer(
 		taskId: TaskId,
 		received: StoredOffer,
+		pending: PendingOfferChange,
 	): Promise<void> {
 		const { stores, clock } = this.dependencies;
 		const { agent, offer } = received;
@@ -344,7 +514,7 @@ export class TaskRunner {
 		}
 		if (
 			task.state.respondBy !== undefined &&
-			clock.now() > new Date(task.state.respondBy)
+			clock.now() >= new Date(task.state.respondBy)
 		) {
 			return;
 		}
@@ -358,6 +528,21 @@ export class TaskRunner {
 		if (offer.decision === "accept" && !this.offerFits(task, offer)) {
 			return;
 		}
+		// Eligibility checks can await a store; do not write if the window ended during them
+		if (
+			this.stopped ||
+			(task.state.respondBy !== undefined &&
+				clock.now() >= new Date(task.state.respondBy))
+		) {
+			return;
+		}
+		// A later answer, or the record's deletion, may arrive while eligibility checks await storage
+		if (
+			this.isOfferRetrySuperseded(pending) ||
+			!this.isCurrentOfferChange(pending)
+		) {
+			return;
+		}
 
 		// 4. A new offer from the same agent replaces its earlier one
 		task.offers = [
@@ -366,13 +551,13 @@ export class TaskRunner {
 		];
 		await stores.tasks.put(task);
 
-		// 5. Collection ends early once every eligible agent has answered
+		// 5. Collection ends early once every eligible agent has answered. A change of this record
+		//    that arrived meanwhile is queued behind this one and may withdraw the offer, so wait for it
 		const answeredAgents = new Set(task.offers.map((stored) => stored.agent));
+		const eligibleAgents = await this.eligibleAgents(task);
 		if (
-			everyEligibleAgentAnswered(
-				await this.eligibleAgents(task),
-				answeredAgents,
-			)
+			this.isCurrentOfferChange(pending) &&
+			everyEligibleAgentAnswered(eligibleAgents, answeredAgents)
 		) {
 			await this.endCollection(taskId);
 		}
@@ -421,10 +606,26 @@ export class TaskRunner {
 			task.matchedFeeds.map(() => undefined),
 			module.defaultCriteria,
 		);
-		const ranked =
-			candidates.length === 0
-				? []
-				: await matching.rank(criteria, toRankCandidates(candidates, module));
+		// A ranking that throws (invalid criteria or feature values) ends the task as failed. The
+		// collection timer is already cancelled, so the task would otherwise stay collecting forever.
+		let ranked: RankedOption[] = [];
+		if (candidates.length > 0) {
+			try {
+				ranked = await matching.rank(
+					criteria,
+					toRankCandidates(candidates, module),
+				);
+			} catch (error) {
+				// Store the end phase before calling the error reporter, which may throw. The ranking
+				// error is reported even if storing fails; that error then reaches onError on its own
+				try {
+					await this.finish(task, "failed", "offersNotRankable");
+				} finally {
+					this.onError(error);
+				}
+				return;
+			}
+		}
 		const now = clock.now();
 		const phase = phaseAfterCollection(
 			task.request.selectionMode,
@@ -437,25 +638,23 @@ export class TaskRunner {
 			return;
 		}
 
-		// 3. Auto mode: the best option wins
+		// 3. Auto mode: the best option from an agent that is still free wins
 		const offerByOption = new Map(
 			accepted.map((stored, index) => [optionIdFor(index), stored]),
 		);
 		if (phase === "assigned") {
-			const winner = offerByOption.get(ranked[0].optionId);
-			if (winner === undefined) {
-				await this.finish(task, "noOffers");
-				return;
-			}
-			await this.assign(task, winner);
+			await this.assign(
+				task,
+				ranked.flatMap(({ optionId }) => offerByOption.get(optionId) ?? []),
+			);
 			return;
 		}
 
-		// 4. Choose mode: the requester picks before selectBy
+		// 4. Choose mode: the requester picks before selectBy, among agents that are still free
 		const options: OfferOption[] = [];
 		for (const { optionId, score } of ranked) {
 			const stored = offerByOption.get(optionId);
-			if (stored === undefined) {
+			if (stored === undefined || this.isOccupied(stored.agent, taskId)) {
 				continue;
 			}
 			options.push({
@@ -465,6 +664,10 @@ export class TaskRunner {
 				headline: module.headline(parsedOfferByOption.get(optionId)),
 				terms: offerPayload(stored),
 			});
+		}
+		if (options.length === 0) {
+			await this.finish(task, "noOffers");
+			return;
 		}
 		task.state = {
 			...taskState("awaitingSelection", now),
@@ -478,8 +681,21 @@ export class TaskRunner {
 	// Assignment and end phases
 	// * * * * * * * * * * * * * * * * * *
 
-	private async assign(task: TaskRecord, winner: StoredOffer): Promise<void> {
-		const { signer, clock } = this.dependencies;
+	// Assign the first candidate whose agent is still free; with none free the task ends in noOffers.
+	// The check and the reservation run without an await in between, so two tasks that close at the
+	// same moment cannot both take one agent (ADR-008)
+	private async assign(
+		task: TaskRecord,
+		candidates: StoredOffer[],
+	): Promise<void> {
+		const { signer, clock, stores } = this.dependencies;
+		const winner = candidates.find(({ agent }) =>
+			this.reserveAgent(agent, task.taskId),
+		);
+		if (winner === undefined) {
+			await this.finish(task, "noOffers");
+			return;
+		}
 		const now = clock.now();
 
 		// 1. The signed assignment carries the exact request and the winner's terms
@@ -492,24 +708,70 @@ export class TaskRunner {
 			terms: offerPayload(winner),
 			issuedAt: l.toDatetimeString(now),
 		};
-		const assignment: Assignment = {
-			...unsigned,
-			attestation: await signer.sign(unsigned),
-		};
+		// Nothing is stored yet, so a failed signature frees the agent right away
+		let attestation: Assignment["attestation"];
+		try {
+			attestation = await signer.sign(unsigned);
+		} catch (error) {
+			this.freeAgent(winner.agent, task.taskId);
+			throw error;
+		}
+		const assignment: Assignment = { ...unsigned, attestation };
 
 		// 2. Store and publish: billed once, the winner joins the task space with the assignment.
 		//    The task space watch then waits for its progress
 		task.assignment = assignment;
 		task.state = { ...taskState("assigned", now), assignedAgent: winner.agent };
-		await this.commit(task);
+		try {
+			await this.commit(task);
+		} catch (error) {
+			// Free the agent again only if the assignment is known not to be stored. If that cannot
+			// be read either, it stays reserved until the next start rebuilds the reservations
+			let stored: TaskRecord | undefined;
+			try {
+				stored = await stores.tasks.get(task.taskId);
+			} catch {
+				throw error;
+			}
+			if (stored?.state.assignedAgent !== winner.agent) {
+				this.freeAgent(winner.agent, task.taskId);
+			}
+			throw error;
+		}
 	}
 
-	private async finish(task: TaskRecord, phase: TaskPhase): Promise<void> {
-		// An assigned agent stays named in the end phase
+	// An agent is occupied while another task it is assigned to has not ended
+	private isOccupied(agent: Did, taskId: TaskId): boolean {
+		const activeTask = this.activeTaskOfAgent.get(agent);
+		return activeTask !== undefined && activeTask !== taskId;
+	}
+
+	private reserveAgent(agent: Did, taskId: TaskId): boolean {
+		if (this.isOccupied(agent, taskId)) {
+			return false;
+		}
+		this.activeTaskOfAgent.set(agent, taskId);
+		return true;
+	}
+
+	private freeAgent(agent: Did | undefined, taskId: TaskId): void {
+		if (agent !== undefined && this.activeTaskOfAgent.get(agent) === taskId) {
+			this.activeTaskOfAgent.delete(agent);
+		}
+	}
+
+	// An assigned agent stays named in the end phase; a failure says why (taskState.failureReason),
+	// so readers know whether an agent report is still on its way
+	private async finish(
+		task: TaskRecord,
+		phase: TaskPhase,
+		failureReason?: FailureReason,
+	): Promise<void> {
 		const { assignedAgent } = task.state;
 		task.state = {
 			...taskState(phase, this.dependencies.clock.now()),
 			...(assignedAgent === undefined ? {} : { assignedAgent }),
+			...(failureReason === undefined ? {} : { failureReason }),
 		};
 		await this.commit(task);
 	}
@@ -521,6 +783,15 @@ export class TaskRunner {
 			return;
 		}
 		await this.finish(task, "cancelled");
+	}
+
+	// The assigned agent reported nothing within the start window: it crashed, is offline or
+	// refused the assignment. The task fails and the agent is free again (ADR-010)
+	private async failUnstarted(taskId: TaskId): Promise<void> {
+		const task = await this.dependencies.stores.tasks.get(taskId);
+		if (task?.state.phase === "assigned" && task.agentStartedAt === undefined) {
+			await this.finish(task, "failed", "agentDidNotStart");
+		}
 	}
 
 	private async expire(taskId: TaskId): Promise<void> {
@@ -561,13 +832,26 @@ export class TaskRunner {
 			if (!parsed.success || deadlinePassed) {
 				return;
 			}
-			const option = task.state.options?.find(
+			const options = task.state.options ?? [];
+			const chosen = options.find(
 				({ optionId }) => optionId === parsed.value.optionId,
 			);
-			const winner = task.offers.find(({ agent }) => agent === option?.agent);
-			if (winner !== undefined) {
-				await this.assign(task, winner);
+			if (chosen === undefined) {
+				return;
 			}
+			// If the chosen agent took another task meanwhile, the next free option in ranked
+			// order is assigned instead
+			const ordered = [
+				chosen,
+				...options.filter((option) => option !== chosen),
+			];
+			await this.assign(
+				task,
+				ordered.flatMap(
+					(option) =>
+						task.offers.find(({ agent }) => agent === option.agent) ?? [],
+				),
+			);
 			return;
 		}
 
@@ -581,12 +865,25 @@ export class TaskRunner {
 			if (!parsed.success) {
 				return;
 			}
+			// The first progress shows the agent took the task: its start deadline no longer applies,
+			// even if storing the mark fails. Stored without publishing, since the state the spaces
+			// show does not change; a failed store is reported, and the next write of the task (its
+			// next progress or its end) stores the mark with it
+			if (task.agentStartedAt === undefined) {
+				task.agentStartedAt = l.toDatetimeString(this.dependencies.clock.now());
+				this.cancelTimer(task.taskId);
+				try {
+					await this.dependencies.stores.tasks.put(task);
+				} catch (error) {
+					this.onError(error);
+				}
+			}
 			const { status } = parsed.value;
 			if (status === "completed") {
 				await this.finish(task, "completed");
 			}
 			if (status === "failed") {
-				await this.finish(task, "failed");
+				await this.finish(task, "failed", "agentReported");
 			}
 		}
 		// Everything else in the task space is the coordinator's own or written by the wrong role
@@ -622,6 +919,7 @@ export class TaskRunner {
 		await this.dependencies.stores.tasks.put(task);
 		if (isEndPhase(task.state.phase)) {
 			this.release(task.taskId);
+			this.freeAgent(task.state.assignedAgent, task.taskId);
 		} else {
 			this.armTimer(task);
 		}
@@ -752,6 +1050,12 @@ export class TaskRunner {
 			return;
 		}
 		runningTask.stopWatching = stopWatching;
+		// The progress of the first sync is queued for this task now: an unstarted agent's start
+		// window can count from here
+		runningTask.followedAt = this.dependencies.clock.now().getTime();
+		if (task.state.phase === "assigned" && task.agentStartedAt === undefined) {
+			this.armTimer(task);
+		}
 	}
 
 	// Arms the current phase's deadline; nothing once the runner has stopped
@@ -769,21 +1073,58 @@ export class TaskRunner {
 		if (phase === "collecting" && collectionDeadline !== undefined) {
 			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
 				new Date(collectionDeadline),
-				() => {
-					this.enqueue(taskId, () => this.endCollection(taskId)).catch(
-						this.onError,
-					);
-				},
+				() => this.runDeadline(taskId, () => this.endCollection(taskId)),
 			);
 		}
 		if (phase === "awaitingSelection" && selectionDeadline !== undefined) {
 			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
 				new Date(selectionDeadline),
-				() => {
-					this.enqueue(taskId, () => this.expire(taskId)).catch(this.onError);
-				},
+				() => this.runDeadline(taskId, () => this.expire(taskId)),
 			);
 		}
+		// The assigned agent's first progress, counted from the assignment, or after a restart from
+		// when this process follows the task space again: its progress written meanwhile is then
+		// queued ahead of the deadline. No deadline before the space is followed
+		const followedAt = this.running.get(taskId)?.followedAt;
+		if (
+			phase === "assigned" &&
+			task.agentStartedAt === undefined &&
+			followedAt !== undefined
+		) {
+			const startDeadline =
+				Math.max(Date.parse(task.state.updatedAt), followedAt) +
+				this.config.startWindowMs;
+			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
+				new Date(startDeadline),
+				() => this.runDeadline(taskId, () => this.failUnstarted(taskId)),
+			);
+		}
+	}
+
+	// A deadline's change of phase. Its timer fires once, so a failure (the database, say) is
+	// reported and the change tried again with the delays of failed writes. Each change checks the
+	// phase first, so once the task moved on, a retry finds nothing to do; a new deadline cancels it
+	private runDeadline(
+		taskId: TaskId,
+		change: () => Promise<void>,
+		failedAttempts = 0,
+	): void {
+		this.enqueue(taskId, async () => {
+			try {
+				await change();
+			} catch (error) {
+				this.onError(error);
+				if (this.stopped || !this.running.has(taskId)) {
+					return;
+				}
+				const { clock } = this.dependencies;
+				const attempts = failedAttempts + 1;
+				this.runningTask(taskId).cancelTimer = clock.setTimer(
+					new Date(clock.now().getTime() + retryDelayMs(attempts, this.config)),
+					() => this.runDeadline(taskId, change, attempts),
+				);
+			}
+		}).catch(this.onError);
 	}
 
 	private cancelTimer(taskId: TaskId): void {
@@ -887,6 +1228,9 @@ export class TaskRunner {
 }
 
 // A task state without options or deadlines; callers add what the phase needs
+// Why the coordinator ended a task as failed (taskState.failureReason)
+type FailureReason = "agentReported" | "agentDidNotStart" | "offersNotRankable";
+
 function taskState(phase: TaskPhase, at: Date): TaskState {
 	return {
 		$type: "com.hivemind-network.coordinator.taskState",

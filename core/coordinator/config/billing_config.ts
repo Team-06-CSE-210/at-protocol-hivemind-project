@@ -11,6 +11,9 @@ export interface BillingConfig {
 	// Fee per 1,000 assignments above the included ones, in minor units. Counted per 1,000
 	// because a single assignment costs a fraction of a cent and amounts stay integers.
 	readonly feePerThousandExtraAssignmentsMinor: number;
+	// Operators wait for their first payment before they are active. False for a deployment
+	// without the payment service (services/payment_service/, later), such as the demo's
+	readonly paymentRequired: boolean;
 }
 
 // Prototype pricing (architecture doc): $9.00 per agent and month, 1,000 assignments included,
@@ -20,4 +23,5 @@ export const DEFAULT_BILLING_CONFIG: BillingConfig = {
 	monthlyFeePerAgentMinor: 900,
 	includedAssignmentsPerAgent: 1_000,
 	feePerThousandExtraAssignmentsMinor: 200,
+	paymentRequired: true,
 };

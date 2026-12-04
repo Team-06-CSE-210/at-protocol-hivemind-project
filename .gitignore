@@ -46,3 +46,13 @@ pnpm-debug.log*
 .Trashes
 .VolumeIcon.icns
 .com.apple.timemachine.donotpresent
+
+# Generated contracts
+/protocol/generated
+
+# The demo deployment's filled-in copies and data (deploy/_deploy.md)
+deploy/pds.env
+deploy/coordinator.env
+deploy/hivemind.json
+deploy/data/
+deploy/backup/

@@ -1,0 +1,14 @@
+# What the coordinator's image (deploy/Dockerfile.coordinator) does not need
+.git
+node_modules
+dist
+core/protocol/generated
+view
+data
+deploy/data
+deploy/*.env
+deploy/.env
+deploy/hivemind.json
+.env
+*.sqlite
+*.sqlite-*

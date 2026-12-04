@@ -4,7 +4,6 @@ import type {
 } from "@atproto/api";
 import type { AtUri, Did, Nsid, SpaceRef, TypedObject } from "./types.js";
 
-
 // The only way our Hivemind Application direclty interfaces with atproto
 
 // Contains TWO main implementations: one for real atproto PDSes and one in-memory variant for local tests
@@ -23,7 +22,7 @@ export interface AtprotoGateway {
 
 	// * * * * * * * * * * * * * * * * * *
 	// PDS Interaction
-	// * * * * * * * * * * * * * * * * * * 
+	// * * * * * * * * * * * * * * * * * *
 
 	// Write or replace record on the account repo (PDS)
 	putRecord(
@@ -33,19 +32,14 @@ export interface AtprotoGateway {
 	): Promise<AtUri>;
 
 	// Delete record from an account repo (PDS)
-	deleteRecord(
-		collection: Nsid, 
-		rkey: string
-	): Promise<void>;
+	deleteRecord(collection: Nsid, rkey: string): Promise<void>;
 
 	// read record from a profile (user or agent)
-	getRecord(
-		uri: AtUri
-	): Promise<TypedObject | undefined>;
+	getRecord(uri: AtUri): Promise<TypedObject | undefined>;
 
 	// * * * * * * * * * * * * * * * * * *
 	// Space Interaction
-	// * * * * * * * * * * * * * * * * * * 
+	// * * * * * * * * * * * * * * * * * *
 
 	// Create or replace a record on the account's repo inside an atproto space
 	putSpaceRecord(
@@ -56,6 +50,7 @@ export interface AtprotoGateway {
 	): Promise<void>;
 
 	// Delete a record from a space
+	// -> deleting a record that is not there succeeds and reaches no watcher
 	deleteSpaceRecord(
 		space: SpaceRef,
 		collection: Nsid,
@@ -63,9 +58,13 @@ export interface AtprotoGateway {
 	): Promise<void>;
 
 	// Following a space -> onChange called for every record already in it
+	// -> resolves once that first sync has reached onChange, so the caller knows the space's
+	//    current records right after awaiting it
+	// -> exception: with a revision store (PdsGatewayOptions.revisionStore), a writer synced
+	//    before a restart resumes from its stored revision, so its older records are not replayed
 	// -> later changes arrive in order per writer (not across writers); if a record changes
 	//    several times between two syncs, only its latest state may arrive
-	// -> returns SpaceAccessDeniedError if account may not read the space
+	// -> rejects with SpaceAccessDeniedError if the account may not read the space
 	// -> this method is used for notifying an agent that it did not win a task
 	// Further error msg deliverable by an authority: UserNotAuthorized, NotAuthorized, SpaceNotFound
 	watchSpace(
@@ -80,11 +79,7 @@ export interface AtprotoGateway {
 	): Promise<() => void>;
 
 	// Call XRPC procedure on a service (e.g. the coordinator) with service auth for this account
-	callProcedure(
-		service: Did, 
-		method: Nsid, 
-		input: unknown
-	): Promise<unknown>;
+	callProcedure(service: Did, method: Nsid, input: unknown): Promise<unknown>;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -106,16 +101,16 @@ export type SpacePolicy =
 
 // Space administration. Only the coordinator has one, as the authority of every Hivemind space.
 export interface SpaceAuthority {
-
 	// Create a space under the coordinator's DID; the policy comes from type_definition/policy_types/.
+	// -> rejects with SpaceAlreadyExistsError if the space exists (a retry after a successful call)
 	createSpace(
 		spaceType: Nsid,
 		spaceKey: string,
 		policy: SpacePolicy,
 	): Promise<SpaceRef>;
 
-	// Add Member to a Memberspace (only works for this type) -> Used for task spaces. 
-	// Managed spaces have no member list; the PDS answers PolicyMismatch. 
+	// Add Member to a Memberspace (only works for this type) -> Used for task spaces.
+	// Managed spaces have no member list; the PDS answers PolicyMismatch.
 	putMember(
 		space: SpaceRef,
 		member: Did,
@@ -141,3 +136,7 @@ export interface RecordChange {
 }
 
 export class SpaceAccessDeniedError extends Error {}
+
+// createSpace for a space that exists. Both gateways throw it, so callers need not know how a
+// PDS or the in-memory network reports it.
+export class SpaceAlreadyExistsError extends Error {}
