@@ -82,6 +82,14 @@ try {
 	if ((error as { error?: string }).error !== "AuthenticationRequired") {
 		throw error;
 	}
+	// Without --pds-data the token comes by mail, to the address the account is created with; a
+	// later run logs in and cannot change it, so a made-up default would lose every token
+	const email = flags.get("--email");
+	if (pdsData === undefined && email === undefined) {
+		throw new Error(
+			`Creating ${identity.accountIdentifier} for a mailed token needs --email <address>, where the PDS sends it. ${USAGE}`,
+		);
+	}
 	const { data } = await agent.com.atproto.server.describeServer();
 	const [inviteCode] = data.inviteCodeRequired
 		? await createInviteCodes(identity.pdsUrl, DEFAULT_PDS_CONFIG, {
@@ -91,7 +99,7 @@ try {
 		: [undefined];
 	await agent.createAccount({
 		handle: identity.accountIdentifier,
-		email: flags.get("--email") ?? "coordinator@example.com",
+		email: email ?? "coordinator@example.com",
 		password: accountPassword,
 		inviteCode,
 	});
