@@ -1,0 +1,19 @@
+# The demo map (view/) as the demo deployment runs it (docker-compose.yml). Built from the
+# repository root: docker compose build view. The event stream URL is inlined at build time.
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+COPY view/package.json view/package-lock.json view/
+RUN cd view && npm ci --no-audit --no-fund
+COPY view view
+COPY demo/autonomous_taxi/demo_events.ts demo/autonomous_taxi/demo_events.ts
+ARG NEXT_PUBLIC_DEMO_EVENTS_URL
+ENV NEXT_PUBLIC_DEMO_EVENTS_URL=$NEXT_PUBLIC_DEMO_EVENTS_URL NEXT_TELEMETRY_DISABLED=1
+RUN cd view && npm run build && npm prune --omit=dev
+
+FROM node:24-bookworm-slim
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+WORKDIR /app/view
+COPY --from=build /app/view ./
+USER node
+EXPOSE 3000
+CMD ["node_modules/.bin/next", "start", "-p", "3000"]
