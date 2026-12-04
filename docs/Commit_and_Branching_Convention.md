@@ -85,4 +85,4 @@ Guidelines:
 - [ ] Relevant checks pass (`npm run typecheck`, `npm run check`, and any applicable tests).
 - [ ] At least one teammate reviews the PR before merge, subject to the team's agreed review policy.
 
-**Note:** `npm test` runs the full suite (`tests/_tests.md`), and CI runs `npm run check` and `npm test` on every pull request (`.github/workflows/ci.yml`). Branch protection and mandatory review settings must be configured separately on GitHub; this document alone does not enforce them.
+**Note:** `npm test` runs the full suite (`tests/_tests.md`), and CI runs `npm run check` and `npm test` on pull requests into `develop` or `main` and on pushes to them (`.github/workflows/ci.yml`). A pull request into another branch gets no CI run; run the checks locally. Branch protection and mandatory review settings must be configured separately on GitHub; this document alone does not enforce them.

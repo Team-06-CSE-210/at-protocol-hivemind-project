@@ -11,7 +11,7 @@ How to run Hivemind on a server with a domain, so the taxi demo runs on a real n
 | `coordinator.env.example` | The coordinator's two secrets, empty. |
 | `hivemind.example.json` | The deployment's config: the coordinator's (`main.js --config`) and the demo's (`demo.handleDomain`). Not secret. |
 
-The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `coordinator.env`, `hivemind.json`) and `data/` stay out of git (`.gitignore`).
+The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `coordinator.env`, `hivemind.json`), `data/` and `backup/` stay out of git (`.gitignore`).
 
 ## What is different from production
 
@@ -106,13 +106,13 @@ The answer names the PDS's version. The repository's packages use `0.0.0-spaces-
 This creates the account (with an invite code from the PDS admin) and publishes its two DID entries. The PLC operation needs the token the PDS would mail to the account; the script reads it from the PDS's data folder.
 
 ```
-set -a; . ./pds.env; set +a
+export PDS_ADMIN_PASSWORD="$(sed -n 's/^PDS_ADMIN_PASSWORD=//p' pds.env)"
 ```
 ```
 docker compose run --rm --no-deps --user root -e PDS_ADMIN_PASSWORD -v "$PWD/data/pds:/pds" coordinator node dist/scripts/set_up_coordinator.js --config /config/hivemind.json --pds-data /pds
 ```
 
-It runs as root only to read the PDS's database, which the PDS container owns. It ends with the coordinator's DID and its two entries. Running it again changes nothing once both are published; after a new attestation key or service URL it publishes them again.
+This takes only the admin password from `pds.env`. Loading the whole file into the shell would also export its `PDS_HOSTNAME`, which overrides the one in `.env` for every later `docker compose` command in this shell. The script runs as root only to read the PDS's database, which the PDS container owns. It ends with the coordinator's DID and its two entries. Running it again changes nothing once both are published; after a new attestation key or service URL it publishes them again.
 
 ## 8. Start the coordinator
 
@@ -127,7 +127,7 @@ The log ends with `Coordinator did:plc:... listening on port 2590`. A coordinato
 
 ## 9. An invite code for the demo accounts
 
-The PDS requires invite codes. One code with enough uses covers every demo account (seven for the scenario):
+The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the scenario (zone owner, operator, three taxis, rider). Ten leave room for a larger fleet:
 
 ```
 curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 10}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
@@ -138,8 +138,8 @@ Run it in the shell of step 7, which has `PDS_ADMIN_PASSWORD`. Keep the code for
 ## 10. Run the demo against the deployment (your machine)
 
 1. Copy the server's `deploy/hivemind.json` to the same place in your clone. It holds no secrets.
-2. In your `.env`, set `HIVEMIND_DEMO_PASSWORD` (a password for the demo accounts, your choice) and `HIVEMIND_DEMO_INVITE_CODE` (step 9). For the protocol log, also set `HIVEMIND_ACCOUNT_PASSWORD` to the coordinator's password; without it the demo shows only its own calls.
-3. The acceptance check: one ride, without the map. Exit code 0 means it completed without a broken protocol rule.
+2. In your `.env`, set `HIVEMIND_DEMO_PASSWORD` (a password for the demo accounts, your choice), `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's password, from `coordinator.env`). The last one lets the demo read the protocol log; without it the demo shows only its own calls and cannot check the protocol.
+3. The acceptance check: one ride, without the map. Exit code 0 means it completed and the protocol log shows no broken rule; 2 means it completed, but the protocol was not checked (no `HIVEMIND_ACCOUNT_PASSWORD`, or the log did not show the ride's end in time).
    ```
    npm run demo -- --network deploy/hivemind.json --headless
    ```
@@ -151,4 +151,14 @@ The first run creates the accounts; later runs log in to them. Earlier rides sta
 
 - Stop: `docker compose down` (the data stays in `data/pds` and the `coordinator-data` volume).
 - Update after a merge: `git pull`, then `docker compose build coordinator` and `docker compose up -d coordinator`.
-- Back up `data/pds` and the secrets files. Losing `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` means losing control of every DID the PDS created.
+- Back up the secrets files, `data/pds` and the coordinator's database (registrations, feed members, tasks), which lives in the `coordinator-data` volume. Stop both first, so the SQLite files are consistent, then copy them into `backup/` (as root, since the containers own the files):
+  ```
+  docker compose stop coordinator pds
+  ```
+  ```
+  docker compose run --rm --no-deps --user root -v "$PWD/data/pds:/pds:ro" -v "$PWD/backup:/backup" coordinator sh -c "cp -a /pds /backup/pds && cp -a /data /backup/coordinator-data"
+  ```
+  ```
+  docker compose start pds coordinator
+  ```
+  Losing `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` means losing control of every DID the PDS created.
