@@ -1,17 +1,21 @@
 # Deploying the demo
 
-How to run Hivemind on a server with a domain, so the taxi demo runs on a real network: the Hivemind PDS on the Spaces alpha, the coordinator, and HTTPS in front of both. The demo itself then runs from any machine with `npm run demo -- --network deploy/hivemind.json`.
+How to run Hivemind on a server with a domain, so the taxi demo runs on a real network: the Hivemind PDS on the Spaces alpha, the coordinator, the demo with its map behind a password, and HTTPS in front of all of them. The demo can also run from any machine with `npm run demo -- --network deploy/hivemind.json`. Once the server is set up, every push to `develop` that passes CI deploys itself (Continuous deployment, below).
 
 | File | What it is |
 | --- | --- |
-| `docker-compose.yml` | The three services: `caddy` (HTTPS), `pds` (the atproto image the team checked with `spacesAlpha`, pinned by digest), `coordinator` (built from this repository). |
-| `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand) and the coordinator. |
-| `Dockerfile.coordinator` | The coordinator's image: builds the repository, keeps only what `main.js` needs. |
+| `docker-compose.yml` | The five services: `caddy` (HTTPS), `pds`, `coordinator`, `demo` (the demo runner) and `view` (its map), all but Caddy built from this repository. |
+| `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, and the demo behind a password. |
+| `Dockerfile.pds`, `pds_server.mjs` | The PDS's image: `@atproto/pds` from the lockfile, so it speaks the same Spaces alpha as the coordinator (ADR-001). The published atproto images speak a different Spaces API, and the coordinator fails against them. |
+| `Dockerfile.coordinator` | The coordinator's image: builds the repository, keeps only what `main.js` needs. The demo runner uses it too. |
+| `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
+| `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
 | `.env.example` | Host names and the certificate contact, for `docker compose`. Not secret. |
 | `coordinator.env.example` | The coordinator's two secrets, empty. |
+| `demo.env.example` | The demo runner's three secrets, empty. |
 | `hivemind.example.json` | The deployment's config: the coordinator's (`main.js --config`) and the demo's (`demo.handleDomain`). Not secret. |
 
-The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `coordinator.env`, `hivemind.json`), `data/` and `backup/` stay out of git (`.gitignore`).
+The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `coordinator.env`, `demo.env`, `demo-access.txt`, `hivemind.json`), `data/` and `backup/` stay out of git (`.gitignore`).
 
 ## What is different from production
 
@@ -29,13 +33,16 @@ Steps 1 to 9 run on the server, in the repository's `deploy/` folder; step 10 ru
 
 ## 1. DNS
 
-Point three names at the server's IP address (A records, and AAAA records if it has IPv6):
+Point four names at the server's IP address (A records, and AAAA records if it has IPv6):
 
 | Name | Why |
 | --- | --- |
 | `pds.example.org` | the PDS |
 | `*.pds.example.org` | the handles of its accounts, e.g. `demo-rider.pds.example.org` |
 | `coordinator.example.org` | the coordinator's XRPC server, where the PDS asks who may write to a space |
+| `demo.example.org` | the demo's map and its event stream |
+
+Some DNS providers refuse the wildcard. The demo works without it: the PDS resolves its own accounts' handles. Only apps outside this server cannot verify them.
 
 ## 2. Host names
 
@@ -43,7 +50,22 @@ Point three names at the server's IP address (A records, and AAAA records if it 
 cp .env.example .env
 ```
 
-Edit `.env`: `PDS_HOSTNAME`, `COORDINATOR_HOSTNAME`, and `ACME_EMAIL` (Let's Encrypt writes there about expiring certificates).
+Edit `.env`: `PDS_HOSTNAME`, `COORDINATOR_HOSTNAME`, `DEMO_HOSTNAME`, and `ACME_EMAIL` (Let's Encrypt writes there about expiring certificates).
+
+The demo sits behind a password. Choose one, keep it in `demo-access.txt` (only root can read it), and put its hash in `.env` in single quotes:
+
+```
+umask 077; printf "user: hivemind\npassword: %s\n" "$(openssl rand -hex 12)" > demo-access.txt
+```
+```
+echo "DEMO_PASSWORD_HASH='$(docker run --rm caddy:2 caddy hash-password --plaintext "$(sed -n 's/^password: //p' demo-access.txt)")'" >> .env
+```
+
+The demo runner's secrets come in step 11; its file has to exist from the start:
+
+```
+cp demo.env.example demo.env
+```
 
 ## 3. The PDS's secrets
 
@@ -92,6 +114,11 @@ It prints the private key (hex) for `coordinator.env` and, separately, its publi
 
 ## 6. Start the PDS and HTTPS
 
+The PDS runs as uid 1000 and needs its data folder to be its own:
+
+```
+mkdir -p data/pds && chown 1000:1000 data/pds
+```
 ```
 docker compose up -d pds caddy
 ```
@@ -100,6 +127,8 @@ curl https://pds.example.org/xrpc/_health
 ```
 
 The answer names the PDS's version. The repository's packages use `0.0.0-spaces-alpha-20261105160032` (ADR-001); if the PDS reports another version and a later step fails, look here first. The first request can take a few seconds while Caddy gets the certificate.
+
+The script of step 7 runs as root and may leave files in `data/pds` that the PDS cannot open; run the `chown` again after it.
 
 ## 7. Set up the coordinator's account
 
@@ -147,10 +176,53 @@ Run it in the shell of step 7, which has `PDS_ADMIN_PASSWORD`. Keep the code for
 
 The first run creates the accounts; later runs log in to them. Earlier rides stay in the spaces and in the protocol log file, but not on the map.
 
+## 11. Host the demo
+
+Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD` (your choice), `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`, so the map shows the protocol log). Then:
+
+```
+docker compose up -d demo view
+```
+
+Open `https://demo.example.org` with the user and password from `demo-access.txt`. The runner plays one ride, starting when the first map connects, and everyone who opens the map watches the same one. Before showing the demo again, start a new ride:
+
+```
+docker compose restart demo
+```
+
+Wait for `Waiting for the map` in `docker compose logs demo` (about 20 seconds) before opening the page.
+
+## Continuous deployment
+
+Every push to `develop` that passes Check, Build and test, and Build the view runs the job `Deploy to the demo server` (`.github/workflows/ci.yml`). It logs in with a key that may only run `/usr/local/bin/hivemind-deploy` (`ci_deploy.sh`), which:
+
+1. checks that the commit is on `origin/develop` and waits for any deploy still running,
+2. checks the commit out in `/opt/hivemind`, builds the images and restarts what changed (and reloads Caddy if the `Caddyfile` changed),
+3. waits up to three minutes for the PDS and the coordinator to answer over HTTPS and for the map and the runner to run,
+4. if they do not, deploys the previous commit again and fails the job.
+
+Each deploy appends to `/var/log/hivemind-deploy.log` on the server. The repository's checkout on the server belongs to the deploys: local changes to tracked files are lost at the next one. Settings and secrets stay, since git ignores them.
+
+Setting it up, once:
+
+1. Install the script outside the repository, so a commit cannot change how it deploys:
+   ```
+   install -m 755 /opt/hivemind/deploy/ci_deploy.sh /usr/local/bin/hivemind-deploy
+   ```
+   Install it again after it changes.
+2. Make a key for CI, on your machine, without a passphrase:
+   ```
+   ssh-keygen -t ed25519 -N "" -C hivemind-ci-deploy -f hivemind_deploy
+   ```
+3. On the server, allow that key to run the script and nothing else: add a line to `/root/.ssh/authorized_keys` with `restrict,command="/usr/local/bin/hivemind-deploy" ` before the contents of `hivemind_deploy.pub`.
+4. In the repository's GitHub settings, create the environment `demo` and give it three secrets: `DEPLOY_SSH_KEY` (the contents of `hivemind_deploy`), `DEPLOY_HOST` (the server's address) and `DEPLOY_KNOWN_HOSTS` (the output of `ssh-keyscan -t ed25519 <server>`, after checking its fingerprint against the server's). Then delete `hivemind_deploy` from your machine.
+
+To deploy a commit by hand: `hivemind-deploy <full commit hash>` on the server. To deploy from another branch for a test: `DEPLOY_BRANCH=<branch> hivemind-deploy <hash>`.
+
 ## Stop, update, back up
 
 - Stop: `docker compose down` (the data stays in `data/pds` and the `coordinator-data` volume).
-- Update after a merge: `git pull`, then `docker compose build coordinator` and `docker compose up -d coordinator`.
+- Update: a push to `develop` deploys itself (Continuous deployment). By hand: `hivemind-deploy <full commit hash>`.
 - Back up the secrets files, `data/pds` and the coordinator's database (registrations, feed members, tasks), which lives in the `coordinator-data` volume. Stop both first, so the SQLite files are consistent, then copy them into `backup/` (as root, since the containers own the files):
   ```
   docker compose stop coordinator pds

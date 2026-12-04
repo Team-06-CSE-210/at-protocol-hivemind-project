@@ -9,7 +9,13 @@
 }
 
 # The PDS, and the handles of its accounts (<name>.<PDS_HOSTNAME>)
-{$PDS_HOSTNAME}, *.{$PDS_HOSTNAME} {
+# The PDS itself: a regular certificate (its /tls-check approves only the handles of accounts)
+{$PDS_HOSTNAME} {
+	reverse_proxy pds:2583
+}
+
+# The handles of its accounts: certificates on demand, once the PDS confirms the handle
+*.{$PDS_HOSTNAME} {
 	tls {
 		on_demand
 	}
@@ -20,4 +26,19 @@
 # checkUserAccess calls
 {$COORDINATOR_HOSTNAME} {
 	reverse_proxy coordinator:2590
+}
+
+# The demo: the map, and the runner's event stream at /events, behind one password
+{$DEMO_HOSTNAME} {
+	basic_auth {
+		{$DEMO_USER} {$DEMO_PASSWORD_HASH}
+	}
+	handle /events {
+		reverse_proxy demo:8787 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy view:3000
+	}
 }
