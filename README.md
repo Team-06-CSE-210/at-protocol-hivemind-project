@@ -118,12 +118,12 @@ The demo runner plays everyone but the coordinator, each with an account of its 
 4. **The rider.** The rider registers as requester and waits for the ride to start.
 5. **The protocol log.** With the coordinator's password from `.env`, an observer reads every space as the coordinator does and shows each step.
 
-Add `--headless` to run the ride at once without the map: the process ends with the ride, exit code 0 if it completed without a broken protocol rule.
+Add `--headless` to run the ride at once without the map: the process ends with the ride, exit code 0 if it completed and the protocol log shows no broken rule, 2 if it completed but the protocol could not be checked (no coordinator password in `.env`).
 
 ### 8. Open the map (terminal 4)
 
 ```
-cd view && npm install && npm run dev
+cd view && npm ci && npm run dev
 ```
 
 Open http://localhost:3000. The ride starts when the map connects (`view/_view.md`).

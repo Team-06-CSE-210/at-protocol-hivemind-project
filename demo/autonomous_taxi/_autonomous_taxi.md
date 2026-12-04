@@ -17,7 +17,7 @@ One ride end to end (D1, #41), shown on the map in `view/` (D2, #21). `npm run d
 ## Running it
 
 1. `npm run demo` builds and starts the network, then waits for the map.
-2. In a second terminal, start the map: `cd view && npm install && npm run dev`, and open http://localhost:3000 (`view/_view.md`).
+2. In a second terminal, start the map: `cd view && npm ci && npm run dev`, and open http://localhost:3000 (`view/_view.md`).
 3. The ride starts when the map connects. With `timeScale` 10 it takes about two minutes.
 
 | Option (`npm run demo -- …`) | What it does |
@@ -25,16 +25,16 @@ One ride end to end (D1, #41), shown on the map in `view/` (D2, #21). `npm run d
 | `--network memory` | The default: everything in this process, on the in-memory network |
 | `--network local` | The local PDS (`npm run pds:local`) and the coordinator started with `npm run coordinator -- --local` (README, steps 5 to 11) |
 | `--network <file>` | A deployed PDS and coordinator, from the deployment's config file (`deploy/hivemind.json`, `deploy/_deploy.md`) |
-| `--headless` | Runs the ride without waiting for a map and ends with it: exit code 0 if the ride completed and the protocol log shows no anomaly, 1 otherwise |
+| `--headless` | Runs the ride without waiting for a map and ends with it: exit code 0 if the ride completed and the protocol log shows no anomaly, 2 if it completed but the protocol log was off or did not show the ride's end in time, 1 otherwise |
 | `--log <file>` | Appends the protocol log to the file as JSON lines, records included (default: `DemoConfig.protocolLogFile`, none) |
 
 The terminal shows every protocol step either way.
 
 On a PDS:
 
-- The demo accounts (`demo-zone-owner`, `demo-operator`, `demo-taxi-1` …, `demo-rider`, each under the PDS's handle domain) log in with `HIVEMIND_DEMO_PASSWORD`; the first run creates them. A PDS that requires invites needs `HIVEMIND_DEMO_INVITE_CODE`, or `PDS_ADMIN_PASSWORD` to make one.
+- The demo accounts (`demo-zone-owner`, `demo-operator`, `demo-taxi-1` …, `demo-rider`, each under the PDS's handle domain) log in with `HIVEMIND_DEMO_PASSWORD`; the first run creates them. A PDS that requires invites needs `HIVEMIND_DEMO_INVITE_CODE`, with one use per account still to be created (six on a fresh PDS: zone owner, operator, three taxis, rider), or `PDS_ADMIN_PASSWORD` to make one.
 - The protocol log needs the coordinator's password (`HIVEMIND_ACCOUNT_PASSWORD`): the observer reads every space with the coordinator's account. Without it the demo shows only its own calls and the ride.
-- Rides from earlier runs are still in the spaces. The observer reads them first; they go to the log file but not onto the map or into the anomaly count.
+- Rides from earlier runs are still in the spaces, and the observer reads them too. They go to the log file; the map and the anomaly count show only this run's ride.
 - The coordinator has no payment service there, so the operator is active when it registers.
 
 ## Protocol log

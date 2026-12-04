@@ -81,7 +81,8 @@ export interface DemoConnection {
 	// Wait between two looks at a space that refuses for now (a feed space being created, a task
 	// space before the assignment)
 	retryMs: number;
-	// Wait until the coordinator has indexed a declared feed, as far as this side can see it
+	// Wait until the coordinator has indexed a declared feed, as far as this side can see it;
+	// rejects with a DemoSetupError once that takes longer than the observer tries a space
 	whenFeedIndexed(feed: AtUri): Promise<void>;
 	// Record an operator's payment, where there is a stand-in for the payment service; a
 	// coordinator on a PDS takes operators without payment (BillingConfig.paymentRequired)
@@ -304,9 +305,34 @@ export async function connectToPds(
 		}),
 		observing: observer !== undefined,
 		retryMs: config.networkRetryMs,
-		// Only the observer can see the feed space; without it the taxis try their feeds again
+		// Only the observer can see the feed space; without it the taxis try their feeds again.
+		// The observer follows a feed once it sees the declaration on the firehose, which it might
+		// miss, so the wait is bounded like the observer's own tries at a space
 		whenFeedIndexed: async (feed) => {
-			await observer?.whenFollowing(await feedSpaceRef(coordinator, feed));
+			if (observer === undefined) {
+				return;
+			}
+			const followed = observer.whenFollowing(
+				await feedSpaceRef(coordinator, feed),
+			);
+			const waitMs = observerConfig.spaceTimeoutMs;
+			let timer: NodeJS.Timeout | undefined;
+			const expired = new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() =>
+						reject(
+							new DemoSetupError(
+								`The coordinator's feed space for ${feed} did not open within ${waitMs / 1000} s. Is the coordinator running on this PDS?`,
+							),
+						),
+					waitMs,
+				);
+			});
+			try {
+				await Promise.race([followed, expired]);
+			} finally {
+				clearTimeout(timer);
+			}
 		},
 		stop: async () => {
 			observer?.stop();
@@ -353,7 +379,8 @@ function isUnknownAccount(error: unknown): boolean {
 
 // The invite code for new demo accounts: from the environment, or a fresh one from the PDS admin
 // if the PDS requires invites and its admin password is at hand. All new accounts share it, so a
-// code from the environment must allow enough uses (one per account, seven for the scenario).
+// code from the environment must allow one use per new account (six for the scenario's zone
+// owner, operator, three taxis and rider).
 async function inviteCodeFor(
 	pdsUrl: string,
 	environment: Readonly<Record<string, string | undefined>>,

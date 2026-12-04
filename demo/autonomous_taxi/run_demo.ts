@@ -172,6 +172,7 @@ async function runRide(
 	scenario: DemoScenario,
 	config: DemoConfig,
 	stream: EventStream,
+	onTask: (taskId: string) => void,
 ): Promise<Ride> {
 	const { pickup, dropoff, passengers, selectionMode } = scenario.rider;
 	// Checked with the ride lexicon here; the SDK checks it again with the task type's module
@@ -185,6 +186,7 @@ async function runRide(
 		l.asUnknown$TypedObject({ ...payload, $type: RIDE_REQUEST_TYPE }),
 		{ selectionMode },
 	);
+	onTask(task.taskId);
 	let ride: Ride = {
 		taskId: task.taskId,
 		selectionMode,
@@ -249,7 +251,15 @@ function hasEnded({ phase, assignedAgent, progress }: Ride): boolean {
 		return false;
 	}
 	const reportedByAgent = phase === "completed" || phase === "failed";
-	return !reportedByAgent || assignedAgent === undefined || progress === phase;
+	// Failed without any progress: the agent never started and the coordinator failed the task
+	// (ADR-010); no report will come
+	const failedUnstarted = phase === "failed" && progress === undefined;
+	return (
+		!reportedByAgent ||
+		assignedAgent === undefined ||
+		progress === phase ||
+		failedUnstarted
+	);
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -283,23 +293,21 @@ async function main(): Promise<void> {
 		stream.send({ type: "step", step });
 	};
 	// Every entry of the protocol log: into the file as it is, onto the maps in words
-	// On a PDS that ran rides before, the observer reads every space from the start, so it reports
-	// earlier tasks first. Their entries go to the log file, but not onto the maps or into the count
+	// On a PDS that ran rides before, the observer reads every space from the start, so it also
+	// reports earlier tasks, in no fixed order. Every entry goes to the log file, but of the task
+	// entries only the ride's own go onto the maps and into the count: a task first seen before the
+	// ride started is an earlier one, and entries of other tasks wait until the ride's task ID is
+	// known. Entries without a task (accounts, feeds) describe what this ride runs on and count
 	let rideStarted = false;
+	let rideTaskId: string | undefined;
 	const earlierTasks = new Set<string>();
+	const waiting: ProtocolLogEntry[] = [];
 	// Tasks whose end the observer has logged, and who waits for the next one
 	const observedEnds = new Set<string>();
 	let onObservedEnd: (() => void) | undefined;
-	const onProtocolLog = (entry: ProtocolLogEntry) => {
-		protocolLog?.write(entry);
-		if (entry.taskId !== undefined) {
-			if (!rideStarted) {
-				earlierTasks.add(entry.taskId);
-			}
-			if (earlierTasks.has(entry.taskId)) {
-				return;
-			}
-		}
+	// An entry of the ride (or without a task): counted if an anomaly, noted if the end, and shown
+	// as a step
+	const showEntry = (entry: ProtocolLogEntry) => {
 		if (entry.type === "anomaly") {
 			anomalies++;
 		}
@@ -310,6 +318,34 @@ async function main(): Promise<void> {
 		const step = stepOf(entry, stepNames);
 		if (step !== undefined) {
 			show(step);
+		}
+	};
+	const onProtocolLog = (entry: ProtocolLogEntry) => {
+		protocolLog?.write(entry);
+		if (entry.taskId !== undefined) {
+			if (!rideStarted) {
+				earlierTasks.add(entry.taskId);
+			}
+			if (earlierTasks.has(entry.taskId)) {
+				return;
+			}
+			if (rideTaskId === undefined) {
+				waiting.push(entry);
+				return;
+			}
+			if (entry.taskId !== rideTaskId) {
+				return;
+			}
+		}
+		showEntry(entry);
+	};
+	// The ride's task is known: its waiting entries are shown, the others dropped
+	const onRideTask = (taskId: string) => {
+		rideTaskId = taskId;
+		for (const entry of waiting.splice(0)) {
+			if (entry.taskId === taskId) {
+				showEntry(entry);
+			}
 		}
 	};
 	const reportError = (error: unknown) => console.error("Demo error:", error);
@@ -365,36 +401,46 @@ async function main(): Promise<void> {
 	);
 
 	// The observer reads the spaces on its own schedule, so its log can trail the rider: wait
-	// for it to log the ride's end, for a while, so the anomaly count covers the whole ride
-	const untilObservedEnd = async (taskId: string) => {
+	// for it to log the ride's end, for a while, so the anomaly count covers the whole ride.
+	// Whether it did: without it, no anomaly is not the same as a clean ride
+	const untilObservedEnd = async (taskId: string): Promise<boolean> => {
 		if (!connection.observing) {
-			return;
+			return false;
 		}
 		const deadline = Date.now() + config.observedEndWaitMs;
 		while (!observedEnds.has(taskId) && Date.now() < deadline) {
 			await new Promise<void>((resolve) => {
-				onObservedEnd = resolve;
-				setTimeout(resolve, deadline - Date.now());
+				const timer = setTimeout(resolve, deadline - Date.now());
+				onObservedEnd = () => {
+					clearTimeout(timer);
+					resolve();
+				};
 			});
 		}
 		onObservedEnd = undefined;
+		return observedEnds.has(taskId);
 	};
 
 	// 3. The ride: when the first map connects, or at once without one
 	const ride = async () => {
 		rideStarted = true;
-		const ended = await runRide(world, scenario, config, stream);
-		await untilObservedEnd(ended.taskId);
-		console.log(
-			`Ride ${ended.taskId} ended: ${ended.phase}; anomalies on the protocol: ${anomalies}`,
-		);
-		return ended;
+		const ended = await runRide(world, scenario, config, stream, onRideTask);
+		const observed = await untilObservedEnd(ended.taskId);
+		const checked = observed
+			? `anomalies on the protocol: ${anomalies}`
+			: connection.observing
+				? `the protocol log did not show the ride's end within ${config.observedEndWaitMs / 1000} s, so the protocol was not fully checked (anomalies so far: ${anomalies})`
+				: "the protocol was not checked (no protocol log)";
+		console.log(`Ride ${ended.taskId} ended: ${ended.phase}; ${checked}`);
+		return { ended, observed };
 	};
 	if (headless) {
-		const ended = await ride();
+		const { ended, observed } = await ride();
 		await world.stop();
 		await protocolLog?.close();
-		process.exitCode = ended.phase === "completed" && anomalies === 0 ? 0 : 1;
+		// 0: completed and checked without anomaly; 2: completed, not checked; 1: anything else
+		process.exitCode =
+			ended.phase !== "completed" || anomalies > 0 ? 1 : observed ? 0 : 2;
 		return;
 	}
 	let started = false;

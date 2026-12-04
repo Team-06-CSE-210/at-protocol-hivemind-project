@@ -15,6 +15,7 @@ import type {
 } from "../../../demo/autonomous_taxi/demo_connection.js";
 import type { ProtocolStep } from "../../../demo/autonomous_taxi/demo_events.js";
 import {
+	type DemoNetwork,
 	type DemoScenario,
 	startDemoNetwork,
 } from "../../../demo/autonomous_taxi/demo_network.js";
@@ -69,17 +70,24 @@ export async function runScenarioRide(
 		onProtocolLog: (entry) => log.push(entry),
 		onError: (error) => errors.push(error),
 	});
-	const world = await startDemoNetwork(
-		connection,
-		{ ...fleet, ...simulation },
-		scenario,
-		new Map<Did, string>(),
-		{
-			onMove: () => {},
-			onCall: (call) => calls.push(call),
-			onError: (error) => errors.push(error),
-		},
-	);
+	// A failed setup stops the connection here; afterwards world.stop() does
+	let world: DemoNetwork;
+	try {
+		world = await startDemoNetwork(
+			connection,
+			{ ...fleet, ...simulation },
+			scenario,
+			new Map<Did, string>(),
+			{
+				onMove: () => {},
+				onCall: (call) => calls.push(call),
+				onError: (error) => errors.push(error),
+			},
+		);
+	} catch (error) {
+		await connection.stop();
+		throw error;
+	}
 	t.after(() => world.stop());
 
 	// 2. The rider's request; the handle ends on its own once the final progress is in
@@ -93,17 +101,28 @@ export async function runScenarioRide(
 		}),
 	);
 	t.after(() => task.close());
+	// The ride is over with the completed state and the agent's last progress; the two are
+	// separate writers, so either can arrive first
 	const progress: string[] = [];
-	task.onProgress(({ status }) => progress.push(status));
-	const completed = await new Promise<TaskState>((resolve, reject) =>
-		task.onState((state) => {
-			if (state.phase === "completed") {
+	const completed = await new Promise<TaskState>((resolve, reject) => {
+		let state: TaskState | undefined;
+		const check = () => {
+			if (state?.phase === "completed" && progress.at(-1) === "completed") {
 				resolve(state);
-			} else if (isEndPhase(state.phase)) {
-				reject(new Error(`The ride ended in ${state.phase}`));
 			}
-		}),
-	);
+		};
+		task.onProgress(({ status }) => {
+			progress.push(status);
+			check();
+		});
+		task.onState((changed) => {
+			state = changed;
+			if (isEndPhase(changed.phase) && changed.phase !== "completed") {
+				reject(new Error(`The ride ended in ${changed.phase}`));
+			}
+			check();
+		});
+	});
 	assert.ok(completed.assignedAgent !== undefined);
 
 	// 3. The observer reads the spaces on its own schedule, so its log can trail the rider

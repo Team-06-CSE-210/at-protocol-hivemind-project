@@ -157,9 +157,14 @@ export async function startDemoNetwork(
 	};
 	const taxis: DemoTaxi[] = [];
 	const agents: HivemindAgent[] = [];
+	// Every agent is stopped even if one fails; the first failure is passed on afterwards
 	const stopAgents = async () => {
-		for (const agent of agents) {
-			await agent.stop();
+		const results = await Promise.allSettled(
+			agents.map((agent) => agent.stop()),
+		);
+		const failed = results.find((result) => result.status === "rejected");
+		if (failed !== undefined) {
+			throw failed.reason;
 		}
 	};
 	try {
@@ -199,40 +204,47 @@ export async function startDemoNetwork(
 			await startWhenFeedsOpen(agent, connection.retryMs);
 			taxis.push({ did: taxi.did, displayName: vehicle.displayName, behavior });
 		}
+
+		// 4. The rider (step 10): registers; the request follows when the ride starts
+		const rider = await connection.participant(RIDER);
+		names.set(rider.did, scenario.rider.displayName);
+		const client = new HivemindRequester({
+			gateway: rider.gateway,
+			coordinator,
+		});
+		const riderRegistration = await client.register();
+		hooks.onCall({
+			place: "coordinator call",
+			actor: scenario.rider.displayName,
+			summary: `registered as requester: ${riderRegistration.status}`,
+		});
+		return {
+			coordinator,
+			zone: { uri: zoneUri, declaration },
+			operator: {
+				did: operator.did,
+				displayName: scenario.operator.displayName,
+			},
+			taxis,
+			rider: {
+				did: rider.did,
+				displayName: scenario.rider.displayName,
+				client,
+			},
+			// The connection stops even if an agent does not
+			stop: async () => {
+				try {
+					await stopAgents();
+				} finally {
+					await connection.stop();
+				}
+			},
+		};
 	} catch (error) {
-		await stopAgents();
+		// The taxis already follow their feeds; the caller stops the connection
+		await stopAgents().catch(hooks.onError);
 		throw error;
 	}
-
-	// 4. The rider (step 10): registers; the request follows when the ride starts
-	const rider = await connection.participant(RIDER);
-	names.set(rider.did, scenario.rider.displayName);
-	const client = new HivemindRequester({
-		gateway: rider.gateway,
-		coordinator,
-	});
-	const riderRegistration = await client.register();
-	hooks.onCall({
-		place: "coordinator call",
-		actor: scenario.rider.displayName,
-		summary: `registered as requester: ${riderRegistration.status}`,
-	});
-
-	return {
-		coordinator,
-		zone: { uri: zoneUri, declaration },
-		operator: { did: operator.did, displayName: scenario.operator.displayName },
-		taxis,
-		rider: {
-			did: rider.did,
-			displayName: scenario.rider.displayName,
-			client,
-		},
-		stop: async () => {
-			await stopAgents();
-			await connection.stop();
-		},
-	};
 }
 
 // Follow the agent's feeds. On a PDS the coordinator may still be indexing the zone, and its feed

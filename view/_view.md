@@ -20,7 +20,7 @@ The event format is defined in `demo/autonomous_taxi/demo_events.ts` and documen
 ## Running it
 
 1. In the repository root: `npm run demo` (starts the demo runner and waits for the map). Add `-- --network local` or `-- --network deploy/hivemind.json` to run it on a PDS; the map is the same (`demo/autonomous_taxi/_autonomous_taxi.md`).
-2. Here: `npm install`, then `npm run dev`, and open http://localhost:3000. The ride starts when the page connects.
+2. Here: `npm ci` (installs exactly what `package-lock.json` pins, as CI does; `npm install` may rewrite the lockfile), then `npm run dev`, and open http://localhost:3000. The ride starts when the page connects.
 
 | Command (in `view/`) | What it does |
 | --- | --- |
