@@ -1,42 +1,51 @@
 import type {
+	BillingPlan,
+	CommandLimits,
+	CoordinatorTask,
 	DemoEvent,
+	Operator,
 	ProtocolStep,
 	Ride,
+	RiderPlaces,
 	Taxi,
 	Zone,
 } from "../../demo/autonomous_taxi/demo_events";
 
-// The map's copy of the demo, built from the runner's event stream (demo_events.ts).
+// The page's copy of the demo, built from the runner's event stream (demo_events.ts).
 // Used by: components/demo_view.tsx
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // State
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// A protocol step with a key that stays the same while the list grows, for React
-export interface ListedStep extends ProtocolStep {
-	key: number;
-}
-
 export interface DemoState {
 	zones: Zone[];
+	operators: Operator[];
+	// What operators pay the coordinator; none until the runner's first snapshot
+	billingPlan?: BillingPlan;
 	taxis: Taxi[];
+	riderPlaces?: RiderPlaces;
 	ride?: Ride;
-	// Why the rider's app did not request the ride, if it did not
+	// Why the rider's app did not request the latest ride, if it did not
 	refusal?: string;
-	steps: ListedStep[];
-	// Key of the next step that arrives
-	nextStepKey: number;
+	tasks: Record<string, CoordinatorTask>;
+	steps: ProtocolStep[];
 	// Anomalies on the protocol: in the snapshot's steps, and every one since
 	anomalies: number;
+	timeScale: number;
+	routing?: string;
+	// What the runner's commands may ask for; none until its first snapshot
+	limits?: CommandLimits;
 }
 
 export const EMPTY_DEMO_STATE: DemoState = {
 	zones: [],
+	operators: [],
 	taxis: [],
+	tasks: {},
 	steps: [],
-	nextStepKey: 0,
 	anomalies: 0,
+	timeScale: 1,
 };
 
 // Apply one event. A snapshot replaces everything, so a reconnect starts from the runner's state.
@@ -48,56 +57,117 @@ export function applyDemoEvent(
 ): DemoState {
 	switch (event.type) {
 		case "snapshot": {
-			const { zones, taxis, ride, refusal, steps } = event;
-			const listed = steps
-				.slice(-maxSteps)
-				.map((step, key) => ({ ...step, key }));
+			const steps = event.steps.slice(-maxSteps);
 			return {
-				zones,
-				taxis,
-				ride,
-				refusal,
-				steps: listed,
-				nextStepKey: listed.length,
-				anomalies: steps.filter(({ kind }) => kind === "anomaly").length,
+				zones: event.zones,
+				operators: event.operators,
+				billingPlan: event.billingPlan,
+				taxis: event.taxis,
+				riderPlaces: event.riderPlaces,
+				ride: event.ride,
+				refusal: event.refusal,
+				tasks: Object.fromEntries(
+					event.tasks.map((task) => [task.taskId, task]),
+				),
+				steps,
+				anomalies: event.steps.filter(({ kind }) => kind === "anomaly").length,
+				timeScale: event.timeScale,
+				routing: event.routing,
+				limits: event.limits,
 			};
 		}
+		case "zone":
+			return {
+				...state,
+				zones: state.zones.map((zone) =>
+					zone.uri === event.zone.uri ? event.zone : zone,
+				),
+			};
+		case "operator":
+			return {
+				...state,
+				operators: state.operators.map((operator) =>
+					operator.did === event.operator.did ? event.operator : operator,
+				),
+			};
 		case "taxiMoved":
-			return {
-				...state,
-				taxis: state.taxis.map((taxi) =>
-					taxi.did === event.did ? { ...taxi, position: event.position } : taxi,
-				),
-			};
+			return updateTaxi(state, event.did, { position: event.position });
+		case "taxiStatus":
+			return updateTaxi(state, event.did, { status: event.status });
 		case "taxiCourse":
+			return updateTaxi(state, event.did, { course: event.course });
+		case "riderPlaces":
+			return { ...state, riderPlaces: event.places };
+		case "rideRefused":
+			return { ...state, refusal: event.reason, ride: undefined };
+		case "ride":
+			return { ...state, ride: event.ride, refusal: undefined };
+		case "coordinatorTask":
 			return {
 				...state,
-				taxis: state.taxis.map((taxi) =>
-					taxi.did === event.did ? { ...taxi, course: event.course } : taxi,
-				),
+				tasks: { ...state.tasks, [event.task.taskId]: event.task },
 			};
-		case "rideRefused":
-			return { ...state, refusal: event.reason };
-		case "ride":
-			return { ...state, ride: event.ride };
 		case "step":
 			return {
 				...state,
-				steps: [
-					...state.steps,
-					{ ...event.step, key: state.nextStepKey },
-				].slice(-maxSteps),
-				nextStepKey: state.nextStepKey + 1,
+				steps: [...state.steps, event.step].slice(-maxSteps),
 				anomalies: state.anomalies + (event.step.kind === "anomaly" ? 1 : 0),
 			};
+		case "timeScale":
+			return { ...state, timeScale: event.timeScale };
+		// An event this page does not know, from a newer runner
+		default:
+			return state;
 	}
+}
+
+function updateTaxi(
+	state: DemoState,
+	did: string,
+	change: Partial<Taxi>,
+): DemoState {
+	return {
+		...state,
+		taxis: state.taxis.map((taxi) =>
+			taxi.did === did ? { ...taxi, ...change } : taxi,
+		),
+	};
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Readers
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// Display name of a taxi by DID; the DID itself for an account the map does not know
+// Display name of a taxi by DID; the DID itself for an account the page does not know
 export function taxiNameOf(state: DemoState, did: string): string {
 	return state.taxis.find((taxi) => taxi.did === did)?.displayName ?? did;
+}
+
+// Colour of a taxi's operator
+export function colorOf(state: DemoState, taxi: Taxi): string {
+	return (
+		state.operators.find(({ did }) => did === taxi.operatorDid)?.color ??
+		"#F2B705"
+	);
+}
+
+// The ride under way: not yet in an end phase
+export function rideUnderWay(ride: Ride | undefined): boolean {
+	return (
+		ride !== undefined &&
+		(ride.phase === undefined ||
+			ride.phase === "collecting" ||
+			ride.phase === "awaitingSelection" ||
+			(ride.phase === "assigned" &&
+				ride.progress !== "completed" &&
+				ride.progress !== "failed"))
+	);
+}
+
+// Money in minor units as text, e.g. 1234 USD → $12.34
+export function moneyOf(amountMinor: number, currency: string): string {
+	return new Intl.NumberFormat(undefined, {
+		style: "currency",
+		currency,
+	}).format(amountMinor / 100);
 }
