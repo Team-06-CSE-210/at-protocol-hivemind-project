@@ -326,6 +326,93 @@ describe("taxi behavior: carrying out a ride", () => {
 		assert.ok(reports[1].eta && reports[1].eta > "2026-11-05T12:00:00.000Z");
 	});
 
+	test("a ride that is ended stops where it is, reports nothing more and leaves the taxi free", async () => {
+		const reports: Draft<AgentProgress>[] = [];
+		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+		const assignment = assignmentFor(request);
+		const taxi: TaxiBehavior = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				// The rider cancels while the taxi drives to the pickup; another task's end is not its
+				onMove: () => {
+					taxi.endRide("anothertask");
+					if (reports.at(-1)?.status === "enRoute") {
+						taxi.endRide(assignment.taskId);
+					}
+				},
+			}),
+		);
+
+		await taxi.onAssignment(assignment, async (progress) => {
+			reports.push(progress);
+		});
+
+		assert.deepEqual(
+			reports.map((report) => report.status),
+			["accepted", "enRoute"],
+		);
+		assert.notDeepEqual(taxi.currentPosition, LITTLE_ITALY);
+		// Free again: it answers the next dispatch
+		const answer = await taxi.onDispatch(dispatchFor(request));
+		assert.equal(answer.decision, "accept");
+	});
+
+	test("a ride ended before the taxi set off ends quietly, though the task takes no more reports", async () => {
+		const reports: string[] = [];
+		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+		const assignment = assignmentFor(request);
+		const taxi: TaxiBehavior = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation(),
+		);
+
+		// The task ends right after the first report; from then on it refuses every report
+		await taxi.onAssignment(assignment, async (progress) => {
+			if (reports.length > 0) {
+				throw new Error("the task has ended");
+			}
+			reports.push(progress.status);
+			taxi.endRide(assignment.taskId);
+		});
+
+		assert.deepEqual(reports, ["accepted"]);
+		const answer = await taxi.onDispatch(dispatchFor(request));
+		assert.equal(answer.decision, "accept");
+	});
+
+	test("a timer that fires late does not make the ride longer than its legs say", async () => {
+		// A clock the sleep moves on: by the tick, or by twice the tick for a late timer
+		const rideWith = async (lateBy: number) => {
+			let clock = Date.parse("2026-11-05T12:00:00Z");
+			const began = clock;
+			const taxi = new TaxiBehavior(
+				downtownTaxi,
+				instantSimulation({
+					boardingSeconds: 0,
+					alightingSeconds: 0,
+					sleep: async (milliseconds) => {
+						clock += milliseconds * lateBy;
+					},
+					now: () => new Date(clock),
+				}),
+			);
+			await taxi.onAssignment(
+				assignmentFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
+				async () => {},
+			);
+			return clock - began;
+		};
+
+		const onTime = await rideWith(1);
+		const late = await rideWith(2);
+
+		// The same ride takes the same time by the clock, to within the last tick of each leg
+		assert.ok(
+			Math.abs(late - onTime) <= 4 * fleet.tickMs,
+			`${late} vs ${onTime}`,
+		);
+	});
+
 	test("follows the router's course at its times and shows the way ahead", async () => {
 		const reports: Draft<AgentProgress>[] = [];
 		const moves: GeoPoint[] = [];

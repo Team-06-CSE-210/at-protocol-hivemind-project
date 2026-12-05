@@ -8,6 +8,7 @@ import {
 	OsrmRoadRouter,
 	type OsrmRoutingConfig,
 	positionAt,
+	roadsideStops,
 	routeServiceOf,
 	stopsFarFromRoad,
 	straightLineDistance,
@@ -263,6 +264,28 @@ describe("road routes: stops off the road", () => {
 		assert.ok(toPickup.roadToEndMeters > 5 && toPickup.roadToEndMeters < 15);
 		assert.equal(toDropoff.roadToEndMeters, 0);
 		assert.equal(straightRoute(TAXI, PICKUP, 10).startToRoadMeters, 0);
+	});
+
+	test("says where each stop meets the road", async () => {
+		const { fetchRoute } = fakeFetch(OSRM_ANSWER);
+		const legs = await new OsrmRoadRouter(CONFIG, { fetchRoute }).route([
+			TAXI,
+			PICKUP,
+			DROPOFF,
+		]);
+		assert.ok(Array.isArray(legs));
+		const [toPickup, toDropoff] = legs;
+		const [taxi, pickup, dropoff] = roadsideStops(legs);
+		// The road points next to the exact stops; the dropoff lies on the road already
+		assert.deepEqual(taxi, toPickup.points[1]);
+		assert.deepEqual(pickup, toDropoff.points[1]);
+		assert.notDeepEqual(pickup, PICKUP);
+		assert.deepEqual(dropoff, DROPOFF);
+		// A straight leg knows no road: the stops themselves
+		assert.deepEqual(roadsideStops([straightRoute(TAXI, PICKUP, 10)]), [
+			TAXI,
+			PICKUP,
+		]);
 	});
 
 	test("names the stops that lie too far off the road, by index", () => {

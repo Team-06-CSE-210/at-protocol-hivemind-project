@@ -24,6 +24,7 @@ import { DEFAULT_DEMO_CONFIG } from "../../demo/autonomous_taxi/config/demo_conf
 import { connectToPds } from "../../demo/autonomous_taxi/demo_connection.js";
 import { submitRequest } from "../../hivemind_sdk/hivemind_requester.js";
 import {
+	expectedCalls,
 	milestonesOf,
 	runScenarioRide,
 } from "../applications/autonomous_taxi/scenario_ride.js";
@@ -112,13 +113,7 @@ describe("one ride on the local network", () => {
 		// Onboarding: no payment service, so the operator is active at once (paymentRequired)
 		assert.deepEqual(
 			ride.calls.map(({ summary }) => summary),
-			[
-				"registered as operator: active",
-				...ride.fleet.vehicles.map(
-					({ displayName }) => `enrolled ${displayName} as its agent`,
-				),
-				"registered as requester: active",
-			],
+			expectedCalls(ride, { paymentFirst: false }),
 		);
 
 		// A taxi of the fleet carried it out: it acts only on an assignment whose attestation

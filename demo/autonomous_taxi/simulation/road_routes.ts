@@ -341,6 +341,60 @@ export function stopsFarFromRoad(
 	);
 }
 
+// Where each stop meets the road: the point of the road the service snapped it onto, the place
+// for a vehicle to stop when the stop itself lies in a building or a park. The stop itself for a
+// straight leg, which knows no road (stop i starts leg i; the last stop ends the last leg)
+export function roadsideStops(legs: RoadRoute[]): GeoPoint[] {
+	const last = legs.at(-1);
+	if (last === undefined) {
+		return [];
+	}
+	const startOf = ({ points, onRoads }: RoadRoute) =>
+		onRoads && points.length > 2 ? points[1] : points[0];
+	const endOf = ({ points, onRoads }: RoadRoute) =>
+		points[
+			onRoads && points.length > 2 ? points.length - 2 : points.length - 1
+		];
+	return [...legs.map(startOf), endOf(last)];
+}
+
+// The legs' roads in a row as one way, without the stretches between a stop and its road: for
+// a round through stops picked at random, which may lie in a building. Undefined unless every
+// leg follows the roads
+export function joinRoads(legs: RoadRoute[]): RoadRoute | undefined {
+	const points: GeoPoint[] = [];
+	const secondsAt: number[] = [];
+	const metersAt: number[] = [];
+	for (const leg of legs) {
+		if (!leg.onRoads || leg.points.length < 4) {
+			return undefined;
+		}
+		// The first and the last point are the exact stops; the road lies between them
+		for (let index = 1; index < leg.points.length - 1; index++) {
+			const first = index === 1;
+			points.push(leg.points[index]);
+			secondsAt.push(
+				(secondsAt.at(-1) ?? 0) +
+					(first ? 0 : leg.secondsAt[index] - leg.secondsAt[index - 1]),
+			);
+			metersAt.push(
+				(metersAt.at(-1) ?? 0) +
+					(first ? 0 : leg.metersAt[index] - leg.metersAt[index - 1]),
+			);
+		}
+	}
+	return points.length < 2
+		? undefined
+		: {
+				points,
+				secondsAt,
+				metersAt,
+				onRoads: true,
+				startToRoadMeters: 0,
+				roadToEndMeters: 0,
+			};
+}
+
 // Where the route is after the given simulated seconds; the end once they are over
 export function positionAt(route: RoadRoute, seconds: number): GeoPoint {
 	const { points, secondsAt } = route;

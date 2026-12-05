@@ -87,6 +87,9 @@ export interface DemoConnection {
 	// Record an operator's payment, where there is a stand-in for the payment service; a
 	// coordinator on a PDS takes operators without payment (BillingConfig.paymentRequired)
 	recordPayment?(operator: Did): Promise<void>;
+	// Report a failed payment of an operator's subscription, with the same stand-in: the
+	// coordinator suspends the operator, and with it its agents, until a payment is recorded
+	failPayment?(operator: Did): Promise<void>;
 	// Stop what this side runs: the in-memory coordinator, the observer
 	stop(): Promise<void>;
 }
@@ -159,6 +162,12 @@ export async function connectInMemory(
 			await coordinator.running.billing.applyPaymentEvent(
 				operator,
 				"paymentSucceeded",
+			);
+		},
+		failPayment: async (operator) => {
+			await coordinator.running.billing.applyPaymentEvent(
+				operator,
+				"paymentFailed",
 			);
 		},
 		stop: () => coordinator.stop(),

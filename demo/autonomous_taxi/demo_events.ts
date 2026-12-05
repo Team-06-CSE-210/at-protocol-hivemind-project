@@ -1,6 +1,8 @@
-// The event stream from the demo runner (D1, run_demo.ts) to the map (D2, view/): one JSON object
-// per server-sent event. Type-only, so the view imports it without pulling in any runner code.
-// Used by: demo/autonomous_taxi/run_demo.ts, view/components/demo_view.tsx
+// The event stream from the demo runner (D1, run_demo.ts) to the demo page (D2, view/): one JSON
+// object per server-sent event, and the commands the page posts back. Type-only, so the view
+// imports it without pulling in any runner code.
+// Used by: demo/autonomous_taxi/run_demo.ts, event_stream.ts, demo_commands.ts,
+// coordinator_view.ts, view/
 //
 // The types stand alone on purpose: the view type-checks this file without the generated lexicon
 // code, which exists only after the root build. Geo shapes and phases have the same form as in the
@@ -33,11 +35,47 @@ export interface Zone {
 	displayName: string;
 	coverage: Coverage;
 	access: "public" | "private";
+	// Display name of the feed owner that declared it
+	ownerName: string;
+	// How long the coordinator collects offers after dispatching into it
+	answerWindowMs: number;
+	// Operators whose taxis follow it
+	operatorDids: string[];
+	// Private zones: whether the feed owner allows the rider to post requests into it
+	riderAllowed?: boolean;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// Taxis and the ride
+// Operators and taxis
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// An organization that registered as operator and enrolled taxis as its agents
+export interface Operator {
+	did: string;
+	displayName: string;
+	// Colour of its taxis on the map
+	color: string;
+	// Its registration status at the coordinator
+	status: string;
+	taxiDids: string[];
+	invoice: Invoice;
+}
+
+// What operators pay the coordinator (core/coordinator/config/billing_config.ts); riders pay
+// nothing. Amounts in minor units (cents)
+export interface BillingPlan {
+	currency: string;
+	monthlyFeePerAgentMinor: number;
+	includedAssignmentsPerAgent: number;
+	feePerThousandExtraAssignmentsMinor: number;
+}
+
+// What an operator owes for this month under the plan, counting the assignments of this run
+export interface Invoice {
+	flatFeeMinor: number;
+	assignments: number;
+	usageFeeMinor: number;
+}
 
 // The way a taxi drives on a ride, from the start of its current leg to the dropoff
 export interface Course {
@@ -48,16 +86,44 @@ export interface Course {
 	attribution?: string;
 }
 
-// An agent of the fleet, as its public agent.profile names it
+// What a taxi is doing, as its records show it: idle, offered (an accept is out), assigned, or
+// the latest agent.progress status of its ride (enRoute, arrived, inProgress)
+export type TaxiStatus =
+	| "idle"
+	| "offered"
+	| "assigned"
+	| "enRoute"
+	| "arrived"
+	| "inProgress";
+
+// Fares in minor units (cents), as in the ride offers
+export interface Pricing {
+	currency: string;
+	baseFareMinor: number;
+	perKilometerMinor: number;
+	perMinuteMinor: number;
+}
+
+// An agent of the fleet, as its public agent.profile and the fleet file name it
 export interface Taxi {
 	did: string;
 	displayName: string;
+	operatorDid: string;
 	// Display name of the operator that enrolled it
 	operatorName: string;
+	model: string;
+	plate: string;
+	seats: number;
+	pricing: Pricing;
 	position: GeoPoint;
+	status: TaxiStatus;
 	// Its course while on a ride; none when it has no ride
 	course?: Course;
 }
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// The ride
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 // Phases of coordinator.taskState (task_lifecycle.md)
 export type TaskPhase =
@@ -71,21 +137,104 @@ export type TaskPhase =
 	| "noOffers"
 	| "expired";
 
+// One ranked option of taskState, with the ride offer's terms when they parse
+export interface RideOption {
+	optionId: string;
+	agent: string;
+	// 0 to 1000; it ranks this task's options only
+	score: number;
+	pickupEtaSeconds?: number;
+	tripDurationSeconds?: number;
+	priceMinor?: number;
+	currency?: string;
+}
+
+// The terms of an assigned ride (mobility.ride#offer), as the rider reads them in the assignment
+export interface RideTerms {
+	pickupEtaSeconds: number;
+	tripDurationSeconds: number;
+	tripDistanceMeters: number;
+	priceMinor: number;
+	currency: string;
+	vehicleModel: string;
+	plate?: string;
+}
+
+// Where the next ride starts and ends; the page moves them
+export interface RiderPlaces {
+	pickup: GeoPoint;
+	dropoff: GeoPoint;
+	// The address near each, for the viewer only (place_names.ts); the protocol carries the
+	// coordinates. None while it is looked up, or when the service knows none
+	pickupAddress?: string;
+	dropoffAddress?: string;
+	// Where the taxi would stop for each, when the place itself lies off the road: the roadside
+	// point the rider's app suggests, and requests the ride with
+	pickupRoadside?: GeoPoint;
+	dropoffRoadside?: GeoPoint;
+	// The drive from the pickup to the dropoff along the roads, in simulated seconds and in
+	// meters, before any taxi has offered: from the route the rider's app checked the roads
+	// with. A taxi's own figures come with its offer
+	tripSeconds?: number;
+	tripMeters?: number;
+	// Simulated seconds the nearest free taxi needed to the pickup along the roads when the
+	// places were last looked at (run_demo.ts picks the taxi; the same route request tells the
+	// time); none when no free taxi was near enough
+	waitSeconds?: number;
+}
+
 // The ride as the rider's app sees it: only what the requester's task handle reads from the task
-// space, plus the pickup and dropoff the rider asked for. Sent whole on every change.
+// space, plus what the rider asked for. Sent whole on every change.
 export interface Ride {
 	taskId: string;
 	selectionMode: "auto" | "choose";
+	// The stops the request carries: the roadside points where the rider's own places lie off
+	// the road
 	pickup: GeoPoint;
 	dropoff: GeoPoint;
+	// Where the rider set the pickup and the destination, when the request carries a roadside
+	// point instead
+	riderPickup?: GeoPoint;
+	riderDropoff?: GeoPoint;
+	passengers: number;
 	phase?: TaskPhase;
-	// Ranked options in choose mode: the agent's DID and its score (0 to 1000)
-	options: { agent: string; score: number }[];
+	// Ranked options in choose mode, best first
+	options: RideOption[];
+	// Choose mode: the deadline for the selection
+	selectBy?: string;
 	assignedAgent?: string;
+	// The accepted offer, as the assignment in the task space states it
+	terms?: RideTerms;
 	// Latest agent.progress status of the assigned taxi (accepted, enRoute, arrived, …)
 	progress?: string;
+	// When the taxi expects to reach the stop it is driving to, from the same report
+	// (agent.progress#eta), in real time: the pickup while enRoute, the dropoff while inProgress
+	progressEta?: string;
 	// Why the ride failed (taskState.failureReason: agentReported, agentDidNotStart, …)
 	failureReason?: string;
+}
+
+// One answer to a call for offers, as the coordinator received it in its offer intake
+export interface TaskOffer {
+	agent: string;
+	decision: "accept" | "decline";
+	declineReason?: string;
+	pickupEtaSeconds?: number;
+	priceMinor?: number;
+	currency?: string;
+}
+
+// A task as the coordinator sees it, from the protocol log: which zones it called for offers in,
+// the answers, and its phase. No participant sees all of this.
+export interface CoordinatorTask {
+	taskId: string;
+	// AT-URIs of the zones it dispatched into
+	dispatchedZones: string[];
+	offers: TaskOffer[];
+	// The taxi the coordinator signed the assignment for
+	assignedAgent?: string;
+	phase?: TaskPhase;
+	respondBy?: string;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -107,11 +256,35 @@ export type StepPlace =
 // demo runner.
 export type StepKind = "record" | "call" | "timing" | "anomaly";
 
+// Who acted, for the page's filters: onboarding (feeds, operators, taxis), the rider, the
+// coordinator, the taxis, the task's timings, broken rules
+export type StepCategory =
+	| "setup"
+	| "rider"
+	| "coordinator"
+	| "taxi"
+	| "timing"
+	| "anomaly";
+
+// A record a step is about: where it lives and, when the observer logs records, its content
+export interface StepRecord {
+	collection: string;
+	action: "create" | "update" | "delete";
+	author: string;
+	rkey: string;
+	// The space, for a record in a space
+	space?: string;
+	value?: unknown;
+}
+
 // One step on the protocol, in words
 export interface ProtocolStep {
+	// Number in this run, in the order the runner saw the steps
+	id: number;
 	// ISO time the protocol observer (for calls: the demo runner) saw it
 	at: string;
 	kind: StepKind;
+	category: StepCategory;
 	// Where it happened, for records and calls
 	place?: StepPlace;
 	// Display name of the account that wrote the record, made the call or broke the rule
@@ -119,27 +292,82 @@ export interface ProtocolStep {
 	summary: string;
 	// Task it belongs to, if any
 	taskId?: string;
+	record?: StepRecord;
+	// The protocol log entry as the coordinator's observer wrote it (records, timings, anomalies)
+	logEntry?: unknown;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Events
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// A number a command carries lies between min and max, both included
+export interface Bounds {
+	min: number;
+	max: number;
+}
+
+// What the page's commands may ask for (config/demo_config.ts, commandLimits). The runner checks
+// every command against them (demo_commands.ts) and sends them in the snapshot, so the page
+// offers no more than the runner takes
+export interface CommandLimits {
+	// setAnswerWindow, in milliseconds
+	answerWindowMs: Bounds;
+	// setTimeScale, in simulated seconds per real second
+	timeScale: Bounds;
+	// requestRide
+	passengers: Bounds;
+}
+
 export type DemoEvent =
-	// The whole current state: the first event every map receives
+	// The whole current state: the first event every page receives
 	| {
 			type: "snapshot";
 			zones: Zone[];
+			operators: Operator[];
+			billingPlan: BillingPlan;
 			taxis: Taxi[];
+			riderPlaces: RiderPlaces;
 			ride?: Ride;
-			// Why the rider's app did not request the ride, if it did not
+			// Why the rider's app did not request the latest ride, if it did not
 			refusal?: string;
+			tasks: CoordinatorTask[];
 			steps: ProtocolStep[];
+			// Simulated seconds per real second
+			timeScale: number;
+			// Name of the route service, if any
+			routing?: string;
+			limits: CommandLimits;
 	  }
+	| { type: "zone"; zone: Zone }
+	// An operator changed: its status after a payment, or its invoice after an assignment
+	| { type: "operator"; operator: Operator }
 	| { type: "taxiMoved"; did: string; position: GeoPoint }
-	// The rider's app did not request the ride, and tells the rider why
-	| { type: "rideRefused"; reason: string }
+	| { type: "taxiStatus"; did: string; status: TaxiStatus }
 	// A taxi starts a leg of its ride (course), or the ride is over (none)
 	| { type: "taxiCourse"; did: string; course?: Course }
+	| { type: "riderPlaces"; places: RiderPlaces }
+	// The rider's app did not request the ride, and tells the rider why
+	| { type: "rideRefused"; reason: string }
 	| { type: "ride"; ride: Ride }
-	| { type: "step"; step: ProtocolStep };
+	| { type: "coordinatorTask"; task: CoordinatorTask }
+	| { type: "step"; step: ProtocolStep }
+	| { type: "timeScale"; timeScale: number };
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Commands
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// What the page asks the runner to do, posted as JSON to the command endpoint
+export type DemoCommand =
+	| { type: "setPickup"; point: GeoPoint }
+	| { type: "setDropoff"; point: GeoPoint }
+	// chooseFromBest: choose mode, the rider picks from the ranked options; else auto mode
+	| { type: "requestRide"; passengers: number; chooseFromBest: boolean }
+	| { type: "selectOption"; taskId: string; optionId: string }
+	| { type: "cancelRide"; taskId: string }
+	| { type: "setAnswerWindow"; zoneUri: string; answerWindowMs: number }
+	| { type: "setRiderAllowed"; zoneUri: string; allowed: boolean }
+	| { type: "setTimeScale"; timeScale: number }
+	// An operator's payment fails (suspended) or succeeds again
+	| { type: "setOperatorSuspended"; operatorDid: string; suspended: boolean };

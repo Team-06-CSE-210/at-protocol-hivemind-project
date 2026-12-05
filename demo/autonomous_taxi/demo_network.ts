@@ -18,43 +18,59 @@ import type { ProtocolStep } from "./demo_events.js";
 import type { RoadRouter } from "./simulation/road_routes.js";
 import {
 	TaxiBehavior,
+	type TaxiConfig,
 	type TaxiFleetConfig,
 } from "./simulation/taxi_behavior.js";
 
-// The taxi demo's participants, onboarded in the order of README steps 8 to 10: the zone, the
-// operator and its taxis, the rider. Each has its own account and gateway and uses the SDK, so
-// the same steps run on the in-memory network and on a PDS; demo_connection.ts provides either
-// (AtprotoGateway, ADR-005). Each taxi is a HivemindAgent that verifies and carries out its
-// assignments (K5). The one stand-in left: in memory, the operator's payment is recorded
-// directly (the payment service comes later); a coordinator on a PDS runs without payments.
-// Used by: run_demo.ts, tests/e2e/
+// The taxi demo's participants, onboarded in the order of README steps 8 to 10: the feed owners
+// and their zones, the operators and their taxis, the rider. Each has its own account and gateway
+// and uses the SDK, so the same steps run on the in-memory network and on a PDS;
+// demo_connection.ts provides either (AtprotoGateway, ADR-005). The zones overlap, so one request
+// is routed into several feed spaces; a private zone lets only the agents and requesters its owner
+// allowlists in. Each taxi is a HivemindAgent that verifies and carries out its assignments (K5).
+// The one stand-in left: in memory, an operator's payment is recorded directly (the payment
+// service comes later); a coordinator on a PDS runs without payments.
+// Used by: run_demo.ts, demo_commands.ts, tests/applications/autonomous_taxi/, tests/e2e/
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Constants
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// Names of the demo's accounts, the taxis' after their vehicle ids. On a PDS each is
-// <name>.<handle domain>; the prefix keeps them clear of handles a PDS reserves ("operator")
-const ZONE_OWNER = "demo-zone-owner";
-const OPERATOR = "demo-operator";
-const RIDER = "demo-rider";
-const TAXI_PREFIX = "demo-";
+// Every demo account is demo-<name>: the feed owners and operators by their scenario name, the
+// taxis by their vehicle id, and the rider. On a PDS each is <account>.<handle domain>; the prefix
+// keeps them clear of handles a PDS reserves ("operator")
+const ACCOUNT_PREFIX = "demo-";
+const RIDER = "rider";
 
-// How often a taxi tries its feeds while the coordinator indexes the zone: on a PDS the zone's
-// feed space appears a moment after the declaration
+// How often a taxi tries its feeds while the coordinator indexes the zones: on a PDS a zone's feed
+// space appears a moment after the declaration
 const FEED_ATTEMPTS = 40;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Scenario
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// config/scenario.json: the zone the feed owner declares, the operator, and the rider's request
+// config/scenario.json: who declares which zones, which operator runs which vehicles of
+// taxi_fleet.json in which zones, and the rider's first request
 export interface DemoScenario {
-	zone: {
-		rkey: string;
-		declaration: Omit<FeedDeclaration, "$type" | "coordinator" | "createdAt">;
-	};
-	operator: { displayName: string };
+	feedOwners: Array<{
+		name: string;
+		displayName: string;
+		feeds: Array<{
+			rkey: string;
+			declaration: Omit<FeedDeclaration, "$type" | "coordinator" | "createdAt">;
+		}>;
+	}>;
+	operators: Array<{
+		name: string;
+		displayName: string;
+		// Its taxis' colour on the map
+		color: string;
+		// Record keys of the feeds its taxis follow
+		feeds: string[];
+		// Ids of its vehicles in taxi_fleet.json
+		vehicles: string[];
+	}>;
 	rider: {
 		displayName: string;
 		pickup: GeoPoint;
@@ -64,6 +80,9 @@ export interface DemoScenario {
 	};
 }
 
+// A call to the coordinator, as a protocol step before the runner times and numbers it
+export type DemoCall = Omit<ProtocolStep, "id" | "at" | "kind" | "category">;
+
 // What the demo runner learns while the participants are set up
 export interface DemoNetworkHooks {
 	// A taxi moved (TaxiBehavior's onMove)
@@ -71,7 +90,7 @@ export interface DemoNetworkHooks {
 	// A taxi's way ahead changed (TaxiBehavior's onCourse); for the map only
 	onCourse?(taxi: Did, points: GeoPoint[], onRoads: boolean): void;
 	// A call to the coordinator; records reach the protocol log instead
-	onCall(step: Omit<ProtocolStep, "at" | "kind">): void;
+	onCall(step: DemoCall): void;
 	// Failures in background work: the agents
 	onError(error: unknown): void;
 }
@@ -80,19 +99,46 @@ export interface DemoNetworkHooks {
 // Network
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// A zone: one feed declaration of a feed owner, as currently declared
+export interface DemoFeed {
+	uri: AtUri;
+	rkey: string;
+	owner: Did;
+	ownerName: string;
+	declaration: Draft<FeedDeclaration>;
+}
+
+export interface DemoOperator {
+	did: Did;
+	displayName: string;
+	color: string;
+	// Its registration status at the coordinator (active once it pays)
+	status: string;
+	// The feeds its taxis follow
+	feeds: AtUri[];
+}
+
 export interface DemoTaxi {
 	did: Did;
 	displayName: string;
+	operator: Did;
+	vehicle: TaxiConfig;
 	behavior: TaxiBehavior;
 }
 
 export interface DemoNetwork {
 	coordinator: Did;
-	// The zone's feed declaration, as its owner declared it
-	zone: { uri: AtUri; declaration: Draft<FeedDeclaration> };
-	operator: { did: Did; displayName: string };
+	feeds: DemoFeed[];
+	operators: DemoOperator[];
 	taxis: DemoTaxi[];
 	rider: { did: Did; displayName: string; client: HivemindRequester };
+	// The feed owner declares the feed again with another answer window, under the same record key
+	setAnswerWindow(feed: AtUri, answerWindowMs: number): Promise<void>;
+	// The feed owner allows a requester or agent on one of its private feeds, or takes it off
+	setFeedMember(feed: AtUri, subject: Did, allowed: boolean): Promise<void>;
+	// An operator's payment fails (suspended, and its taxis with it) or succeeds again (active).
+	// Only where the connection stands in for the payment service; rejects elsewhere
+	setOperatorSuspended(operator: Did, suspended: boolean): Promise<void>;
 	// Stop the agents, then what the connection runs
 	stop(): Promise<void>;
 }
@@ -109,61 +155,59 @@ export async function startDemoNetwork(
 ): Promise<DemoNetwork> {
 	const { coordinator } = connection;
 	names.set(coordinator, "Coordinator");
+	const vehicles = vehiclesByOperator(fleet, scenario);
 
-	// 1. The zone (step 8): its owner declares it as a feed (K2); the coordinator indexes it from
-	//    the firehose and creates its feed space
-	const zoneOwner = await connection.participant(ZONE_OWNER);
-	names.set(zoneOwner.did, "Zone owner");
-	const declaration: Draft<FeedDeclaration> = {
-		...scenario.zone.declaration,
-		coordinator,
-	};
-	const zoneUri = await new HivemindOrganization({
-		gateway: zoneOwner.gateway,
-		coordinator,
-	}).declareFeed(scenario.zone.rkey, declaration);
-	await connection.whenFeedIndexed(zoneUri);
-
-	// 2. The operator (step 9.1): active once its payment is recorded, or at once where the
-	//    coordinator runs without the payment service
-	const operator = await connection.participant(OPERATOR);
-	names.set(operator.did, scenario.operator.displayName);
-	const organization = new HivemindOrganization({
-		gateway: operator.gateway,
-		coordinator,
-	});
-	const registration = await organization.registerAsOperator();
-	hooks.onCall({
-		place: "coordinator call",
-		actor: scenario.operator.displayName,
-		summary: `registered as operator: ${registration.status}`,
-	});
-	if (registration.status !== "active") {
-		if (connection.recordPayment === undefined) {
-			throw new Error(
-				`The operator is ${registration.status}: this coordinator waits for payments, but there is no payment service. Run it with billing.paymentRequired false (--local does).`,
-			);
-		}
-		await connection.recordPayment(operator.did);
-		const active = await organization.registerAsOperator();
-		hooks.onCall({
-			place: "coordinator call",
-			actor: scenario.operator.displayName,
-			summary: `registered again after its payment: ${active.status}`,
+	// 1. The zones (step 8): each owner declares its feeds (K2); the coordinator indexes them from
+	//    the firehose and creates a feed space for each
+	const feeds: DemoFeed[] = [];
+	const owners = new Map<Did, HivemindOrganization>();
+	for (const owner of scenario.feedOwners) {
+		const account = await connection.participant(
+			`${ACCOUNT_PREFIX}${owner.name}`,
+		);
+		names.set(account.did, owner.displayName);
+		const organization = new HivemindOrganization({
+			gateway: account.gateway,
+			coordinator,
 		});
+		owners.set(account.did, organization);
+		for (const feed of owner.feeds) {
+			const declaration: Draft<FeedDeclaration> = {
+				...feed.declaration,
+				coordinator,
+			};
+			const uri = await organization.declareFeed(feed.rkey, declaration);
+			await connection.whenFeedIndexed(uri);
+			feeds.push({
+				uri,
+				rkey: feed.rkey,
+				owner: account.did,
+				ownerName: owner.displayName,
+				declaration,
+			});
+		}
 	}
+	const feedByRkey = new Map(feeds.map((feed) => [feed.rkey, feed]));
+	const feedByUri = new Map(feeds.map((feed) => [feed.uri, feed]));
 
-	// 3. The taxis (steps 9.2 to 9.4): profile, enrollment by the operator, then the feeds. A taxi
-	//    looks at the task space of a task it accepted every retryMs, so the winner starts soon
+	// 2. The operators and their taxis (step 9): registration, then each taxi's profile, its
+	//    enrollment, its place on private feeds, and its feeds. A taxi looks at the task space of a
+	//    task it accepted every retryMs, so the winner starts soon
 	const assignmentConfig: AssignmentConfig = {
 		...DEFAULT_ASSIGNMENT_CONFIG,
 		retryDelayMs: connection.retryMs,
 		maxAccessRetryDelayMs: connection.retryMs,
 	};
+	const operators: DemoOperator[] = [];
 	const taxis: DemoTaxi[] = [];
 	const agents: HivemindAgent[] = [];
+	// The rounds the free taxis may still ask the route service for, all together
+	const cruiseBudget = { roundsLeft: fleet.cruise?.maxRounds ?? 0 };
 	// Every agent is stopped even if one fails; the first failure is passed on afterwards
 	const stopAgents = async () => {
+		for (const { behavior } of taxis) {
+			behavior.stop();
+		}
 		const results = await Promise.allSettled(
 			agents.map((agent) => agent.stop()),
 		);
@@ -173,49 +217,101 @@ export async function startDemoNetwork(
 		}
 	};
 	try {
-		for (const vehicle of fleet.vehicles) {
-			const taxi = await connection.participant(`${TAXI_PREFIX}${vehicle.id}`);
-			names.set(taxi.did, vehicle.displayName);
-			const behavior = new TaxiBehavior(vehicle, {
-				timeScale: fleet.timeScale,
-				tickMs: fleet.tickMs,
-				roadDistanceFactor: fleet.roadDistanceFactor,
-				offerReserveMs: fleet.offerReserveMs,
-				onMove: (position) => hooks.onMove(taxi.did, position),
-				router,
-				onCourse: (points, onRoads) =>
-					hooks.onCourse?.(taxi.did, points, onRoads),
-			});
-			const agent = new HivemindAgent(
-				{
-					gateway: taxi.gateway,
-					coordinator,
-					profile: {
-						displayName: vehicle.displayName,
-						operator: operator.did,
-						taskTypes: declaration.taskTypes,
-						feeds: [zoneUri],
-					},
-					behavior,
-					trustedCoordinators: [coordinator],
-					onError: hooks.onError,
-				},
-				{ verifier: connection.verifier, assignmentConfig },
+		for (const operatorConfig of scenario.operators) {
+			const operatorFeeds = operatorConfig.feeds.map(
+				(rkey) => feedByRkey.get(rkey) as DemoFeed,
 			);
-			agents.push(agent);
-			await agent.publishProfile();
-			await organization.enrollAgent(taxi.did);
-			hooks.onCall({
-				place: "coordinator call",
-				actor: scenario.operator.displayName,
-				summary: `enrolled ${vehicle.displayName} as its agent`,
+			const operator = await registerOperator(
+				connection,
+				operatorConfig,
+				names,
+				hooks,
+			);
+			operators.push({
+				did: operator.did,
+				displayName: operatorConfig.displayName,
+				color: operatorConfig.color,
+				status: operator.status,
+				feeds: operatorFeeds.map(({ uri }) => uri),
 			});
-			await startWhenFeedsOpen(agent, connection.retryMs);
-			taxis.push({ did: taxi.did, displayName: vehicle.displayName, behavior });
+			for (const vehicle of vehicles.get(operatorConfig.name) ?? []) {
+				const taxi = await connection.participant(
+					`${ACCOUNT_PREFIX}${vehicle.id}`,
+				);
+				names.set(taxi.did, vehicle.displayName);
+				const behavior = new TaxiBehavior(vehicle, {
+					timeScale: fleet.timeScale,
+					tickMs: fleet.tickMs,
+					roadDistanceFactor: fleet.roadDistanceFactor,
+					offerReserveMs: fleet.offerReserveMs,
+					boardingSeconds: fleet.boardingSeconds,
+					alightingSeconds: fleet.alightingSeconds,
+					...(fleet.cruise === undefined
+						? {}
+						: { cruise: { config: fleet.cruise, budget: cruiseBudget } }),
+					onMove: (position) => hooks.onMove(taxi.did, position),
+					router,
+					onCourse: (points, onRoads) =>
+						hooks.onCourse?.(taxi.did, points, onRoads),
+				});
+				const agent = new HivemindAgent(
+					{
+						gateway: taxi.gateway,
+						coordinator,
+						profile: {
+							displayName: vehicle.displayName,
+							operator: operator.did,
+							taskTypes: [
+								...new Set(
+									operatorFeeds.flatMap(
+										({ declaration }) => declaration.taskTypes,
+									),
+								),
+							],
+							feeds: operatorFeeds.map(({ uri }) => uri),
+						},
+						behavior,
+						trustedCoordinators: [coordinator],
+						onError: hooks.onError,
+					},
+					{ verifier: connection.verifier, assignmentConfig },
+				);
+				agents.push(agent);
+				await agent.publishProfile();
+				await operator.organization.enrollAgent(taxi.did);
+				hooks.onCall({
+					place: "coordinator call",
+					actor: operatorConfig.displayName,
+					summary: `enrolled ${vehicle.displayName} as its agent`,
+				});
+				// A private feed's owner lets the taxi read it, before the taxi follows it
+				for (const feed of operatorFeeds) {
+					if (feed.declaration.access === "private") {
+						await owners.get(feed.owner)?.setFeedMember({
+							feed: feed.uri,
+							subject: taxi.did,
+							allowed: true,
+						});
+						hooks.onCall({
+							place: "coordinator call",
+							actor: feed.ownerName,
+							summary: `allowed ${vehicle.displayName} on ${feed.declaration.displayName}`,
+						});
+					}
+				}
+				await startWhenFeedsOpen(agent, connection.retryMs);
+				taxis.push({
+					did: taxi.did,
+					displayName: vehicle.displayName,
+					operator: operator.did,
+					vehicle,
+					behavior,
+				});
+			}
 		}
 
-		// 4. The rider (step 10): registers; the request follows when the ride starts
-		const rider = await connection.participant(RIDER);
+		// 3. The rider (step 10): registers; requests follow when the rider asks for a ride
+		const rider = await connection.participant(`${ACCOUNT_PREFIX}${RIDER}`);
 		names.set(rider.did, scenario.rider.displayName);
 		const client = new HivemindRequester({
 			gateway: rider.gateway,
@@ -227,18 +323,47 @@ export async function startDemoNetwork(
 			actor: scenario.rider.displayName,
 			summary: `registered as requester: ${riderRegistration.status}`,
 		});
+
+		// The owner of a feed, which acts on it
+		const ownerOf = (uri: AtUri) => {
+			const feed = feedByUri.get(uri);
+			const organization =
+				feed === undefined ? undefined : owners.get(feed.owner);
+			if (feed === undefined || organization === undefined) {
+				throw new Error(`No feed ${uri} in this demo`);
+			}
+			return { feed, organization };
+		};
 		return {
 			coordinator,
-			zone: { uri: zoneUri, declaration },
-			operator: {
-				did: operator.did,
-				displayName: scenario.operator.displayName,
-			},
+			feeds,
+			operators,
 			taxis,
 			rider: {
 				did: rider.did,
 				displayName: scenario.rider.displayName,
 				client,
+			},
+			setAnswerWindow: async (uri, answerWindowMs) => {
+				const { feed, organization } = ownerOf(uri);
+				const declaration = { ...feed.declaration, answerWindowMs };
+				await organization.declareFeed(feed.rkey, declaration);
+				feed.declaration = declaration;
+			},
+			setFeedMember: async (uri, subject, allowed) => {
+				const { feed, organization } = ownerOf(uri);
+				await organization.setFeedMember({ feed: feed.uri, subject, allowed });
+			},
+			setOperatorSuspended: async (operator, suspended) => {
+				const report = suspended
+					? connection.failPayment
+					: connection.recordPayment;
+				if (report === undefined) {
+					throw new Error(
+						"Payments can only be simulated on the in-memory network: this coordinator has no payment service",
+					);
+				}
+				await report(operator);
 			},
 			// The connection stops even if an agent does not
 			stop: async () => {
@@ -256,7 +381,80 @@ export async function startDemoNetwork(
 	}
 }
 
-// Follow the agent's feeds. On a PDS the coordinator may still be indexing the zone, and its feed
+// The vehicles of each operator, by its scenario name. Every operator feed and vehicle must exist
+function vehiclesByOperator(
+	fleet: TaxiFleetConfig,
+	scenario: DemoScenario,
+): Map<string, TaxiConfig[]> {
+	const feedRkeys = new Set(
+		scenario.feedOwners.flatMap(({ feeds }) => feeds.map(({ rkey }) => rkey)),
+	);
+	const byId = new Map(fleet.vehicles.map((vehicle) => [vehicle.id, vehicle]));
+	const result = new Map<string, TaxiConfig[]>();
+	for (const operator of scenario.operators) {
+		const unknownFeed = operator.feeds.find((rkey) => !feedRkeys.has(rkey));
+		if (unknownFeed !== undefined) {
+			throw new Error(
+				`scenario.json: operator ${operator.name} follows unknown feed ${unknownFeed}`,
+			);
+		}
+		result.set(
+			operator.name,
+			operator.vehicles.map((id) => {
+				const vehicle = byId.get(id);
+				if (vehicle === undefined) {
+					throw new Error(
+						`scenario.json: operator ${operator.name} runs unknown vehicle ${id} (taxi_fleet.json)`,
+					);
+				}
+				return vehicle;
+			}),
+		);
+	}
+	return result;
+}
+
+// Register an operator: active once its payment is recorded, or at once where the coordinator runs
+// without the payment service
+async function registerOperator(
+	connection: DemoConnection,
+	config: DemoScenario["operators"][number],
+	names: Map<Did, string>,
+	hooks: DemoNetworkHooks,
+): Promise<{ did: Did; status: string; organization: HivemindOrganization }> {
+	const account = await connection.participant(
+		`${ACCOUNT_PREFIX}${config.name}`,
+	);
+	names.set(account.did, config.displayName);
+	const organization = new HivemindOrganization({
+		gateway: account.gateway,
+		coordinator: connection.coordinator,
+	});
+	const registration = await organization.registerAsOperator();
+	hooks.onCall({
+		place: "coordinator call",
+		actor: config.displayName,
+		summary: `registered as operator: ${registration.status}`,
+	});
+	if (registration.status === "active") {
+		return { did: account.did, status: registration.status, organization };
+	}
+	if (connection.recordPayment === undefined) {
+		throw new Error(
+			`The operator is ${registration.status}: this coordinator waits for payments, but there is no payment service. Run it with billing.paymentRequired false (--local does).`,
+		);
+	}
+	await connection.recordPayment(account.did);
+	const active = await organization.registerAsOperator();
+	hooks.onCall({
+		place: "coordinator call",
+		actor: config.displayName,
+		summary: `registered again after its payment: ${active.status}`,
+	});
+	return { did: account.did, status: active.status, organization };
+}
+
+// Follow the agent's feeds. On a PDS the coordinator may still be indexing the zones, and a feed
 // space refuses until it exists, so the agent tries again for a while
 async function startWhenFeedsOpen(
 	agent: HivemindAgent,

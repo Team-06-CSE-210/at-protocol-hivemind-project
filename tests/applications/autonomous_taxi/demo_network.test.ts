@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULT_DEMO_CONFIG } from "../../../demo/autonomous_taxi/config/demo_config.js";
 import { connectInMemory } from "../../../demo/autonomous_taxi/demo_connection.js";
-import { milestonesOf, runScenarioRide } from "./scenario_ride.js";
+import {
+	dispatchesOf,
+	expectedCalls,
+	milestonesOf,
+	runScenarioRide,
+} from "./scenario_ride.js";
 
 // The demo on the in-memory network, without the event stream or the map: the scenario's ride runs
 // through the coordinator, the SDK and the payment stand-in until the rider sees it completed,
@@ -19,15 +24,11 @@ test("the scenario's ride completes through the coordinator and the SDK", async 
 	// Onboarding went through the coordinator's calls, with the payment stand-in
 	assert.deepEqual(
 		ride.calls.map(({ summary }) => summary),
-		[
-			"registered as operator: pendingPayment",
-			"registered again after its payment: active",
-			...ride.fleet.vehicles.map(
-				({ displayName }) => `enrolled ${displayName} as its agent`,
-			),
-			"registered as requester: active",
-		],
+		expectedCalls(ride, { paymentFirst: true }),
 	);
+
+	// The pickup lies in three overlapping public zones, so the call for offers went to each
+	assert.equal(dispatchesOf(ride), 3);
 
 	// A taxi of the fleet carried the ride out, and the rider saw its final report
 	assert.ok(ride.taxis.includes(ride.completed.assignedAgent as never));
