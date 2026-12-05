@@ -33,7 +33,9 @@ import {
 	fakeMatching,
 	fakeRouter,
 	fakeSigner,
+	OPERATOR,
 	RIDER,
+	registration,
 	rideOffer,
 	rideRequest,
 	START,
@@ -338,6 +340,45 @@ describe("task runner: auto mode", () => {
 		assert.equal(harness.spaces.assignments.get(taskId)?.agent, TAXI_ONE);
 	});
 
+	test("an agent that lost its access after it offered does not win; the next eligible one does", async () => {
+		const harness = await seededHarness();
+		const { spaces, stores } = harness;
+		const taskId = taskIdFor("revoked");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 120)));
+		await settle(harness);
+
+		// 1. The faster taxi is suspended after it offered; the other taxi's answer ends collection
+		await stores.participants.put(registration(TAXI_TWO, "agent", "suspended"));
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 300)));
+		await settle(harness);
+
+		// 2. The best offer's agent can no longer read the feed, so the next eligible one wins
+		assert.equal(spaces.phaseOf(taskId), "assigned");
+		assert.equal(spaces.assignments.get(taskId)?.agent, TAXI_ONE);
+		assert.equal(
+			await stores.billing.countAssignments(TAXI_TWO, monthOf(START)),
+			0,
+		);
+	});
+
+	test("with no accepting agent still eligible at respondBy, the task ends in noOffers", async () => {
+		const harness = await seededHarness();
+		const { spaces, stores } = harness;
+		const taskId = taskIdFor("allrevoked");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 300)));
+		await settle(harness);
+
+		// The operator's payment fails before the answer window (30 s) ends
+		await stores.participants.put(
+			registration(OPERATOR, "operator", "suspended"),
+		);
+		await advance(harness, 30_000);
+		assert.equal(spaces.phaseOf(taskId), "noOffers");
+		assert.equal(spaces.assignments.size, 0);
+	});
+
 	test("only declines end in noOffers", async () => {
 		const harness = await seededHarness();
 		const taskId = taskIdFor("declines");
@@ -465,6 +506,29 @@ describe("task runner: choose mode", () => {
 		await settle(harness);
 		assert.equal(harness.spaces.phaseOf(taskId), "awaitingSelection");
 
+		harness.spaces.pushTaskSpace(taskId, created(RIDER, "self", selection));
+		await settle(harness);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+		assert.equal(harness.spaces.assignments.get(taskId)?.agent, TAXI_ONE);
+	});
+
+	test("a selected agent that lost its access meanwhile falls back to the next eligible option", async () => {
+		const { harness, taskId } = await awaitingSelection("chooserevoked");
+		const state = harness.spaces.lastState(taskId);
+		assert.deepEqual(
+			state?.options?.map(({ agent }) => agent),
+			[TAXI_TWO, TAXI_ONE],
+		);
+
+		// The rider picks the first option after its taxi was suspended
+		await harness.stores.participants.put(
+			registration(TAXI_TWO, "agent", "suspended"),
+		);
+		const selection = {
+			$type: "com.hivemind-network.requester.selection",
+			optionId: state?.options?.[0].optionId ?? "",
+			createdAt: "2026-11-19T12:00:05.000Z",
+		};
 		harness.spaces.pushTaskSpace(taskId, created(RIDER, "self", selection));
 		await settle(harness);
 		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
