@@ -54,9 +54,10 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	observedEndWaitMs: 10_000,
 	roadRouting: [
 		// Mapbox's Directions API, with live traffic (driving-traffic), when MAPBOX_ACCESS_TOKEN is
-		// set: at most 300 requests per minute (https://docs.mapbox.com/api/navigation/directions/),
-		// so one every 200 ms. On a map that is not Mapbox's, its terms ask for a "powered by"
-		// credit to Mapbox next to OpenStreetMap's (https://docs.mapbox.com/help/dive-deeper/attribution/)
+		// set: at most 300 requests per minute (https://docs.mapbox.com/api/navigation/directions/);
+		// one every 210 ms is about 286, a margin below the limit. On a map that is not Mapbox's,
+		// its terms ask for a "powered by" credit to Mapbox next to OpenStreetMap's
+		// (https://docs.mapbox.com/help/dive-deeper/attribution/)
 		{
 			name: "Mapbox Directions",
 			baseUrl: "https://api.mapbox.com",
@@ -66,7 +67,7 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 				'Routes powered by <a href="https://www.mapbox.com/">Mapbox</a>',
 			userAgent:
 				"hivemind-taxi-demo (https://github.com/Team-06-CSE-210/at-protocol-hivemind-project)",
-			minIntervalMs: 200,
+			minIntervalMs: 210,
 			timeoutMs: 5_000,
 		},
 		// Without a token: FOSSGIS's public car routing, also behind openstreetmap.org's

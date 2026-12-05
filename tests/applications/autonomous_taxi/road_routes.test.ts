@@ -4,6 +4,7 @@ import type { GeoPoint } from "../../../core/protocol/interfaces/internal/types.
 import {
 	durationOf,
 	lengthOf,
+	NO_ROAD,
 	OsrmRoadRouter,
 	type OsrmRoutingConfig,
 	positionAt,
@@ -85,7 +86,7 @@ describe("road routes: OSRM", () => {
 			urls[0],
 			/^https:\/\/osrm\.example\/routed-car\/route\/v1\/driving\/-117\.197,32\.7549;-117\.164,32\.748;-117\.24,32\.798\?/,
 		);
-		assert.ok(legs !== undefined);
+		assert.ok(Array.isArray(legs));
 		assert.equal(legs.length, 2);
 		const [toPickup, toDropoff] = legs;
 		assert.deepEqual(toPickup.points[0], TAXI);
@@ -107,7 +108,7 @@ describe("road routes: OSRM", () => {
 			throw new TypeError("fetch failed");
 		}) as typeof fetch;
 		const cases: Array<[string, typeof fetch]> = [
-			["no route", fakeFetch({ code: "NoRoute" }).fetchRoute],
+			["refused", fakeFetch({ code: "InvalidQuery" }, 400).fetchRoute],
 			["server error", fakeFetch({}, 500).fetchRoute],
 			["not OSRM", fakeFetch({ code: "Ok", routes: [{}] }).fetchRoute],
 			["offline", offline],
@@ -120,6 +121,28 @@ describe("road routes: OSRM", () => {
 			});
 			assert.equal(await router.route(stops), undefined, name);
 			assert.equal(errors.length, 1, name);
+		}
+	});
+
+	test("answers NO_ROAD, not as an error, when the service finds no road joining the stops", async () => {
+		const cases: Array<[string, typeof fetch]> = [
+			[
+				"Mapbox: roads that do not connect",
+				fakeFetch({ code: "NoRoute" }).fetchRoute,
+			],
+			[
+				"OSRM: no road reaches a stop",
+				fakeFetch({ code: "NoSegment" }, 400).fetchRoute,
+			],
+		];
+		for (const [name, fetchRoute] of cases) {
+			const errors: unknown[] = [];
+			const router = new OsrmRoadRouter(CONFIG, {
+				fetchRoute,
+				onError: (error) => errors.push(error),
+			});
+			assert.equal(await router.route([TAXI, PICKUP]), NO_ROAD, name);
+			assert.equal(errors.length, 0, name);
 		}
 	});
 
@@ -207,7 +230,7 @@ describe("road routes: stops off the road", () => {
 			PICKUP,
 			DROPOFF,
 		]);
-		assert.ok(legs !== undefined);
+		assert.ok(Array.isArray(legs));
 		const [toPickup, toDropoff] = legs;
 		// OSRM snapped the taxi 0.0001° (about 9 m) and the pickup about 11 m onto the road; the
 		// dropoff lies on it

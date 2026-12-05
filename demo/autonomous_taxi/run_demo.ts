@@ -40,6 +40,7 @@ import {
 } from "./demo_network.js";
 import { stepOf } from "./protocol_steps.js";
 import {
+	NO_ROAD,
 	OsrmRoadRouter,
 	type RoadRouter,
 	routeServiceOf,
@@ -79,6 +80,8 @@ const NO_ROAD_NEAR = [
 	"No available road found near pickup location",
 	"No available road found near drop-off location",
 ];
+// ... and when both lie near roads that do not connect (one on an island, say)
+const NO_ROAD_BETWEEN = "No road connects the pickup and drop-off locations";
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Demo state and event stream
@@ -272,21 +275,57 @@ async function runRide(
 }
 
 // Why the rider's app does not request a ride: a stop (pickup, dropoff) farther than
-// maxOffRoadMeters from any road the router finds. Without a router, or when it does not answer,
-// the app cannot tell and requests the ride; the taxis then drive in straight lines.
+// maxOffRoadMeters from any road the router finds, or no road joining the two. When the service
+// answers that no road joins them, the app asks for each stop alone to tell whether one lies too
+// far off. Without a router, or when it does not answer, the app cannot tell and requests the
+// ride; the taxis then drive in straight lines.
 async function roadRefusalOf(
 	router: RoadRouter | undefined,
 	stops: [GeoPoint, GeoPoint],
 	maxOffRoadMeters: number,
 ): Promise<string | undefined> {
-	const legs = await router?.route(stops);
+	if (router === undefined) {
+		return undefined;
+	}
+	const legs = await router.route(stops);
 	if (legs === undefined) {
 		return undefined;
 	}
-	const far = stopsFarFromRoad(legs, maxOffRoadMeters);
-	return far.length === 0
-		? undefined
-		: far.map((stop) => NO_ROAD_NEAR[stop]).join(". ");
+	const far =
+		legs === NO_ROAD
+			? await stopsFarAlone(router, stops, maxOffRoadMeters)
+			: stopsFarFromRoad(legs, maxOffRoadMeters);
+	if (far === undefined) {
+		return undefined;
+	}
+	if (far.length === 0) {
+		return legs === NO_ROAD ? NO_ROAD_BETWEEN : undefined;
+	}
+	return far.map((stop) => NO_ROAD_NEAR[stop]).join(". ");
+}
+
+// The stops, by index, that lie farther than maxMeters off the road, each asked for alone as a
+// route from the stop to itself; undefined if none is too far and the router did not answer for
+// one of them, so the app cannot tell
+async function stopsFarAlone(
+	router: RoadRouter,
+	stops: GeoPoint[],
+	maxMeters: number,
+): Promise<number[] | undefined> {
+	const far: number[] = [];
+	let unknown = false;
+	for (const [index, stop] of stops.entries()) {
+		const alone = await router.route([stop, stop]);
+		if (alone === undefined) {
+			unknown = true;
+		} else if (
+			alone === NO_ROAD ||
+			stopsFarFromRoad(alone, maxMeters).length > 0
+		) {
+			far.push(index);
+		}
+	}
+	return far.length === 0 && unknown ? undefined : far;
 }
 
 // Choose mode: the rider takes the best-ranked option after a short look at the options

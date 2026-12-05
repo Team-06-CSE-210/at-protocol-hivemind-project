@@ -12,7 +12,10 @@ import type {
 	TypedObject,
 } from "../../../core/protocol/interfaces/internal/types.js";
 import { rideTaskType } from "../../../core/protocol/type_definition/task_types/taxi_ride.js";
-import type { RoadRoute } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
+import {
+	NO_ROAD,
+	type RoadRoute,
+} from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 import {
 	TaxiBehavior,
 	type TaxiConfig,
@@ -374,27 +377,29 @@ describe("taxi behavior: carrying out a ride", () => {
 		assert.deepEqual(courses[1].points.at(-1), BALBOA_PARK);
 	});
 
-	test("drives in straight lines when the router cannot answer", async () => {
-		const reports: Draft<AgentProgress>[] = [];
-		const courses: { points: GeoPoint[]; onRoads: boolean }[] = [];
-		const taxi = new TaxiBehavior(
-			downtownTaxi,
-			instantSimulation({
-				router: { route: async () => undefined },
-				onCourse: (points, onRoads) => courses.push({ points, onRoads }),
-			}),
-		);
-		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+	test("drives in straight lines when the router cannot answer or finds no road", async () => {
+		for (const answer of [undefined, NO_ROAD] as const) {
+			const reports: Draft<AgentProgress>[] = [];
+			const courses: { points: GeoPoint[]; onRoads: boolean }[] = [];
+			const taxi = new TaxiBehavior(
+				downtownTaxi,
+				instantSimulation({
+					router: { route: async () => answer },
+					onCourse: (points, onRoads) => courses.push({ points, onRoads }),
+				}),
+			);
+			const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
 
-		await taxi.onAssignment(assignmentFor(request), async (progress) => {
-			reports.push(progress);
-		});
-		assert.equal(reports.at(-1)?.status, "completed");
-		assert.deepEqual(taxi.currentPosition, BALBOA_PARK);
-		assert.deepEqual(courses[0], {
-			points: [downtownTaxi.start, LITTLE_ITALY, BALBOA_PARK],
-			onRoads: false,
-		});
+			await taxi.onAssignment(assignmentFor(request), async (progress) => {
+				reports.push(progress);
+			});
+			assert.equal(reports.at(-1)?.status, "completed", String(answer));
+			assert.deepEqual(taxi.currentPosition, BALBOA_PARK);
+			assert.deepEqual(courses[0], {
+				points: [downtownTaxi.start, LITTLE_ITALY, BALBOA_PARK],
+				onRoads: false,
+			});
+		}
 	});
 
 	test("reports failed when the assignment carries no valid ride", async () => {

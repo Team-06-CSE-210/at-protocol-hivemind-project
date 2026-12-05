@@ -172,7 +172,15 @@ function ZoneShape({ zone }: { zone: Zone }) {
 // the route service asks for. Without a course from the runner, straight lines through the stops.
 function Course({ ride, taxis }: { ride?: Ride; taxis: Taxi[] }) {
 	const taxi = taxis.find(({ did }) => did === ride?.assignedAgent);
-	if (ride === undefined || taxi === undefined || ride.phase !== "assigned") {
+	// The taxi's last report (completed, failed) can come before the task's phase changes; the
+	// course is over then, so no straight lines either
+	const over = ride?.progress === "completed" || ride?.progress === "failed";
+	if (
+		ride === undefined ||
+		taxi === undefined ||
+		ride.phase !== "assigned" ||
+		over
+	) {
 		return null;
 	}
 	const { course } = taxi;

@@ -274,9 +274,10 @@ export class TaxiBehavior implements AgentBehavior {
 		);
 	}
 
-	// The legs between the stops from the router, if it answers, and before the deadline (real
-	// time) if there is one; undefined without a router, after the deadline, or when it fails.
-	// The one place that checks the router's answer, whichever router it is.
+	// The legs between the stops from the router, if it answers with them, and before the
+	// deadline (real time) if there is one; undefined without a router, after the deadline, when
+	// it fails, or when it answers that no road joins the stops. The one place that checks the
+	// router's answer, whichever router it is.
 	private async askRouter(
 		stops: GeoPoint[],
 		deadline?: Date,
@@ -301,7 +302,9 @@ export class TaxiBehavior implements AgentBehavior {
 			const legs = await (late === undefined
 				? answer
 				: Promise.race([answer, late]));
-			return legs?.length === stops.length - 1 ? legs : undefined;
+			return Array.isArray(legs) && legs.length === stops.length - 1
+				? legs
+				: undefined;
 		} finally {
 			clearTimeout(timer);
 		}

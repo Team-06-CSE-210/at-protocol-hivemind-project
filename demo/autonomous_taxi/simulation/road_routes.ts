@@ -38,11 +38,16 @@ export interface RoadRoute {
 	roadToEndMeters: number;
 }
 
+// The service's answer that no road joins the stops: their roads do not connect (an island), or a
+// stop lies beyond the reach of any road. An answer, unlike undefined, so not reported as an error.
+export const NO_ROAD = "noRoad";
+
 export interface RoadRouter {
-	// Find the legs between consecutive stops (stops.length - 1 of them); undefined when the
-	// service cannot answer, so the caller drives in straight lines instead. Never rejects: an
-	// implementation reports why it could not answer to its own onError.
-	route(stops: GeoPoint[]): Promise<RoadRoute[] | undefined>;
+	// Find the legs between consecutive stops (stops.length - 1 of them); NO_ROAD when the service
+	// answers that no road joins them; undefined when it cannot answer. Either way the caller
+	// drives in straight lines instead. Never rejects: an implementation reports why it could not
+	// answer to its own onError.
+	route(stops: GeoPoint[]): Promise<RoadRoute[] | typeof NO_ROAD | undefined>;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -121,7 +126,9 @@ export class OsrmRoadRouter implements RoadRouter {
 	}
 
 	// Ask the service for the legs between the stops, one request for all of them
-	async route(stops: GeoPoint[]): Promise<RoadRoute[] | undefined> {
+	async route(
+		stops: GeoPoint[],
+	): Promise<RoadRoute[] | typeof NO_ROAD | undefined> {
 		// One request at a time, minIntervalMs apart
 		await this.waitForTurn();
 		const coordinates = stops
@@ -134,17 +141,23 @@ export class OsrmRoadRouter implements RoadRouter {
 				headers: { "User-Agent": this.config.userAgent },
 				signal: AbortSignal.timeout(this.config.timeoutMs),
 			});
+			const body: unknown = await response.json().catch(() => undefined);
+			// OSRM and Mapbox answer this with a code, whatever the HTTP status
+			if (isNoRoadAnswer(body)) {
+				return NO_ROAD;
+			}
 			if (!response.ok) {
 				throw new Error(`${this.config.name}: HTTP ${response.status}`);
 			}
-			const route = parseOsrmRoute(await response.json());
+			const route = parseOsrmRoute(body);
 			const legs = route === undefined ? undefined : legsOf(route, stops);
 			if (legs === undefined) {
 				throw new Error(`${this.config.name}: no route in the answer`);
 			}
 			return legs;
 		} catch (error) {
-			// Offline, timed out, or no route: the caller drives in straight lines
+			// Offline, timed out, an error or an answer it cannot read: the caller drives in
+			// straight lines
 			this.options.onError?.(error);
 			return undefined;
 		}
@@ -159,6 +172,13 @@ export class OsrmRoadRouter implements RoadRouter {
 			await new Promise((resolve) => setTimeout(resolve, at - now));
 		}
 	}
+}
+
+// An answer that no road joins the stops: NoRoute (roads that do not connect), NoSegment (a stop
+// no road reaches) (http://project-osrm.org/docs/v5.24.0/api/#responses)
+function isNoRoadAnswer(body: unknown): boolean {
+	const code = (body as { code?: unknown } | null | undefined)?.code;
+	return code === "NoRoute" || code === "NoSegment";
 }
 
 // The first route of an OSRM answer, read from the network as unknown; undefined unless the
