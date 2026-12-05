@@ -3,8 +3,9 @@ import type { GeoPoint } from "../../../core/protocol/interfaces/internal/types.
 // Routes along the roads for the simulated taxis: where a taxi drives and how long each stretch
 // takes. TaxiBehavior asks a RoadRouter for its course; without one, or when the service cannot
 // answer, it drives in a straight line (straightRoute), as before.
-// OsrmRoadRouter asks an OSRM route service; another service (one with live traffic, say) is
-// another RoadRouter, and nothing else changes.
+// OsrmRoadRouter asks a service that answers in OSRM's format: an OSRM server, or Mapbox's
+// Directions API (with live traffic). A service that answers otherwise is another RoadRouter, and
+// nothing else changes.
 // Used by: simulation/taxi_behavior.ts, demo_network.ts, run_demo.ts, config/demo_config.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -49,11 +50,20 @@ export interface RoadRouter {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 export interface OsrmRoutingConfig {
-	// The service up to its profile; requests go to <baseUrl>/route/v1/driving/<lon,lat;…>
+	// Shown in the runner's log
+	readonly name: string;
+	// Requests go to <baseUrl>/<routePath>/<lon,lat;…>
 	readonly baseUrl: string;
+	// The route endpoint with its profile: "route/v1/driving" on an OSRM server,
+	// "directions/v5/mapbox/driving-traffic" on Mapbox
+	readonly routePath: string;
+	// The environment variable (.env) with the access token the service needs; none: no token
+	readonly accessTokenVariable?: string;
+	// Credit the map shows while a course follows this service's roads, as its terms ask
+	readonly attribution: string;
 	// Sent with every request: public services ask for a name to contact
 	readonly userAgent: string;
-	// Least time between two requests; FOSSGIS's service allows one per second
+	// Least time between two requests, from the service's rate limit
 	readonly minIntervalMs: number;
 	// A request that takes longer is given up, and the taxi drives in a straight line
 	readonly timeoutMs: number;
@@ -63,8 +73,28 @@ export interface OsrmRoadRouterOptions {
 	// Why a request found no route (offline, timed out, an error or an answer it cannot read);
 	// the taxi then drives in straight lines
 	onError?: (error: unknown) => void;
+	// The service's access token, if it needs one (routeServiceOf); never logged
+	accessToken?: string;
 	// Injected so tests run without the network
 	fetchRoute?: typeof fetch;
+}
+
+// The first service of the list that can be used: one whose access token variable is set in the
+// environment, or one that needs no token. Undefined if none can.
+export function routeServiceOf(
+	services: readonly OsrmRoutingConfig[],
+	environment: Readonly<Record<string, string | undefined>>,
+): { service: OsrmRoutingConfig; accessToken?: string } | undefined {
+	for (const service of services) {
+		if (service.accessTokenVariable === undefined) {
+			return { service };
+		}
+		const accessToken = environment[service.accessTokenVariable];
+		if (accessToken !== undefined && accessToken !== "") {
+			return { service, accessToken };
+		}
+	}
+	return undefined;
 }
 
 // The parts of an OSRM route answer this file reads (http://project-osrm.org/docs/v5.24.0/api/)
@@ -75,7 +105,8 @@ interface OsrmRoute {
 	legs: { distance: number[]; duration: number[] }[];
 }
 
-// Routes from an OSRM service. One instance serves all taxis, so they share its pace.
+// Routes from a service that answers in OSRM's format. One instance serves all taxis, so they
+// share its pace.
 export class OsrmRoadRouter implements RoadRouter {
 	// When the latest request was sent, or is due to be sent
 	private nextRequestAt = 0;
@@ -96,19 +127,20 @@ export class OsrmRoadRouter implements RoadRouter {
 		const coordinates = stops
 			.map(({ latE7, lonE7 }) => `${lonE7 / E7},${latE7 / E7}`)
 			.join(";");
-		const url = `${this.config.baseUrl}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&annotations=distance,duration`;
+		const { accessToken } = this.options;
+		const url = `${this.config.baseUrl}/${this.config.routePath}/${coordinates}?overview=full&geometries=geojson&annotations=distance,duration${accessToken === undefined ? "" : `&access_token=${encodeURIComponent(accessToken)}`}`;
 		try {
 			const response = await this.fetchRoute(url, {
 				headers: { "User-Agent": this.config.userAgent },
 				signal: AbortSignal.timeout(this.config.timeoutMs),
 			});
 			if (!response.ok) {
-				throw new Error(`OSRM route failed: HTTP ${response.status}`);
+				throw new Error(`${this.config.name}: HTTP ${response.status}`);
 			}
 			const route = parseOsrmRoute(await response.json());
 			const legs = route === undefined ? undefined : legsOf(route, stops);
 			if (legs === undefined) {
-				throw new Error("OSRM route failed: no route in the answer");
+				throw new Error(`${this.config.name}: no route in the answer`);
 			}
 			return legs;
 		} catch (error) {

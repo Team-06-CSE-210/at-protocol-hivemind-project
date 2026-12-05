@@ -44,6 +44,8 @@ export interface Course {
 	points: GeoPoint[];
 	// Along the roads, from the route service; false: straight lines
 	onRoads: boolean;
+	// Along the roads: the credit the route service's terms ask the map to show
+	attribution?: string;
 }
 
 // An agent of the fleet, as its public agent.profile names it

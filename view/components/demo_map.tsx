@@ -104,7 +104,7 @@ export default function DemoMap({ zones, taxis, ride, config }: DemoMapProps) {
 				</>
 			)}
 
-			<Course ride={ride} taxis={taxis} config={config} />
+			<Course ride={ride} taxis={taxis} />
 
 			{taxis.map((taxi) => {
 				const serving = taxi.did === ride?.assignedAgent;
@@ -168,17 +168,9 @@ function ZoneShape({ zone }: { zone: Zone }) {
 
 // The serving taxi's course: to the pickup, then with the rider to the destination. The runner
 // sends the course of each leg as the taxi drives it, along the roads or, where the route service
-// did not answer, in straight lines; the map cuts off what the taxi has driven. Without a course
-// from the runner, straight lines through the stops.
-function Course({
-	ride,
-	taxis,
-	config,
-}: {
-	ride?: Ride;
-	taxis: Taxi[];
-	config: ViewConfig;
-}) {
+// did not answer, in straight lines; the map cuts off what the taxi has driven and shows the credit
+// the route service asks for. Without a course from the runner, straight lines through the stops.
+function Course({ ride, taxis }: { ride?: Ride; taxis: Taxi[] }) {
 	const taxi = taxis.find(({ did }) => did === ride?.assignedAgent);
 	if (ride === undefined || taxi === undefined || ride.phase !== "assigned") {
 		return null;
@@ -207,7 +199,9 @@ function Course({
 			key={course.onRoads ? "roads" : "straight"}
 			positions={ahead.map(toLatLng)}
 			pathOptions={course.onRoads ? ROAD_COURSE : STRAIGHT_COURSE}
-			{...(course.onRoads ? { attribution: config.routeAttribution } : {})}
+			{...(course.attribution === undefined
+				? {}
+				: { attribution: course.attribution })}
 		/>
 	);
 }

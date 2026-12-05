@@ -7,6 +7,7 @@ import {
 	OsrmRoadRouter,
 	type OsrmRoutingConfig,
 	positionAt,
+	routeServiceOf,
 	stopsFarFromRoad,
 	straightLineDistance,
 	straightRoute,
@@ -15,10 +16,22 @@ import {
 // The taxis' routes on their own: OSRM answers come from a fake fetch, nothing goes online.
 
 const CONFIG: OsrmRoutingConfig = {
+	name: "Test OSRM",
 	baseUrl: "https://osrm.example/routed-car",
+	routePath: "route/v1/driving",
+	attribution: "Routes: test",
 	userAgent: "hivemind-test",
 	minIntervalMs: 0,
 	timeoutMs: 1_000,
+};
+
+// A service that needs an access token, as Mapbox's Directions API does
+const TOKEN_CONFIG: OsrmRoutingConfig = {
+	...CONFIG,
+	name: "Test Mapbox",
+	baseUrl: "https://api.example",
+	routePath: "directions/v5/mapbox/driving-traffic",
+	accessTokenVariable: "TEST_ROUTE_TOKEN",
 };
 
 const TAXI = { latE7: 327549000, lonE7: -1171970000 };
@@ -122,6 +135,37 @@ describe("road routes: OSRM", () => {
 			router.route([TAXI, PICKUP, DROPOFF]),
 		]);
 		assert.ok(Date.now() - started >= 45);
+	});
+
+	test("sends the access token to a service that needs one, and never reports it", async () => {
+		const { urls, fetchRoute } = fakeFetch({ message: "Not Authorized" }, 401);
+		const errors: unknown[] = [];
+		const router = new OsrmRoadRouter(TOKEN_CONFIG, {
+			accessToken: "secret+token",
+			fetchRoute,
+			onError: (error) => errors.push(error),
+		});
+		assert.equal(await router.route([TAXI, PICKUP]), undefined);
+
+		assert.match(
+			urls[0],
+			/^https:\/\/api\.example\/directions\/v5\/mapbox\/driving-traffic\/-117\.197,32\.7549;-117\.164,32\.748\?.*&access_token=secret%2Btoken$/,
+		);
+		assert.equal(errors.length, 1);
+		assert.doesNotMatch(String(errors[0]), /secret/);
+	});
+
+	test("picks the first service it can use: with its token set, or needing none", () => {
+		const services = [TOKEN_CONFIG, CONFIG];
+		assert.deepEqual(routeServiceOf(services, { TEST_ROUTE_TOKEN: "token" }), {
+			service: TOKEN_CONFIG,
+			accessToken: "token",
+		});
+		assert.deepEqual(routeServiceOf(services, { TEST_ROUTE_TOKEN: "" }), {
+			service: CONFIG,
+		});
+		assert.deepEqual(routeServiceOf(services, {}), { service: CONFIG });
+		assert.equal(routeServiceOf([TOKEN_CONFIG], {}), undefined);
 	});
 });
 

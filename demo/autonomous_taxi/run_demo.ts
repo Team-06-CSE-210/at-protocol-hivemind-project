@@ -42,6 +42,7 @@ import { stepOf } from "./protocol_steps.js";
 import {
 	OsrmRoadRouter,
 	type RoadRouter,
+	routeServiceOf,
 	stopsFarFromRoad,
 } from "./simulation/road_routes.js";
 import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
@@ -60,8 +61,9 @@ import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 // The ride starts when the first map connects to the event stream. With --headless it starts at
 // once, and the process ends with the ride: exit code 0 if the ride completed without anomalies.
 // With --log the protocol log is appended to the file as JSON lines (DemoConfig.protocolLogFile).
-// The taxis follow the roads with the route service of DemoConfig.roadRouting, and drive in
-// straight lines where it cannot answer.
+// The taxis follow the roads with a route service of DemoConfig.roadRouting (Mapbox with
+// MAPBOX_ACCESS_TOKEN in .env, else FOSSGIS's public OSRM), and drive in straight lines where it
+// cannot answer.
 // Used by: npm run demo (package.json)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -409,16 +411,25 @@ async function main(): Promise<void> {
 	const reportError = (error: unknown) => console.error("Demo error:", error);
 
 	// The route service the taxis and the rider's app share: one pace for all their requests
+	const routing = routeServiceOf(config.roadRouting, process.env);
 	const router =
-		config.roadRouting === undefined
+		routing === undefined
 			? undefined
-			: new OsrmRoadRouter(config.roadRouting, {
+			: new OsrmRoadRouter(routing.service, {
+					...(routing.accessToken === undefined
+						? {}
+						: { accessToken: routing.accessToken }),
 					onError: (error) =>
 						console.error(
 							"Route service (taxis drive in straight lines):",
 							error,
 						),
 				});
+	console.log(
+		routing === undefined
+			? "Routes: none, taxis drive in straight lines"
+			: `Routes: ${routing.service.name}`,
+	);
 
 	// 1. The network: the coordinator (here, or its own process on a PDS) with the protocol
 	//    observer, then everyone else
@@ -441,7 +452,17 @@ async function main(): Promise<void> {
 					stream.send({
 						type: "taxiCourse",
 						did,
-						...(points.length === 0 ? {} : { course: { points, onRoads } }),
+						...(points.length === 0
+							? {}
+							: {
+									course: {
+										points,
+										onRoads,
+										...(onRoads && routing !== undefined
+											? { attribution: routing.service.attribution }
+											: {}),
+									},
+								}),
 					}),
 				onCall: (call) =>
 					show({ at: new Date().toISOString(), kind: "call", ...call }),

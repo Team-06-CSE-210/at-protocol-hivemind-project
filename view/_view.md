@@ -13,7 +13,7 @@ Stack: Next.js (React) with Leaflet through `react-leaflet`. The page is rendere
 | `components/ride_panel.tsx` | The rider app: the ride's steps, ranked options in choose mode, the assigned taxi's latest progress; or why it did not request the ride (no road near a stop) |
 | `components/protocol_steps.tsx` | The protocol steps, newest last: records and calls, timings (in grey) and anomalies (marked), from the coordinator's protocol log; the sidebar counts the anomalies above them |
 | `library/demo_state.ts` | The map's state, built from the events by one reducer |
-| `view_config.ts` | `ViewConfig`: event stream URL, kept steps, start view, map tiles, credit for the routes |
+| `view_config.ts` | `ViewConfig`: event stream URL, kept steps, start view, map tiles |
 
 The event format is defined in `demo/autonomous_taxi/demo_events.ts` and documented in `demo/autonomous_taxi/_autonomous_taxi.md`. The view imports its types from there, so a change to the format fails the view's build (CI job "Build the view").
 
@@ -30,4 +30,4 @@ The event format is defined in `demo/autonomous_taxi/demo_events.ts` and documen
 
 `NEXT_PUBLIC_DEMO_EVENTS_URL` points the map at another event stream (default `http://localhost:8787/events`, from `DemoConfig`). The base map uses OpenStreetMap's tiles, so the browser needs internet access; the demo itself runs offline in memory (its taxis then drive in straight lines).
 
-The taxis' routes come from the demo runner, which asks a route service for them (`demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads). The map only draws the course it receives and cuts off what the taxi has driven; while that course follows the roads, the map credits the service (`routeAttribution`).
+The taxis' routes come from the demo runner, which asks a route service for them (`demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads). The map only draws the course it receives and cuts off what the taxi has driven; while that course follows the roads, the map shows the credit for the route service that comes with it.
