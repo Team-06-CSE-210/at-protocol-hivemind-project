@@ -26,9 +26,8 @@ import type {
 // Constants
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// Any origin: the page runs on its own port (view/, next dev)
-const CORS_HEADERS = {
-	"Access-Control-Allow-Origin": "*",
+// What a page from one of DemoConfig.allowedOrigins may do from its origin
+const CORS_METHODS = {
 	"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 	"Access-Control-Allow-Headers": "Content-Type",
 };
@@ -133,17 +132,33 @@ export class EventStream {
 	listen(onViewer: () => void, onCommand: CommandHandler): void {
 		const { eventsPort, eventsPath, commandPath } = this.config;
 		this.server = createServer((request, response) => {
+			for (const [name, value] of Object.entries(this.corsHeaders(request))) {
+				response.setHeader(name, value);
+			}
 			if (request.method === "OPTIONS") {
-				response.writeHead(204, CORS_HEADERS).end();
+				response.writeHead(204).end();
 			} else if (request.method === "GET" && request.url === eventsPath) {
 				this.follow(request, response);
 				onViewer();
 			} else if (request.method === "POST" && request.url === commandPath) {
 				this.command(request, response, onCommand);
 			} else {
-				response.writeHead(404, CORS_HEADERS).end();
+				response.writeHead(404).end();
 			}
 		}).listen(eventsPort);
+	}
+
+	// CORS for a page from an allowed origin; none for any other, so its browser keeps it out
+	private corsHeaders(request: IncomingMessage): Record<string, string> {
+		const { origin } = request.headers;
+		if (origin === undefined || !this.config.allowedOrigins.includes(origin)) {
+			return {};
+		}
+		return {
+			"Access-Control-Allow-Origin": origin,
+			Vary: "Origin",
+			...CORS_METHODS,
+		};
 	}
 
 	// Close every stream and stop listening
@@ -204,6 +219,13 @@ export class EventStream {
 				break;
 			case "coordinatorTask":
 				state.tasks.set(event.task.taskId, event.task);
+				// Oldest first (a Map keeps the order tasks arrived in): drop the oldest
+				for (const taskId of state.tasks.keys()) {
+					if (state.tasks.size <= this.config.maxTasksInSnapshot) {
+						break;
+					}
+					state.tasks.delete(taskId);
+				}
 				break;
 			case "step":
 				state.steps.push(event.step);
@@ -224,7 +246,6 @@ export class EventStream {
 		response.writeHead(200, {
 			"Content-Type": "text/event-stream",
 			"Cache-Control": "no-cache, no-transform",
-			...CORS_HEADERS,
 		});
 		this.write(response, this.snapshot());
 		this.viewers.add(response);
@@ -238,27 +259,40 @@ export class EventStream {
 		response: ServerResponse,
 		onCommand: CommandHandler,
 	): void {
-		let body = "";
-		request.setEncoding("utf8");
-		request.on("data", (chunk: string) => {
-			body += chunk;
-			if (body.length > this.config.maxCommandBytes) {
-				request.destroy();
+		// Count bytes, not characters: a character can take up to four
+		const chunks: Buffer[] = [];
+		let bytes = 0;
+		let tooLarge = false;
+		request.on("data", (chunk: Buffer) => {
+			if (tooLarge) {
+				return;
 			}
+			bytes += chunk.length;
+			if (bytes > this.config.maxCommandBytes) {
+				tooLarge = true;
+				response
+					.writeHead(413, { Connection: "close" })
+					.end("Command too large", () => request.destroy());
+				return;
+			}
+			chunks.push(chunk);
 		});
 		request.on("end", () => {
+			if (tooLarge) {
+				return;
+			}
 			let command: unknown;
 			try {
-				command = JSON.parse(body);
+				command = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 			} catch {
-				response.writeHead(400, CORS_HEADERS).end("Not JSON");
+				response.writeHead(400).end("Not JSON");
 				return;
 			}
 			onCommand(command).then(
-				() => response.writeHead(204, CORS_HEADERS).end(),
+				() => response.writeHead(204).end(),
 				(error: unknown) =>
 					response
-						.writeHead(400, CORS_HEADERS)
+						.writeHead(400)
 						.end(error instanceof Error ? error.message : String(error)),
 			);
 		});

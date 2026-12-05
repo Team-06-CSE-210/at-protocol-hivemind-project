@@ -29,11 +29,13 @@ import {
 // Fixtures
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// Port 0: the system picks a free one. A snapshot of two steps, to see it cut
+// Port 0: the system picks a free one. A snapshot of two steps and two tasks, to see it cut
 const CONFIG: DemoConfig = {
 	...DEFAULT_DEMO_CONFIG,
 	eventsPort: 0,
 	maxStepsInSnapshot: 2,
+	maxTasksInSnapshot: 2,
+	allowedOrigins: ["http://page.test"],
 };
 const PLACES: RiderPlaces = { pickup: LITTLE_ITALY, dropoff: BALBOA_PARK };
 const RIDE: Ride = {
@@ -264,4 +266,71 @@ test("every other path answers 404", async (t) => {
 	assert.equal((await fetch(`${url}/elsewhere`)).status, 404);
 	// The command path takes posts only
 	assert.equal((await fetch(`${url}${CONFIG.commandPath}`)).status, 404);
+});
+
+test("the snapshot holds only the latest tasks", async (t) => {
+	const { stream, url } = await listening(t);
+	for (const taskId of ["1", "2", "3"]) {
+		stream.send({
+			type: "coordinatorTask",
+			task: { taskId, dispatchedZones: [], offers: [] },
+		});
+	}
+	// An update to a task it keeps does not drop another
+	stream.send({
+		type: "coordinatorTask",
+		task: { taskId: "3", dispatchedZones: [], offers: [], phase: "assigned" },
+	});
+
+	const { tasks } = await snapshotOf(url);
+
+	assert.deepEqual(
+		tasks.map(({ taskId }) => taskId),
+		["2", "3"],
+	);
+});
+
+test("a command longer than maxCommandBytes is refused with 413, counted in bytes", async (t) => {
+	const received: unknown[] = [];
+	const { url } = await listening(
+		t,
+		() => {},
+		async (command) => {
+			received.push(command);
+		},
+	);
+	// Fewer characters than the limit, but each "é" is two bytes
+	const text = "é".repeat(CONFIG.maxCommandBytes / 2 + 1);
+	assert.ok(text.length < CONFIG.maxCommandBytes);
+
+	const response = await fetch(`${url}${CONFIG.commandPath}`, {
+		method: "POST",
+		body: JSON.stringify({ type: "setPickup", text }),
+	});
+
+	assert.equal(response.status, 413);
+	assert.equal(await response.text(), "Command too large");
+	assert.deepEqual(received, []);
+});
+
+test("only an allowed origin gets CORS headers", async (t) => {
+	const { url } = await listening(t);
+	const preflight = (origin: string) =>
+		fetch(`${url}${CONFIG.commandPath}`, {
+			method: "OPTIONS",
+			headers: { Origin: origin },
+		});
+
+	const allowed = await preflight("http://page.test");
+	assert.equal(allowed.status, 204);
+	assert.equal(
+		allowed.headers.get("access-control-allow-origin"),
+		"http://page.test",
+	);
+
+	const other = await preflight("http://elsewhere.test");
+	assert.equal(other.headers.get("access-control-allow-origin"), null);
+	// The page's own /runner proxy sends no Origin and needs none
+	const sameOrigin = await fetch(`${url}/elsewhere`);
+	assert.equal(sameOrigin.headers.get("access-control-allow-origin"), null);
 });

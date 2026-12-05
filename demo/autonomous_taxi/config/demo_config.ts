@@ -15,13 +15,21 @@ export interface DemoConfig {
 	// Path the page posts its commands to (demo_events.ts, DemoCommand), on the same port; every
 	// other path answers 404
 	readonly commandPath: string;
-	// A command is a few hundred bytes; one longer than this many characters is not read
+	// A command is a few hundred bytes; one longer than this many bytes is refused with 413
 	readonly maxCommandBytes: number;
+	// Origins of pages that may follow the events and post commands from another origin (CORS),
+	// for a page that reaches the runner directly (NEXT_PUBLIC_DEMO_RUNNER_URL). The page's own
+	// /runner proxy is the same origin and needs none. The runner has no login of its own: a
+	// deployment puts it behind the page's proxy and that proxy's access control
+	readonly allowedOrigins: readonly string[];
 	// What the page's commands may ask for; the runner refuses a command outside them, and the
 	// page receives them in its snapshot
 	readonly commandLimits: CommandLimits;
 	// Protocol steps a page that connects late receives in its first snapshot
 	readonly maxStepsInSnapshot: number;
+	// Coordinator tasks the runner keeps for a page that connects late: the latest ones, so a
+	// demo that runs for days does not keep every ride
+	readonly maxTasksInSnapshot: number;
 	// Headless, choose mode: wait before the rider picks the best option, as a rider would look
 	readonly selectionDelayMs: number;
 	// Wait between a taxi's looks at the task space of a task it accepted (AssignmentConfig);
@@ -64,6 +72,8 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	eventsPath: "/events",
 	commandPath: "/command",
 	maxCommandBytes: 16_384,
+	// The page's dev server (view/, next dev)
+	allowedOrigins: ["http://localhost:3000"],
 	commandLimits: {
 		// What feed.declaration#answerWindowMs allows: 50 ms to 10 min
 		answerWindowMs: { min: 50, max: 600_000 },
@@ -74,6 +84,7 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 		passengers: { min: 1, max: 8 },
 	},
 	maxStepsInSnapshot: 500,
+	maxTasksInSnapshot: 50,
 	selectionDelayMs: 2_000,
 	accessRetryMs: 250,
 	observerRetryMs: 10,

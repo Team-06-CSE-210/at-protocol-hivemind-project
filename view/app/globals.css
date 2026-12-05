@@ -369,10 +369,11 @@ pre {
 	box-shadow: 0 2px 8px rgb(20 38 48 / 0.12);
 }
 
+/* Above the map's credits line (bottom right), which reaches under the legend on a narrow map */
 .map-legend {
 	position: absolute;
 	left: 12px;
-	bottom: 12px;
+	bottom: 30px;
 	z-index: 500;
 	display: grid;
 	gap: 4px;

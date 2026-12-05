@@ -1,7 +1,14 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { memo, useCallback, useEffect, useReducer, useState } from "react";
+import {
+	memo,
+	useCallback,
+	useEffect,
+	useReducer,
+	useRef,
+	useState,
+} from "react";
 import type {
 	Bounds,
 	DemoCommand,
@@ -52,6 +59,9 @@ const ProtocolInspector = memo(PlainProtocolInspector);
 
 // Where the browser keeps the viewer's choice of day or night mode
 const THEME_KEY = "hivemind-demo-theme";
+
+// How long the time-scale slider waits for its value to settle before it sends it
+const TIME_SCALE_SETTLE_MS = 250;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Page
@@ -318,6 +328,21 @@ function Header({
 }) {
 	const [value, setValue] = useState(timeScale);
 	useEffect(() => setValue(timeScale), [timeScale]);
+	// Send the value once it has stopped changing, however it changed (dragging, keys, a click on
+	// the track), so the header never shows a speed the runner did not get. The callback is read
+	// from a ref: the page re-renders on every taxi move, which would restart the wait
+	const onTimeScaleRef = useRef(onTimeScale);
+	onTimeScaleRef.current = onTimeScale;
+	useEffect(() => {
+		if (value === timeScale) {
+			return;
+		}
+		const sending = setTimeout(
+			() => onTimeScaleRef.current(value),
+			TIME_SCALE_SETTLE_MS,
+		);
+		return () => clearTimeout(sending);
+	}, [value, timeScale]);
 	return (
 		<header className="app-header">
 			<div className="app-header__brand">
@@ -338,8 +363,6 @@ function Header({
 						value={value}
 						disabled={!connected}
 						onChange={(event) => setValue(Number(event.target.value))}
-						onPointerUp={() => onTimeScale(value)}
-						onKeyUp={() => onTimeScale(value)}
 					/>
 				</label>
 				<span className="header-fact">
