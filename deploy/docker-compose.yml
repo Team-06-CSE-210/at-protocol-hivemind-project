@@ -80,6 +80,7 @@ services:
       dockerfile: deploy/Dockerfile.view
       args:
         NEXT_PUBLIC_DEMO_EVENTS_URL: https://${DEMO_HOSTNAME:?set DEMO_HOSTNAME in deploy/.env}/events
+        DEMO_RUNNER_URL: http://demo:8787
     restart: unless-stopped
     depends_on:
       - demo

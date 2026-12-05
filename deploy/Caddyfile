@@ -28,7 +28,9 @@
 	reverse_proxy coordinator:2590
 }
 
-# The demo: the map, and the runner's event stream at /events, behind one password
+# The demo behind one password: the page, and the runner's event stream at /events for the first
+# page, which follows it directly. The current page reaches the runner through its own /runner
+# proxy (view/next.config.ts), so with it only the last handle is used
 {$DEMO_HOSTNAME} {
 	basic_auth {
 		{$DEMO_USER} {$DEMO_PASSWORD_HASH}

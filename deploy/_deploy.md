@@ -156,10 +156,10 @@ The log ends with `Coordinator did:plc:... listening on port 2590`. A coordinato
 
 ## 9. An invite code for the demo accounts
 
-The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the scenario (zone owner, operator, three taxis, rider). Ten leave room for a larger fleet:
+The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the first scenario (zone owner, operator, three taxis, rider), seventeen for the current one (two zone owners, three operators, eleven vehicles, rider). Twenty-five leave room for a larger fleet. A code that runs out stops the demo's setup; make a new one and put it in `demo.env`:
 
 ```
-curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 10}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
+curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 25}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
 ```
 
 Run it in the shell of step 7, which has `PDS_ADMIN_PASSWORD`. Keep the code for step 10. It creates accounts, so treat it like a password.
