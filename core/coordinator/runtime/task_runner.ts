@@ -586,8 +586,10 @@ export class TaskRunner {
 		if (task?.state.phase !== "collecting") {
 			return;
 		}
-		// The dispatches are closed when the next phase is published
-		this.cancelTimer(taskId);
+		// The dispatches are closed when the next phase is published. The collection deadline stays
+		// armed until that phase is stored (commit re-arms or releases the timer): if storing fails
+		// after collection ended early, the deadline still ends it, and an offer that is tried again
+		// after respondBy cannot. If the deadline fires meanwhile, it finds the task moved on
 
 		// 1. Rank the accepted offers; option IDs follow their order of arrival
 		const module = this.moduleOf(task);
@@ -606,8 +608,8 @@ export class TaskRunner {
 			task.matchedFeeds.map(() => undefined),
 			module.defaultCriteria,
 		);
-		// A ranking that throws (invalid criteria or feature values) ends the task as failed. The
-		// collection timer is already cancelled, so the task would otherwise stay collecting forever.
+		// A ranking that throws (invalid criteria or feature values) ends the task as failed. It would
+		// throw again on every retry of the deadline, so the task would otherwise never end.
 		let ranked: RankedOption[] = [];
 		if (candidates.length > 0) {
 			try {

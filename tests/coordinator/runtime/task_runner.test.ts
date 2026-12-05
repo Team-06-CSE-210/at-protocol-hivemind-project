@@ -837,6 +837,40 @@ describe("task runner: failed writes", () => {
 		return taskId;
 	}
 
+	test("a task that closed early still ends at respondBy if its assignment failed to store", async () => {
+		const harness = await seededHarness();
+		const { spaces, stores } = harness;
+		const taskId = taskIdFor("earlyclose");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await settle(harness);
+
+		// 1. The database refuses the assigned phase until after the answer window (30 s)
+		const put = stores.tasks.put.bind(stores.tasks);
+		let failing = true;
+		stores.tasks.put = async (task) => {
+			if (failing && task.state.phase === "assigned") {
+				throw new Error("temporary database failure");
+			}
+			await put(task);
+		};
+
+		// 2. Both taxis answer, so collection ends early, but the assignment is not stored. The
+		//    offer's retries after respondBy no longer end collection; the deadline must
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 300)));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 120)));
+		await harness.runner.settled();
+		assert.equal(spaces.phaseOf(taskId), "collecting");
+		await advance(harness, 30_000);
+		assert.equal(spaces.phaseOf(taskId), "collecting");
+
+		// 3. Once the database is back, the collection deadline's retry assigns the task
+		failing = false;
+		await advance(harness, RETRY_MS);
+		assert.equal(spaces.phaseOf(taskId), "assigned");
+		assert.equal(spaces.assignments.get(taskId)?.agent, TAXI_TWO);
+		assert.ok(harness.errors.length > 0);
+	});
+
 	test("an end phase that fails to publish is retried until the requester sees it", async () => {
 		const harness = await seededHarness();
 		const taskId = await assignedTask(harness, "endretry");
