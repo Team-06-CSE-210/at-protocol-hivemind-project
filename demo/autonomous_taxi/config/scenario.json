@@ -84,14 +84,14 @@
 			"vehicles": ["hivemind-1", "hivemind-2", "hivemind-3", "hivemind-4"]
 		},
 		{
-			"name": "operator-pacific",
+			"name": "op-pacific",
 			"displayName": "Pacific Robotaxi",
 			"color": "#166534",
 			"feeds": ["san-diego-county"],
 			"vehicles": ["pacific-1", "pacific-2", "pacific-3", "pacific-4", "pacific-5"]
 		},
 		{
-			"name": "operator-triton",
+			"name": "op-triton",
 			"displayName": "Triton Shuttle",
 			"color": "#B4540A",
 			"feeds": ["ucsd-campus"],

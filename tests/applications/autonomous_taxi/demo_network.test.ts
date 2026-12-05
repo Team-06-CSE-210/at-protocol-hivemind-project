@@ -3,9 +3,15 @@ import { test } from "node:test";
 import { DEFAULT_DEMO_CONFIG } from "../../../demo/autonomous_taxi/config/demo_config.js";
 import { connectInMemory } from "../../../demo/autonomous_taxi/demo_connection.js";
 import {
+	checkAccountNames,
+	type DemoScenario,
+} from "../../../demo/autonomous_taxi/demo_network.js";
+import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
+import {
 	dispatchesOf,
 	expectedCalls,
 	milestonesOf,
+	readDemoConfig,
 	runScenarioRide,
 } from "./scenario_ride.js";
 
@@ -48,4 +54,20 @@ test("the scenario's ride completes through the coordinator and the SDK", async 
 		"assigned",
 		"ended",
 	]);
+});
+
+test("every demo account fits in a PDS handle, and a longer one is refused", async () => {
+	const fleet = await readDemoConfig<TaxiFleetConfig>("taxi_fleet.json");
+	const scenario = await readDemoConfig<DemoScenario>("scenario.json");
+	assert.doesNotThrow(() => checkAccountNames(fleet, scenario));
+
+	const [first, ...rest] = scenario.operators;
+	const tooLong: DemoScenario = {
+		...scenario,
+		operators: [{ ...first, name: "operator-pacific" }, ...rest],
+	};
+	assert.throws(
+		() => checkAccountNames(fleet, tooLong),
+		/demo-operator-pacific/,
+	);
 });

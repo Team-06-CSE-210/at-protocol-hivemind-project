@@ -42,6 +42,10 @@ import {
 const ACCOUNT_PREFIX = "demo-";
 const RIDER = "rider";
 
+// The longest account a PDS takes: it refuses a handle whose first label is longer ("Handle too
+// long"), so the in-memory network checks the same limit to catch a long name before a PDS does
+const MAX_ACCOUNT_LENGTH = 18;
+
 // How often a taxi tries its feeds while the coordinator indexes the zones: on a PDS a zone's feed
 // space appears a moment after the declaration
 const FEED_ATTEMPTS = 40;
@@ -155,6 +159,7 @@ export async function startDemoNetwork(
 ): Promise<DemoNetwork> {
 	const { coordinator } = connection;
 	names.set(coordinator, "Coordinator");
+	checkAccountNames(fleet, scenario);
 	const vehicles = vehiclesByOperator(fleet, scenario);
 
 	// 1. The zones (step 8): each owner declares its feeds (K2); the coordinator indexes them from
@@ -378,6 +383,27 @@ export async function startDemoNetwork(
 		// The taxis already follow their feeds; the caller stops the connection
 		await stopAgents().catch(hooks.onError);
 		throw error;
+	}
+}
+
+// Every account the demo creates, demo-<name>, must fit in a PDS handle (MAX_ACCOUNT_LENGTH)
+export function checkAccountNames(
+	fleet: TaxiFleetConfig,
+	scenario: DemoScenario,
+): void {
+	const names = [
+		...scenario.feedOwners.map(({ name }) => name),
+		...scenario.operators.map(({ name }) => name),
+		...fleet.vehicles.map(({ id }) => id),
+		RIDER,
+	];
+	const tooLong = names
+		.map((name) => `${ACCOUNT_PREFIX}${name}`)
+		.filter((account) => account.length > MAX_ACCOUNT_LENGTH);
+	if (tooLong.length > 0) {
+		throw new Error(
+			`Demo accounts longer than the ${MAX_ACCOUNT_LENGTH} characters a PDS handle allows: ${tooLong.join(", ")} (scenario.json, taxi_fleet.json)`,
+		);
 	}
 }
 

@@ -28,8 +28,8 @@ The taxi network end to end (D1, #41), shown on the demo page in `view/` (D2, #2
 | San Diego Mobility Council (`zone-owner`) | Three public zones that overlap: Downtown San Diego (circle, 6 s answer window), Central San Diego (circle, 10 s), San Diego County (polygon, 8 s) |
 | UCSD Campus Services (`campus-owner`) | UCSD Campus, a private zone (5 s): only the agents and requesters it allows |
 | Hivemind Robotaxi Co. (`operator`) | Hivemind Taxi 1 to 4 on Downtown and Central San Diego |
-| Pacific Robotaxi (`operator-pacific`) | Pacific Van 1 and 2, Pacific Taxi 3 to 5 on San Diego County, spread from La Jolla to Chula Vista |
-| Triton Shuttle (`operator-triton`) | Triton Shuttle 1 and 2 on UCSD Campus, allowed there by its owner |
+| Pacific Robotaxi (`op-pacific`) | Pacific Van 1 and 2, Pacific Taxi 3 to 5 on San Diego County, spread from La Jolla to Chula Vista |
+| Triton Shuttle (`op-triton`) | Triton Shuttle 1 and 2 on UCSD Campus, allowed there by its owner |
 
 Vehicles are numbered per operator, in their ids (`hivemind-1`), names and plates alike.
 | Rider | Registers as requester; not on the UCSD allowlist at first |
@@ -54,7 +54,7 @@ The terminal shows every protocol step either way.
 
 On a PDS:
 
-- The demo accounts (`demo-zone-owner`, `demo-campus-owner`, `demo-operator`, `demo-operator-pacific`, `demo-operator-triton`, one per vehicle such as `demo-hivemind-1`, and `demo-rider`, each under the PDS's handle domain) log in with `HIVEMIND_DEMO_PASSWORD`; the first run creates them. A PDS that requires invites needs `HIVEMIND_DEMO_INVITE_CODE`, with one use per account still to be created (seventeen on a fresh PDS), or `PDS_ADMIN_PASSWORD` to make one.
+- The demo accounts (`demo-zone-owner`, `demo-campus-owner`, `demo-operator`, `demo-op-pacific`, `demo-op-triton`, one per vehicle such as `demo-hivemind-1`, and `demo-rider`, each under the PDS's handle domain) log in with `HIVEMIND_DEMO_PASSWORD`; the first run creates them. A PDS that requires invites needs `HIVEMIND_DEMO_INVITE_CODE`, with one use per account still to be created (seventeen on a fresh PDS), or `PDS_ADMIN_PASSWORD` to make one.
 - The protocol log needs the coordinator's password (`HIVEMIND_ACCOUNT_PASSWORD`): the observer reads every space with the coordinator's account. Without it the demo shows only its own calls and the rides.
 - Rides from earlier runs are still in the spaces, and the observer reads them too. They go to the log file; the page and the anomaly count show only this run's rides (a task whose first record was written before the run started, or that the observer reports before the run's first request, is an earlier one).
 - The coordinator has no payment service there, so the operators are active when they register.
