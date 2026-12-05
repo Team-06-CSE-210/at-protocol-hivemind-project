@@ -652,11 +652,16 @@ export class TaskRunner {
 			return;
 		}
 
-		// 4. Choose mode: the requester picks before selectBy, among agents that are still free
+		// 4. Choose mode: the requester picks before selectBy, among agents that are still free and
+		//    may still read one of the task's feeds; assign() checks both again after the selection
 		const options: OfferOption[] = [];
 		for (const { optionId, score } of ranked) {
 			const stored = offerByOption.get(optionId);
-			if (stored === undefined || this.isOccupied(stored.agent, taskId)) {
+			if (
+				stored === undefined ||
+				this.isOccupied(stored.agent, taskId) ||
+				!(await this.isEligibleForTask(task, stored.agent))
+			) {
 				continue;
 			}
 			options.push({

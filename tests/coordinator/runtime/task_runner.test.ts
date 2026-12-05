@@ -512,6 +512,25 @@ describe("task runner: choose mode", () => {
 		assert.equal(harness.spaces.assignments.get(taskId)?.agent, TAXI_ONE);
 	});
 
+	test("the options leave out an agent that lost its access before ranking", async () => {
+		const harness = await seededHarness();
+		const { spaces, stores } = harness;
+		const taskId = taskIdFor("chooselisted");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId, "choose")));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 120)));
+		await settle(harness);
+
+		// The faster taxi is suspended after it offered; the other taxi's answer ends collection
+		await stores.participants.put(registration(TAXI_TWO, "agent", "suspended"));
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 300)));
+		await settle(harness);
+		assert.equal(spaces.phaseOf(taskId), "awaitingSelection");
+		assert.deepEqual(
+			spaces.lastState(taskId)?.options?.map(({ agent }) => agent),
+			[TAXI_ONE],
+		);
+	});
+
 	test("a selected agent that lost its access meanwhile falls back to the next eligible option", async () => {
 		const { harness, taskId } = await awaitingSelection("chooserevoked");
 		const state = harness.spaces.lastState(taskId);
