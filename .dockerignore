@@ -7,6 +7,7 @@ view
 data
 deploy/data
 deploy/backup
+deploy/demo-access.txt
 deploy/*.env
 deploy/.env
 deploy/hivemind.json
