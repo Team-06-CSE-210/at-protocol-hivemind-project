@@ -12,6 +12,7 @@ import type {
 	TypedObject,
 } from "../../../core/protocol/interfaces/internal/types.js";
 import { rideTaskType } from "../../../core/protocol/type_definition/task_types/taxi_ride.js";
+import type { RoadRoute } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 import {
 	TaxiBehavior,
 	type TaxiConfig,
@@ -45,6 +46,7 @@ function instantSimulation(
 		timeScale: fleet.timeScale,
 		tickMs: fleet.tickMs,
 		roadDistanceFactor: fleet.roadDistanceFactor,
+		offerReserveMs: fleet.offerReserveMs,
 		sleep: async () => {},
 		now: () => new Date("2026-11-05T12:00:00Z"),
 		...overrides,
@@ -82,6 +84,30 @@ function assignmentFor(request: ReturnType<typeof rideRequest>): Assignment {
 		issuedAt: "2026-11-05T12:00:05.000Z",
 		attestation: {},
 	} as unknown as Assignment;
+}
+
+// A route from start to end around one corner (start's latitude, end's longitude), each half
+// taking half the time: what a router could answer for a city block
+const CORNER_ROUTE_SECONDS = 200;
+const CORNER_ROUTE_METERS = 2000;
+
+function cornerOf(start: GeoPoint, end: GeoPoint): GeoPoint {
+	return { latE7: start.latE7, lonE7: end.lonE7 };
+}
+
+function cornerRoute(start: GeoPoint, end: GeoPoint): RoadRoute {
+	return {
+		points: [start, cornerOf(start, end), end],
+		secondsAt: [0, CORNER_ROUTE_SECONDS / 2, CORNER_ROUTE_SECONDS],
+		metersAt: [0, CORNER_ROUTE_METERS / 2, CORNER_ROUTE_METERS],
+		onRoads: true,
+		startToRoadMeters: 0,
+		roadToEndMeters: 0,
+	};
+}
+
+function sameSpot(a: GeoPoint, b: GeoPoint): boolean {
+	return a.latE7 === b.latE7 && a.lonE7 === b.lonE7;
 }
 
 function expectDecline(answer: OfferAnswer, reason: string): void {
@@ -151,6 +177,101 @@ describe("taxi behavior: answering dispatches", () => {
 		expectDecline(await taxi.onDispatch(dispatch), "other");
 	});
 
+	test("prices an offer along the roads when the router answers in time", async () => {
+		const asked: GeoPoint[][] = [];
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					route: async (stops) => {
+						asked.push(stops);
+						return stops
+							.slice(1)
+							.map((stop, index) => cornerRoute(stops[index], stop));
+					},
+				},
+			}),
+		);
+		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+		const dispatch = dispatchFor(request);
+		const answer = await taxi.onDispatch(dispatch);
+
+		assert.equal(answer.decision, "accept");
+		if (answer.decision !== "accept") {
+			return;
+		}
+		// One request, for the coarsened stops the dispatch shows
+		const shown = dispatch.payload as unknown as ReturnType<typeof rideRequest>;
+		assert.deepEqual(asked, [
+			[downtownTaxi.start, shown.pickup, shown.dropoff],
+		]);
+		// Each corner leg: CORNER_ROUTE_METERS and CORNER_ROUTE_SECONDS
+		const offer = rideTaskType.parseOffer(
+			answer.payload,
+			rideTaskType.parseRequest(request as unknown as TypedObject),
+		);
+		const { pricing } = downtownTaxi;
+		assert.equal(offer.pickupEtaSeconds, CORNER_ROUTE_SECONDS);
+		assert.equal(offer.tripDurationSeconds, CORNER_ROUTE_SECONDS);
+		assert.equal(offer.tripDistanceMeters, CORNER_ROUTE_METERS);
+		assert.equal(
+			offer.price.amountMinor,
+			Math.round(
+				pricing.baseFareMinor +
+					(pricing.perKilometerMinor * CORNER_ROUTE_METERS) / 1000 +
+					(pricing.perMinuteMinor * CORNER_ROUTE_SECONDS) / 60,
+			),
+		);
+	});
+
+	test("estimates in straight lines when the offer is due too soon for the router", async () => {
+		let asked = false;
+		const routed = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					route: async () => {
+						asked = true;
+						return undefined;
+					},
+				},
+			}),
+		);
+		const plain = new TaxiBehavior(downtownTaxi, instantSimulation());
+		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+		// Due in one second, within offerReserveMs
+		const soon = {
+			...dispatchFor(request),
+			respondBy: "2026-11-05T12:00:01.000Z",
+		} as Dispatch;
+
+		const answer = await routed.onDispatch(soon);
+		assert.equal(asked, false);
+		assert.deepEqual(answer, await plain.onDispatch(soon));
+	});
+
+	test("declines when the road to the pickup is longer than its range", async () => {
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					// A detour twice the taxi's range
+					route: async (stops) =>
+						stops.slice(1).map((stop, index) => ({
+							...cornerRoute(stops[index], stop),
+							metersAt: [0, 1, 2 * downtownTaxi.maxPickupDistanceMeters],
+						})),
+				},
+			}),
+		);
+		expectDecline(
+			await taxi.onDispatch(
+				dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
+			),
+			"outOfArea",
+		);
+	});
+
 	test("declines while busy with a ride", async () => {
 		// Hold the taxi on its first tick until the test lets it go
 		let release = () => {};
@@ -200,6 +321,80 @@ describe("taxi behavior: carrying out a ride", () => {
 		assert.deepEqual(taxi.currentPosition, BALBOA_PARK);
 		assert.ok(moves.length > 2, "moves in several steps");
 		assert.ok(reports[1].eta && reports[1].eta > "2026-11-05T12:00:00.000Z");
+	});
+
+	test("follows the router's course at its times and shows the way ahead", async () => {
+		const reports: Draft<AgentProgress>[] = [];
+		const moves: GeoPoint[] = [];
+		const courses: { points: GeoPoint[]; onRoads: boolean }[] = [];
+		const asked: GeoPoint[][] = [];
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					route: async (stops) => {
+						asked.push(stops);
+						return stops
+							.slice(1)
+							.map((stop, index) => cornerRoute(stops[index], stop));
+					},
+				},
+				onMove: (position) => moves.push(position),
+				onCourse: (points, onRoads) => courses.push({ points, onRoads }),
+			}),
+		);
+		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+
+		await taxi.onAssignment(assignmentFor(request), async (progress) => {
+			reports.push(progress);
+		});
+
+		// One request for both legs, from where the taxi stood
+		assert.deepEqual(asked, [[downtownTaxi.start, LITTLE_ITALY, BALBOA_PARK]]);
+		// It drives through each leg's corner and ends at the exact stops
+		assert.ok(
+			moves.some((move) => sameSpot(move, cornerOf(LITTLE_ITALY, BALBOA_PARK))),
+		);
+		assert.deepEqual(reports[2].position, LITTLE_ITALY);
+		assert.deepEqual(taxi.currentPosition, BALBOA_PARK);
+		// Each leg takes CORNER_ROUTE_SECONDS of simulated time: the ETA is that over timeScale
+		const now = Date.parse("2026-11-05T12:00:00Z");
+		const legMs = (CORNER_ROUTE_SECONDS * 1000) / fleet.timeScale;
+		assert.equal(Date.parse(reports[1].eta ?? ""), now + legMs);
+		assert.equal(Date.parse(reports[3].eta ?? ""), now + legMs);
+		// The way ahead: both legs, then the second, then nothing
+		assert.deepEqual(
+			courses.map(({ points, onRoads }) => [points.length, onRoads]),
+			[
+				[5, true],
+				[3, true],
+				[0, false],
+			],
+		);
+		assert.deepEqual(courses[1].points.at(-1), BALBOA_PARK);
+	});
+
+	test("drives in straight lines when the router cannot answer", async () => {
+		const reports: Draft<AgentProgress>[] = [];
+		const courses: { points: GeoPoint[]; onRoads: boolean }[] = [];
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: { route: async () => undefined },
+				onCourse: (points, onRoads) => courses.push({ points, onRoads }),
+			}),
+		);
+		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+
+		await taxi.onAssignment(assignmentFor(request), async (progress) => {
+			reports.push(progress);
+		});
+		assert.equal(reports.at(-1)?.status, "completed");
+		assert.deepEqual(taxi.currentPosition, BALBOA_PARK);
+		assert.deepEqual(courses[0], {
+			points: [downtownTaxi.start, LITTLE_ITALY, BALBOA_PARK],
+			onRoads: false,
+		});
 	});
 
 	test("reports failed when the assignment carries no valid ride", async () => {

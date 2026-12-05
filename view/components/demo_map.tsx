@@ -48,6 +48,14 @@ const ZONE_DASH = { public: "7 6", private: "1 6" };
 // Space around the zones when the map zooms to them, in pixels
 const FIT_PADDING_PIXELS = 40;
 
+// The serving taxi's course: solid along the roads, dashed where it is a straight line
+const ROAD_COURSE = { color: MAP_COLORS.magenta, weight: 4, opacity: 0.85 };
+const STRAIGHT_COURSE = {
+	color: MAP_COLORS.magenta,
+	weight: 3,
+	dashArray: "6 6",
+};
+
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Map
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -96,7 +104,7 @@ export default function DemoMap({ zones, taxis, ride, config }: DemoMapProps) {
 				</>
 			)}
 
-			<Course ride={ride} taxis={taxis} />
+			<Course ride={ride} taxis={taxis} config={config} />
 
 			{taxis.map((taxi) => {
 				const serving = taxi.did === ride?.assignedAgent;
@@ -158,21 +166,48 @@ function ZoneShape({ zone }: { zone: Zone }) {
 	);
 }
 
-// The serving taxi's course: to the pickup, then with the rider to the destination. TaxiBehavior
-// drives in straight lines, so a straight line is its exact course.
-function Course({ ride, taxis }: { ride?: Ride; taxis: Taxi[] }) {
+// The serving taxi's course: to the pickup, then with the rider to the destination. The runner
+// sends the course of each leg as the taxi drives it, along the roads or, where the route service
+// did not answer, in straight lines; the map cuts off what the taxi has driven. Without a course
+// from the runner, straight lines through the stops.
+function Course({
+	ride,
+	taxis,
+	config,
+}: {
+	ride?: Ride;
+	taxis: Taxi[];
+	config: ViewConfig;
+}) {
 	const taxi = taxis.find(({ did }) => did === ride?.assignedAgent);
 	if (ride === undefined || taxi === undefined || ride.phase !== "assigned") {
 		return null;
 	}
-	const onBoard = ride.progress === "arrived" || ride.progress === "inProgress";
-	const points = onBoard
-		? [taxi.position, ride.dropoff]
-		: [taxi.position, ride.pickup, ride.dropoff];
+	const { course } = taxi;
+	if (course === undefined || course.points.length < 2) {
+		const onBoard =
+			ride.progress === "arrived" || ride.progress === "inProgress";
+		const points = onBoard
+			? [taxi.position, ride.dropoff]
+			: [taxi.position, ride.pickup, ride.dropoff];
+		return (
+			<Polyline
+				positions={points.map(toLatLng)}
+				pathOptions={STRAIGHT_COURSE}
+			/>
+		);
+	}
+	const ahead = [
+		taxi.position,
+		...course.points.slice(nextPointOf(course.points, taxi.position)),
+	];
+	// Remounted when the kind changes: Leaflet reads a layer's attribution when it is added
 	return (
 		<Polyline
-			positions={points.map(toLatLng)}
-			pathOptions={{ color: MAP_COLORS.magenta, weight: 3, dashArray: "6 6" }}
+			key={course.onRoads ? "roads" : "straight"}
+			positions={ahead.map(toLatLng)}
+			pathOptions={course.onRoads ? ROAD_COURSE : STRAIGHT_COURSE}
+			{...(course.onRoads ? { attribution: config.routeAttribution } : {})}
 		/>
 	);
 }
@@ -206,6 +241,45 @@ function FitToScene({ zones, taxis }: { zones: Zone[]; taxis: Taxi[] }) {
 
 export function toLatLng(point: GeoPoint): [number, number] {
 	return [point.latE7 / E7, point.lonE7 / E7];
+}
+
+// Index of the first course point still ahead of the taxi: the end of the stretch it is on, the
+// stretch closest to it. Distances on a flat map scaled by the latitude, enough to compare.
+function nextPointOf(points: GeoPoint[], position: GeoPoint): number {
+	const scale = Math.cos((position.latE7 / E7) * (Math.PI / 180));
+	const flat = ({ latE7, lonE7 }: GeoPoint) => ({
+		x: lonE7 * scale,
+		y: latE7,
+	});
+	const at = flat(position);
+	let closest = 1;
+	let closestDistance = Number.POSITIVE_INFINITY;
+	for (let index = 1; index < points.length; index++) {
+		const from = flat(points[index - 1]);
+		const to = flat(points[index]);
+		const dx = to.x - from.x;
+		const dy = to.y - from.y;
+		const lengthSquared = dx * dx + dy * dy;
+		const along =
+			lengthSquared === 0
+				? 0
+				: Math.min(
+						1,
+						Math.max(
+							0,
+							((at.x - from.x) * dx + (at.y - from.y) * dy) / lengthSquared,
+						),
+					);
+		const distance = Math.hypot(
+			from.x + dx * along - at.x,
+			from.y + dy * along - at.y,
+		);
+		if (distance < closestDistance) {
+			closestDistance = distance;
+			closest = index;
+		}
+	}
+	return closest;
 }
 
 // The area a coverage spans; a circle's bounds come from Leaflet (toBounds takes the diameter)

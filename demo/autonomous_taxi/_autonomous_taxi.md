@@ -10,9 +10,10 @@ One ride end to end (D1, #41), shown on the map in `view/` (D2, #21). `npm run d
 | `protocol_steps.ts` | The coordinator's protocol log in words, for the map and the terminal |
 | `demo_events.ts` | The event format between the runner and the map (type-only) |
 | `config/scenario.json` | The zone (a feed declaration), the operator, and the rider's pickup, dropoff, passengers and selection mode |
-| `config/taxi_fleet.json` | The vehicles and the simulation speed (`timeScale`) |
-| `config/demo_config.ts` | `DemoConfig`: port and path of the event stream, snapshot size, waits and poll intervals in memory and on a PDS, protocol log file |
+| `config/taxi_fleet.json` | The vehicles, the simulation speed (`timeScale`), and how long before an offer is due it stops waiting for a route (`offerReserveMs`) |
+| `config/demo_config.ts` | `DemoConfig`: port and path of the event stream, snapshot size, waits and poll intervals in memory and on a PDS, protocol log file, the route service (`roadRouting`), how far from a road a stop may lie (`maxOffRoadMeters`) |
 | `simulation/taxi_behavior.ts` | `TaxiBehavior`: how a simulated taxi answers dispatches and drives a ride |
+| `simulation/road_routes.ts` | `RoadRouter`: the legs of a ride along the roads, with the time of every stretch; `OsrmRoadRouter` asks an OSRM service, `straightRoute` is the fallback |
 
 ## Running it
 
@@ -36,6 +37,17 @@ On a PDS:
 - The protocol log needs the coordinator's password (`HIVEMIND_ACCOUNT_PASSWORD`): the observer reads every space with the coordinator's account. Without it the demo shows only its own calls and the ride.
 - Rides from earlier runs are still in the spaces, and the observer reads them too. They go to the log file; the map and the anomaly count show only this run's ride.
 - The coordinator has no payment service there, so the operator is active when it registers.
+
+## Along the roads
+
+A taxi that answers a dispatch asks the route service for the way from where it stands to the pickup and on to the dropoff, as the dispatch shows them (coarsened), in one request. Its offer takes the pickup ETA from the first leg, the trip's distance and duration from the second, and prices the trip from those. When it gets the assignment, it asks again for the exact stops and drives that way: each stretch takes the time the service gives it (divided by `timeScale`), and the ETAs in its progress reports are the legs' times. The map shows the course ahead (`taxiCourse`).
+
+- The service is `DemoConfig.roadRouting`: FOSSGIS's OSRM at `routing.openstreetmap.de`, the car routing behind openstreetmap.org's directions. Its policy: at most one request per second (the router waits its turn, so with three taxis answering, the last asks about two seconds after the first), a user agent naming the demo, and credit to OSRM and OpenStreetMap on the map (`view/view_config.ts`).
+- An offer waits for the service only until `offerReserveMs` (`taxi_fleet.json`) before the dispatch's `respondBy`; after that, or without an answer, it is estimated as before: straight line times `roadDistanceFactor`, at the vehicle's `speedMetersPerSecond`. A taxi whose straight-line estimate is beyond `maxPickupDistanceMeters` declines without asking; one whose road to the pickup is longer declines too.
+- A stop off the road (in a park, on a beach) is reached from the nearest road the service finds, the last stretch in a straight line. Before it requests the ride, the rider's app (`run_demo.ts`) asks the service for the way from pickup to dropoff: if the pickup or the dropoff lies more than `DemoConfig.maxOffRoadMeters` (500 m) from any road, it does not request the ride and says "No available road found near pickup location" or "… near drop-off location" (`rideRefused`). Without an answer from the service it cannot tell, and requests the ride.
+- Without internet, or when the service does not answer within `timeoutMs`, the ride drives in straight lines at the vehicle's speed, as before. Tests use no service.
+- The service sees the points it routes: the coarsened pickup and dropoff for an offer, the exact ones for the ride. That is fine for the scenario's made-up rider; with real riders the route service would have to be one's own (an OSRM next to the coordinator, `deploy/`) or one bound by a data agreement.
+- Another service (one with live traffic, say) is another `RoadRouter` in `simulation/road_routes.ts`; the taxis and the map stay as they are.
 
 ## Protocol log
 
@@ -63,8 +75,10 @@ The parts that do not exist yet are stood in for in the demo only. Each goes awa
 
 | Event | When |
 | --- | --- |
-| `snapshot` | First, to every map that connects: zones, taxis with their current positions, the ride, and the latest protocol steps |
+| `snapshot` | First, to every map that connects: zones, taxis with their current positions, the ride (or why the rider's app did not request it), and the latest protocol steps |
 | `taxiMoved` | A taxi moved (`TaxiBehavior`'s `onMove`) |
+| `rideRefused` | The rider's app did not request the ride: no road near the pickup or the dropoff (Along the roads) |
+| `taxiCourse` | A taxi starts a leg of its ride: the way ahead, along the roads or straight (`onCourse`); without a course once the ride is over |
 | `ride` | The ride changed, as the rider's task handle reports it: phase, ranked options, assigned taxi, latest progress |
 | `step` | A protocol step: a record, a call, a timing or an anomaly (`kind`) |
 

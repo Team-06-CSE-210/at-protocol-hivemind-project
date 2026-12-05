@@ -1,5 +1,8 @@
+import type { OsrmRoutingConfig } from "../simulation/road_routes.js";
+
 // Settings of the demo runner (run_demo.ts) that are not part of the scenario: where the map
-// follows the demo, and how much history a map that connects late receives.
+// follows the demo, how much history a map that connects late receives, and where the taxis'
+// routes come from.
 // Used by: run_demo.ts
 
 export interface DemoConfig {
@@ -29,6 +32,13 @@ export interface DemoConfig {
 	// File the demo appends the protocol log to as JSON lines (npm run demo -- --log <file>
 	// overrides it); none: the log is only shown
 	readonly protocolLogFile?: string;
+	// The OSRM service the taxis' rides follow the roads with (simulation/road_routes.ts);
+	// none: straight lines. Offline, a ride falls back to straight lines after timeoutMs.
+	readonly roadRouting?: OsrmRoutingConfig;
+	// The rider's app requests a ride only if the pickup and the dropoff each lie within this
+	// many meters of a road the route service finds; else it tells the rider which point has no
+	// road near it. A taxi covers the way between a stop and the road in a straight line.
+	readonly maxOffRoadMeters: number;
 }
 
 export const DEFAULT_DEMO_CONFIG: DemoConfig = {
@@ -41,4 +51,15 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	pdsPollIntervalMs: 500,
 	networkRetryMs: 500,
 	observedEndWaitMs: 10_000,
+	// FOSSGIS's public car routing, also behind openstreetmap.org's directions. Its usage policy
+	// (https://routing.openstreetmap.de/about.html): at most one request per second, a user agent
+	// that names the application, and credit to OSRM and OpenStreetMap on the map
+	roadRouting: {
+		baseUrl: "https://routing.openstreetmap.de/routed-car",
+		userAgent:
+			"hivemind-taxi-demo (https://github.com/Team-06-CSE-210/at-protocol-hivemind-project)",
+		minIntervalMs: 1_000,
+		timeoutMs: 5_000,
+	},
+	maxOffRoadMeters: 500,
 };

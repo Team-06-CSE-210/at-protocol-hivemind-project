@@ -1,0 +1,329 @@
+import type { GeoPoint } from "../../../core/protocol/interfaces/internal/types.js";
+
+// Routes along the roads for the simulated taxis: where a taxi drives and how long each stretch
+// takes. TaxiBehavior asks a RoadRouter for its course; without one, or when the service cannot
+// answer, it drives in a straight line (straightRoute), as before.
+// OsrmRoadRouter asks an OSRM route service; another service (one with live traffic, say) is
+// another RoadRouter, and nothing else changes.
+// Used by: simulation/taxi_behavior.ts, demo_network.ts, run_demo.ts, config/demo_config.ts
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Constants
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Mean Earth radius R1 = 6,371,008.8 m (IUGG, from GRS 80; Moritz 2000)
+const EARTH_RADIUS_METERS = 6_371_008.8;
+const DEG_E7_TO_RAD = Math.PI / 180 / 1e7;
+const E7 = 1e7;
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Routes
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// One leg of a course: from one stop to the next
+export interface RoadRoute {
+	// The way, from the exact start to the exact end
+	points: GeoPoint[];
+	// Simulated seconds from the start to each point: as many as points, the first 0
+	secondsAt: number[];
+	// Meters from the start to each point: as many as points, the first 0
+	metersAt: number[];
+	// Along the roads; false for a straight line
+	onRoads: boolean;
+	// Meters from the exact start onto the nearest road the service found, and from the road to
+	// the exact end: how far the stops lie off the road (0 for a straight line). The leg covers
+	// them in a straight line, at the leg's average speed.
+	startToRoadMeters: number;
+	roadToEndMeters: number;
+}
+
+export interface RoadRouter {
+	// Find the legs between consecutive stops (stops.length - 1 of them); undefined when the
+	// service cannot answer, so the caller drives in straight lines instead. Never rejects: an
+	// implementation reports why it could not answer to its own onError.
+	route(stops: GeoPoint[]): Promise<RoadRoute[] | undefined>;
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// OSRM
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+export interface OsrmRoutingConfig {
+	// The service up to its profile; requests go to <baseUrl>/route/v1/driving/<lon,lat;…>
+	readonly baseUrl: string;
+	// Sent with every request: public services ask for a name to contact
+	readonly userAgent: string;
+	// Least time between two requests; FOSSGIS's service allows one per second
+	readonly minIntervalMs: number;
+	// A request that takes longer is given up, and the taxi drives in a straight line
+	readonly timeoutMs: number;
+}
+
+export interface OsrmRoadRouterOptions {
+	// Why a request found no route (offline, timed out, an error or an answer it cannot read);
+	// the taxi then drives in straight lines
+	onError?: (error: unknown) => void;
+	// Injected so tests run without the network
+	fetchRoute?: typeof fetch;
+}
+
+// The parts of an OSRM route answer this file reads (http://project-osrm.org/docs/v5.24.0/api/)
+interface OsrmRoute {
+	// overview=full&geometries=geojson: every point of the whole route, [lon, lat]
+	coordinates: [number, number][];
+	// annotations=distance,duration: per stretch between two points of the geometry, by leg
+	legs: { distance: number[]; duration: number[] }[];
+}
+
+// Routes from an OSRM service. One instance serves all taxis, so they share its pace.
+export class OsrmRoadRouter implements RoadRouter {
+	// When the latest request was sent, or is due to be sent
+	private nextRequestAt = 0;
+	private readonly fetchRoute: typeof fetch;
+
+	// Keep the settings and the options
+	constructor(
+		private readonly config: OsrmRoutingConfig,
+		private readonly options: OsrmRoadRouterOptions = {},
+	) {
+		this.fetchRoute = options.fetchRoute ?? fetch;
+	}
+
+	// Ask the service for the legs between the stops, one request for all of them
+	async route(stops: GeoPoint[]): Promise<RoadRoute[] | undefined> {
+		// One request at a time, minIntervalMs apart
+		await this.waitForTurn();
+		const coordinates = stops
+			.map(({ latE7, lonE7 }) => `${lonE7 / E7},${latE7 / E7}`)
+			.join(";");
+		const url = `${this.config.baseUrl}/route/v1/driving/${coordinates}?overview=full&geometries=geojson&annotations=distance,duration`;
+		try {
+			const response = await this.fetchRoute(url, {
+				headers: { "User-Agent": this.config.userAgent },
+				signal: AbortSignal.timeout(this.config.timeoutMs),
+			});
+			if (!response.ok) {
+				throw new Error(`OSRM route failed: HTTP ${response.status}`);
+			}
+			const route = parseOsrmRoute(await response.json());
+			const legs = route === undefined ? undefined : legsOf(route, stops);
+			if (legs === undefined) {
+				throw new Error("OSRM route failed: no route in the answer");
+			}
+			return legs;
+		} catch (error) {
+			// Offline, timed out, or no route: the caller drives in straight lines
+			this.options.onError?.(error);
+			return undefined;
+		}
+	}
+
+	// Wait until minIntervalMs have passed since the previous request
+	private async waitForTurn(): Promise<void> {
+		const now = Date.now();
+		const at = Math.max(now, this.nextRequestAt);
+		this.nextRequestAt = at + this.config.minIntervalMs;
+		if (at > now) {
+			await new Promise((resolve) => setTimeout(resolve, at - now));
+		}
+	}
+}
+
+// The first route of an OSRM answer, read from the network as unknown; undefined unless the
+// answer is "Ok" and has the shape this file asks for
+function parseOsrmRoute(body: unknown): OsrmRoute | undefined {
+	const answer = body as {
+		code?: unknown;
+		routes?: {
+			geometry?: { coordinates?: unknown };
+			legs?: { annotation?: { distance?: unknown; duration?: unknown } }[];
+		}[];
+	} | null;
+	const route = Array.isArray(answer?.routes) ? answer.routes[0] : undefined;
+	if (answer?.code !== "Ok" || route === undefined) {
+		return undefined;
+	}
+	const coordinates = route.geometry?.coordinates;
+	if (
+		!Array.isArray(coordinates) ||
+		!coordinates.every(
+			(pair) =>
+				Array.isArray(pair) && pair.length >= 2 && pair.every(isFiniteNumber),
+		) ||
+		!Array.isArray(route.legs)
+	) {
+		return undefined;
+	}
+	const legs: OsrmRoute["legs"] = [];
+	for (const leg of route.legs) {
+		const distance = leg?.annotation?.distance;
+		const duration = leg?.annotation?.duration;
+		if (
+			!Array.isArray(distance) ||
+			!Array.isArray(duration) ||
+			distance.length !== duration.length ||
+			![...distance, ...duration].every(isFiniteNumber)
+		) {
+			return undefined;
+		}
+		legs.push({ distance, duration });
+	}
+	return { coordinates: coordinates as [number, number][], legs };
+}
+
+// The legs of an OSRM route. Its geometry runs from the stops as snapped onto the road, so each
+// leg starts at the exact stop and ends at the next (withStops).
+function legsOf(route: OsrmRoute, stops: GeoPoint[]): RoadRoute[] | undefined {
+	if (route.legs.length !== stops.length - 1) {
+		return undefined;
+	}
+	const legs: RoadRoute[] = [];
+	let first = 0;
+	for (const [index, { distance, duration }] of route.legs.entries()) {
+		const roadPoints = route.coordinates
+			.slice(first, first + duration.length + 1)
+			.map(([lon, lat]) => ({
+				latE7: Math.round(lat * E7),
+				lonE7: Math.round(lon * E7),
+			}));
+		if (roadPoints.length !== duration.length + 1) {
+			return undefined;
+		}
+		legs.push(
+			withStops(stops[index], stops[index + 1], roadPoints, distance, duration),
+		);
+		first += duration.length;
+	}
+	return legs;
+}
+
+// A leg from its road points and stretches, with the short ways from the start onto the road and
+// from the road to the end, taken at the leg's average speed
+function withStops(
+	start: GeoPoint,
+	end: GeoPoint,
+	roadPoints: GeoPoint[],
+	meters: number[],
+	seconds: number[],
+): RoadRoute {
+	const roadMeters = meters.reduce((sum, value) => sum + value, 0);
+	const roadSeconds = seconds.reduce((sum, value) => sum + value, 0);
+	const secondsFor = (wayMeters: number) =>
+		roadMeters > 0 ? (wayMeters * roadSeconds) / roadMeters : 0;
+
+	const points = [start];
+	const secondsAt = [0];
+	const metersAt = [0];
+	const add = (
+		point: GeoPoint,
+		stretchMeters: number,
+		stretchSeconds: number,
+	) => {
+		points.push(point);
+		metersAt.push((metersAt.at(-1) ?? 0) + stretchMeters);
+		secondsAt.push((secondsAt.at(-1) ?? 0) + stretchSeconds);
+	};
+
+	const onto = straightLineDistance(start, roadPoints[0]);
+	add(roadPoints[0], onto, secondsFor(onto));
+	for (let index = 1; index < roadPoints.length; index++) {
+		add(roadPoints[index], meters[index - 1], seconds[index - 1]);
+	}
+	const off = straightLineDistance(roadPoints[roadPoints.length - 1], end);
+	add(end, off, secondsFor(off));
+	return {
+		points,
+		secondsAt,
+		metersAt,
+		onRoads: true,
+		startToRoadMeters: onto,
+		roadToEndMeters: off,
+	};
+}
+
+// A number that is neither NaN nor infinite
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Legs: straight ones, and readers for any leg
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// A straight leg at a constant speed: the course when no service answers
+export function straightRoute(
+	start: GeoPoint,
+	end: GeoPoint,
+	speedMetersPerSecond: number,
+): RoadRoute {
+	const meters = straightLineDistance(start, end);
+	return {
+		points: [start, end],
+		secondsAt: [0, meters / speedMetersPerSecond],
+		metersAt: [0, meters],
+		onRoads: false,
+		startToRoadMeters: 0,
+		roadToEndMeters: 0,
+	};
+}
+
+// The stops, by index, that lie farther than maxMeters off the roads of the legs between them
+// (stop i starts leg i; the last stop ends the last leg)
+export function stopsFarFromRoad(
+	legs: RoadRoute[],
+	maxMeters: number,
+): number[] {
+	const offRoadMeters = [
+		...legs.map(({ startToRoadMeters }) => startToRoadMeters),
+		legs.at(-1)?.roadToEndMeters ?? 0,
+	];
+	return offRoadMeters.flatMap((meters, stop) =>
+		meters > maxMeters ? [stop] : [],
+	);
+}
+
+// Where the route is after the given simulated seconds; the end once they are over
+export function positionAt(route: RoadRoute, seconds: number): GeoPoint {
+	const { points, secondsAt } = route;
+	const next = secondsAt.findIndex((at) => at > seconds);
+	if (next === -1) {
+		return points[points.length - 1];
+	}
+	if (next === 0) {
+		return points[0];
+	}
+	const from = points[next - 1];
+	const to = points[next];
+	const fraction =
+		(seconds - secondsAt[next - 1]) / (secondsAt[next] - secondsAt[next - 1]);
+	return {
+		latE7: Math.round(from.latE7 + (to.latE7 - from.latE7) * fraction),
+		lonE7: Math.round(from.lonE7 + (to.lonE7 - from.lonE7) * fraction),
+	};
+}
+
+// Simulated seconds the whole leg takes
+export function durationOf(route: RoadRoute): number {
+	return route.secondsAt[route.secondsAt.length - 1];
+}
+
+// Meters the whole leg covers
+export function lengthOf(route: RoadRoute): number {
+	return route.metersAt[route.metersAt.length - 1];
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Geometry
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Haversine great-circle distance between two degE7 positions
+export function straightLineDistance(from: GeoPoint, to: GeoPoint): number {
+	const fromLat = from.latE7 * DEG_E7_TO_RAD;
+	const toLat = to.latE7 * DEG_E7_TO_RAD;
+	const deltaLat = toLat - fromLat;
+	const deltaLon = (to.lonE7 - from.lonE7) * DEG_E7_TO_RAD;
+	const halfChord =
+		Math.sin(deltaLat / 2) ** 2 +
+		Math.cos(fromLat) * Math.cos(toLat) * Math.sin(deltaLon / 2) ** 2;
+	return 2 * EARTH_RADIUS_METERS * Math.asin(Math.sqrt(halfChord));
+}
