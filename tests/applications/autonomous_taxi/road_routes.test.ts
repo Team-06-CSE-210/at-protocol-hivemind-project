@@ -146,6 +146,29 @@ describe("road routes: OSRM", () => {
 		}
 	});
 
+	test("spaces requests from when the previous one was sent, also after a stall", async () => {
+		const sentAt: number[] = [];
+		const fetchRoute = (async () => {
+			sentAt.push(Date.now());
+			return new Response(JSON.stringify(OSRM_ANSWER));
+		}) as typeof fetch;
+		const router = new OsrmRoadRouter(
+			{ ...CONFIG, minIntervalMs: 50 },
+			{ fetchRoute },
+		);
+		const requests = [0, 1, 2].map(() => router.route([TAXI, PICKUP, DROPOFF]));
+		// Block the event loop past both waits, so their timers fire late, together
+		const blockedUntil = Date.now() + 200;
+		while (Date.now() < blockedUntil) {
+			// busy
+		}
+		await Promise.all(requests);
+
+		assert.equal(sentAt.length, 3);
+		assert.ok(sentAt[1] - sentAt[0] >= 45, `${sentAt[1] - sentAt[0]} ms`);
+		assert.ok(sentAt[2] - sentAt[1] >= 45, `${sentAt[2] - sentAt[1]} ms`);
+	});
+
 	test("waits minIntervalMs between two requests", async () => {
 		const { fetchRoute } = fakeFetch(OSRM_ANSWER);
 		const router = new OsrmRoadRouter(

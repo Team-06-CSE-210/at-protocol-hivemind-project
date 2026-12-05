@@ -113,8 +113,9 @@ interface OsrmRoute {
 // Routes from a service that answers in OSRM's format. One instance serves all taxis, so they
 // share its pace.
 export class OsrmRoadRouter implements RoadRouter {
-	// When the latest request was sent, or is due to be sent
-	private nextRequestAt = 0;
+	// The requests' turns, one after another, and when the latest request was actually sent
+	private turns: Promise<void> = Promise.resolve();
+	private lastSentAt = Number.NEGATIVE_INFINITY;
 	private readonly fetchRoute: typeof fetch;
 
 	// Keep the settings and the options
@@ -163,14 +164,20 @@ export class OsrmRoadRouter implements RoadRouter {
 		}
 	}
 
-	// Wait until minIntervalMs have passed since the previous request
-	private async waitForTurn(): Promise<void> {
-		const now = Date.now();
-		const at = Math.max(now, this.nextRequestAt);
-		this.nextRequestAt = at + this.config.minIntervalMs;
-		if (at > now) {
-			await new Promise((resolve) => setTimeout(resolve, at - now));
-		}
+	// Wait until the requests before have had their turn and minIntervalMs have passed since the
+	// previous one was actually sent. Turns run one after another and measure from the clock
+	// when they start, so timers that fire late together never release a burst.
+	private waitForTurn(): Promise<void> {
+		const turn = this.turns.then(async () => {
+			let waitMs = this.lastSentAt + this.config.minIntervalMs - Date.now();
+			while (waitMs > 0) {
+				await new Promise((resolve) => setTimeout(resolve, waitMs));
+				waitMs = this.lastSentAt + this.config.minIntervalMs - Date.now();
+			}
+			this.lastSentAt = Date.now();
+		});
+		this.turns = turn;
+		return turn;
 	}
 }
 
