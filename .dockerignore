@@ -6,6 +6,7 @@ core/protocol/generated
 view
 data
 deploy/data
+deploy/backup
 deploy/*.env
 deploy/.env
 deploy/hivemind.json
