@@ -23,7 +23,7 @@ End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expir
 | `expired` | Choose mode, and the requester did not select before `selectBy`. |
 | `cancelled` | The requester deleted its `requester.request` before an end phase. |
 | `completed` | Reported by the assigned agent. |
-| `failed` | Reported by the assigned agent, or the coordinator could not rank the accepted offers (invalid criteria or feature values). |
+| `failed` | Reported by the assigned agent (`failureReason: agentReported`); the assigned agent wrote no progress within the start window (`agentDidNotStart`, ADR-010); or the coordinator could not rank the accepted offers, invalid criteria or feature values (`offersNotRankable`). Only after `agentReported` is an agent report still to come. |
 
 ## Deadlines
 

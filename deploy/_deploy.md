@@ -141,7 +141,13 @@ export PDS_ADMIN_PASSWORD="$(sed -n 's/^PDS_ADMIN_PASSWORD=//p' pds.env)"
 docker compose run --rm --no-deps --user root -e PDS_ADMIN_PASSWORD -v "$PWD/data/pds:/pds" coordinator node dist/scripts/set_up_coordinator.js --config /config/hivemind.json --pds-data /pds
 ```
 
-This takes only the admin password from `pds.env`. Loading the whole file into the shell would also export its `PDS_HOSTNAME`, which overrides the one in `.env` for every later `docker compose` command in this shell. The script runs as root only to read the PDS's database, which the PDS container owns. It ends with the coordinator's DID and its two entries. Running it again changes nothing once both are published; after a new attestation key or service URL it publishes them again.
+This takes only the admin password from `pds.env`. Loading the whole file into the shell would also export its `PDS_HOSTNAME`, which overrides the one in `.env` for every later `docker compose` command in this shell. The script runs as root only to read the PDS's database, which the PDS container owns. It ends with the coordinator's DID and its two entries. Running it again changes nothing once both are published; after a new attestation key or service URL it publishes the new entries.
+
+The coordinator reads its key and service URL only when it starts. After publishing new ones, recreate it so it signs with the new key:
+
+```
+docker compose up -d --force-recreate coordinator
+```
 
 ## 8. Start the coordinator
 
@@ -223,14 +229,20 @@ To deploy a commit by hand: `hivemind-deploy <full commit hash>` on the server. 
 
 - Stop: `docker compose down` (the data stays in `data/pds` and the `coordinator-data` volume).
 - Update: a push to `develop` deploys itself (Continuous deployment). By hand: `hivemind-deploy <full commit hash>`.
-- Back up the secrets files, `data/pds` and the coordinator's database (registrations, feed members, tasks), which lives in the `coordinator-data` volume. Stop both first, so the SQLite files are consistent, then copy them into `backup/` (as root, since the containers own the files):
+- Back up into a new folder each time: the six filled-in files with the secrets, `data/pds`, and the coordinator's database (registrations, feed members, tasks) from the `coordinator-data` volume. The services are stopped while their SQLite files are copied, which the containers own, so that copy runs as root:
+  ```
+  backup="backup/$(date +%Y-%m-%d-%H%M)"
+  ```
+  ```
+  (umask 077 && mkdir -p "$backup" && cp .env pds.env coordinator.env demo.env demo-access.txt hivemind.json "$backup"/)
+  ```
   ```
   docker compose stop coordinator pds
   ```
   ```
-  docker compose run --rm --no-deps --user root -v "$PWD/data/pds:/pds:ro" -v "$PWD/backup:/backup" coordinator sh -c "cp -a /pds /backup/pds && cp -a /data /backup/coordinator-data"
+  docker compose run --rm --no-deps --user root -v "$PWD/data/pds:/pds:ro" -v "$PWD/$backup:/backup" coordinator sh -c "cp -a /pds /backup/pds && cp -a /data /backup/coordinator-data"
   ```
   ```
   docker compose start pds coordinator
   ```
-  Losing `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` means losing control of every DID the PDS created.
+  The folder holds every secret of the deployment: keep a copy off the server, as safe as the secrets themselves. Losing `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` means losing control of every DID the PDS created.

@@ -222,18 +222,17 @@ An assigned task ended only when its agent wrote `completed` or `failed`. An age
 ### Decision
 
 - The assigned agent has `TasksConfig.startWindowMs` (60 s) to write its first `agent.progress`. Without one the task ends in `failed`, and the agent is free again.
-- The window counts from the assignment. After a restart it counts again from the start of the coordinator, so progress written while the coordinator was down arrives first.
+- The window counts from the assignment. After a restart it counts again from when the coordinator follows the task space again: its first sync delivers the progress written while the coordinator was down, ahead of the deadline. While the task space cannot be followed, there is no deadline.
 - The first progress from the assigned agent is stored with the task (`TaskRecord.agentStartedAt`) and lifts the deadline, even if storing it fails; the task's next write stores it then. Progress from anyone else does not count.
 - A deadline whose change of phase cannot be stored (a database failure) is tried again with the delays of failed writes (ADR-007), so the agent is not left reserved.
-- No new phase: `assigned` → `failed` is already allowed (`task_lifecycle.md`). Readers tell this failure from the agent's own by the missing progress: an agent that wrote any progress started, so a `failed` task without progress from its agent was failed by the coordinator, and no agent report will follow.
+- No new phase: `assigned` → `failed` is already allowed (`task_lifecycle.md`). The state says why instead: `taskState.failureReason` is `agentDidNotStart` here, `agentReported` when the agent wrote `failed`, and `offersNotRankable` when ranking failed. Readers wait for an agent's final report only after `agentReported`; with the other two, none follows.
 
 ### Consequences
 
 - A requester learns within about a minute that its ride will not happen, instead of waiting forever; the SDK's task handle closes itself on it. The task is not handed to the next-best offer: its dispatches are closed and its offers no longer current, so the requester asks again.
 - An agent that starts slowly (verifying against a DID document that is briefly unreachable, ADR-007 retries) has to report `accepted` within the window. Behaviors report it first, before they carry the task out (`hivemind_sdk/_hivemind_sdk.md`, Assignments), as `TaxiBehavior` does; the SDK's verification retries take about 31 s at most.
 - An agent that goes silent after it started still holds its task. A deadline for that needs regular progress from agents (a heartbeat), which the protocol does not ask for yet.
-- If an agent's only progress is `failed` and a requester receives the coordinator's `failed` state first (the two are separate writers), the handle closes before that report arrives. The task's outcome is the same.
-- A coordinator restarted between an agent's first progress and storing it gives that agent a new start window; the progress is not replayed. Only a failed database write opens this gap.
+- A coordinator restarted between an agent's first progress and storing it gives that agent a new start window: the gateway's revision store does not replay changes it delivered once, even if handling them failed. Only a failed database write opens this gap, and it is the same gap every task-space change has (an agent's `completed` too).
 
 ## ADR-011: The demo deployment's coordinator is a did:plc on the Hivemind PDS
 

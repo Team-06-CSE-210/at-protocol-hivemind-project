@@ -73,6 +73,8 @@ export interface Ride {
 	assignedAgent?: string;
 	// Latest agent.progress status of the assigned taxi (accepted, enRoute, arrived, …)
 	progress?: string;
+	// Why the ride failed (taskState.failureReason: agentReported, agentDidNotStart, …)
+	failureReason?: string;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

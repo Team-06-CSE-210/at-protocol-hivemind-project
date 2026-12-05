@@ -193,8 +193,9 @@ describe("task runner: weighted ranking", () => {
 		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 300)));
 		await harness.runner.settled();
 
-		// The requester sees the end phase, the dispatches close and the error is reported
+		// The requester sees the end phase and why, the dispatches close and the error is reported
 		assert.equal(spaces.phaseOf(taskId), "failed");
+		assert.equal(spaces.lastState(taskId)?.failureReason, "offersNotRankable");
 		assert.deepEqual(spaces.closedDispatches, [`${DOWNTOWN_FEED} ${taskId}`]);
 		assert.equal(harness.errors.length, 1);
 		assert.ok(harness.errors[0] instanceof RankingInputError);
@@ -567,6 +568,10 @@ describe("task runner: the assigned agent's start", () => {
 		await advance(harness, 1);
 		assert.equal(harness.spaces.phaseOf(first), "failed");
 		assert.equal(harness.spaces.lastState(first)?.assignedAgent, TAXI_ONE);
+		assert.equal(
+			harness.spaces.lastState(first)?.failureReason,
+			"agentDidNotStart",
+		);
 
 		// ADR-008: the failed task no longer holds the taxi, so it can take the next one
 		await assignedToTaxiOne(harness, "next");
@@ -589,6 +594,47 @@ describe("task runner: the assigned agent's start", () => {
 		);
 		await settle(harness);
 		assert.equal(harness.spaces.phaseOf(taskId), "completed");
+	});
+
+	test("the agent's own failure report ends the task as failed by the agent", async () => {
+		const harness = await seededHarness();
+		const taskId = await assignedToTaxiOne(harness, "reported");
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p1", progressRecord("failed")),
+		);
+		await settle(harness);
+		assert.equal(harness.spaces.phaseOf(taskId), "failed");
+		assert.equal(
+			harness.spaces.lastState(taskId)?.failureReason,
+			"agentReported",
+		);
+	});
+
+	test("after a restart the start window counts once the task space is followed again", async () => {
+		const first = await seededHarness();
+		const taskId = await assignedToTaxiOne(first, "slow-restart");
+		await first.runner.stop();
+
+		// The task space cannot be followed for longer than the start window
+		const spaces = new FakeSpaceService();
+		const releaseWatches = spaces.holdWatches();
+		const starting = startHarness(first.stores, spaces, first.clock);
+		for (let turn = 0; turn < 20; turn++) {
+			await new Promise((resolve) => setImmediate(resolve));
+		}
+		first.clock.advanceBy(2 * DEFAULT_TASKS_CONFIG.startWindowMs);
+		releaseWatches();
+		const second = await starting;
+
+		// Progress written while the coordinator was down arrives with the first sync
+		second.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p1", progressRecord("accepted")),
+		);
+		await settle(second);
+		await advance(second, 2 * DEFAULT_TASKS_CONFIG.startWindowMs);
+		assert.equal(second.spaces.phaseOf(taskId), "assigned");
 	});
 
 	test("progress from anyone but the assigned agent does not count as its start", async () => {
