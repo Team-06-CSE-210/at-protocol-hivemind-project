@@ -19,6 +19,7 @@ The taxi network end to end (D1, #41), shown on the demo page in `view/` (D2, #2
 | `config/demo_config.ts` | `DemoConfig`: port and paths of the event stream and the commands, what a command may ask for (`commandLimits`, which the page receives in its snapshot) and how long it may be, snapshot size, the address lookup (`placeNames`), waits and poll intervals in memory and on a PDS, protocol log file, the route services (`roadRouting`), how far from a road a stop may lie (`maxOffRoadMeters`), from how far off the road a stop is moved to the roadside (`roadsideMinMeters`) |
 | `simulation/taxi_behavior.ts` | `TaxiBehavior`: how a simulated taxi answers dispatches and drives a ride; `setTimeScale` changes its speed while it runs |
 | `simulation/road_routes.ts` | `RoadRouter`: the legs of a ride along the roads, with the time of every stretch; `OsrmRoadRouter` asks a service that answers in OSRM's format (Mapbox, an OSRM server), `routeServiceOf` picks the one to use, `straightRoute` is the fallback |
+| `demo_page_handover.md` | Handover notes for the demo page v2 (2026-12-05): what was built and checked, known weaknesses, where the route service is asked, and where the demo could go next |
 
 ## The scenario
 
