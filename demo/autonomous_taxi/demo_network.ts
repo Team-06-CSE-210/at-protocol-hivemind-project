@@ -15,6 +15,7 @@ import { HivemindOrganization } from "../../hivemind_sdk/hivemind_organization.j
 import { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
 import type { DemoConnection } from "./demo_connection.js";
 import type { ProtocolStep } from "./demo_events.js";
+import type { RoadRouter } from "./simulation/road_routes.js";
 import {
 	TaxiBehavior,
 	type TaxiFleetConfig,
@@ -67,6 +68,8 @@ export interface DemoScenario {
 export interface DemoNetworkHooks {
 	// A taxi moved (TaxiBehavior's onMove)
 	onMove(taxi: Did, position: GeoPoint): void;
+	// A taxi's way ahead changed (TaxiBehavior's onCourse); for the map only
+	onCourse?(taxi: Did, points: GeoPoint[], onRoads: boolean): void;
 	// A call to the coordinator; records reach the protocol log instead
 	onCall(step: Omit<ProtocolStep, "at" | "kind">): void;
 	// Failures in background work: the agents
@@ -94,13 +97,15 @@ export interface DemoNetwork {
 	stop(): Promise<void>;
 }
 
-// Onboard everyone on the connection. names receives each account's display name.
+// Onboard everyone on the connection. names receives each account's display name. The taxis
+// drive along the roads with router, in straight lines without one.
 export async function startDemoNetwork(
 	connection: DemoConnection,
 	fleet: TaxiFleetConfig,
 	scenario: DemoScenario,
 	names: Map<Did, string>,
 	hooks: DemoNetworkHooks,
+	router?: RoadRouter,
 ): Promise<DemoNetwork> {
 	const { coordinator } = connection;
 	names.set(coordinator, "Coordinator");
@@ -175,7 +180,11 @@ export async function startDemoNetwork(
 				timeScale: fleet.timeScale,
 				tickMs: fleet.tickMs,
 				roadDistanceFactor: fleet.roadDistanceFactor,
+				offerReserveMs: fleet.offerReserveMs,
 				onMove: (position) => hooks.onMove(taxi.did, position),
+				router,
+				onCourse: (points, onRoads) =>
+					hooks.onCourse?.(taxi.did, points, onRoads),
 			});
 			const agent = new HivemindAgent(
 				{

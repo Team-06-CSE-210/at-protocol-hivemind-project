@@ -39,6 +39,15 @@ export interface Zone {
 // Taxis and the ride
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// The way a taxi drives on a ride, from the start of its current leg to the dropoff
+export interface Course {
+	points: GeoPoint[];
+	// Along the roads, from the route service; false: straight lines
+	onRoads: boolean;
+	// Along the roads: the credit the route service's terms ask the map to show
+	attribution?: string;
+}
+
 // An agent of the fleet, as its public agent.profile names it
 export interface Taxi {
 	did: string;
@@ -46,6 +55,8 @@ export interface Taxi {
 	// Display name of the operator that enrolled it
 	operatorName: string;
 	position: GeoPoint;
+	// Its course while on a ride; none when it has no ride
+	course?: Course;
 }
 
 // Phases of coordinator.taskState (task_lifecycle.md)
@@ -121,8 +132,14 @@ export type DemoEvent =
 			zones: Zone[];
 			taxis: Taxi[];
 			ride?: Ride;
+			// Why the rider's app did not request the ride, if it did not
+			refusal?: string;
 			steps: ProtocolStep[];
 	  }
 	| { type: "taxiMoved"; did: string; position: GeoPoint }
+	// The rider's app did not request the ride, and tells the rider why
+	| { type: "rideRefused"; reason: string }
+	// A taxi starts a leg of its ride (course), or the ride is over (none)
+	| { type: "taxiCourse"; did: string; course?: Course }
 	| { type: "ride"; ride: Ride }
 	| { type: "step"; step: ProtocolStep };

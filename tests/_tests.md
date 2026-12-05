@@ -9,7 +9,7 @@
 | `services/` | matching, routing and the space service | `space_service/space_policies.ts` |
 | `hivemind_sdk/` | the SDK clients: requester, agent (offers and assignments), organization, attestation verifier | `offer_routing_world.ts` |
 | `hivemind_pds/` | tools for the Hivemind PDS (`core/hivemind_pds/`) | |
-| `applications/` | task type modules against the conformance checks, and the taxi demo: behavior, one ride in memory, the demo's connection | `task_type_conformance.ts`, `autonomous_taxi/scenario_ride.ts` |
+| `applications/` | task type modules against the conformance checks, and the taxi demo: behavior, its routes along the roads (with a fake route service), one ride in memory, the demo's connection | `task_type_conformance.ts`, `autonomous_taxi/scenario_ride.ts` |
 | `e2e/` | one ride on a real PDS and PLC directory, with the coordinator as `main.js` runs it (T1) | |
 
 Tests that need a PDS start their own in-process PDS and PLC directory (`@atproto/dev-env`) with keys made for the test, so none needs secrets or internet access. Deadlines and retries are tested on a `ManualClock`; the ride tests run in real time with a sped-up taxi simulation.

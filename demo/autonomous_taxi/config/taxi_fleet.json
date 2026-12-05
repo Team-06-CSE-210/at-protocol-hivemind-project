@@ -2,6 +2,7 @@
 	"timeScale": 10,
 	"tickMs": 250,
 	"roadDistanceFactor": 1.3,
+	"offerReserveMs": 2000,
 	"vehicles": [
 		{
 			"id": "taxi-1",

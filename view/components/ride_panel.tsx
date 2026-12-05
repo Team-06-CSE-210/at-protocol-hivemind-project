@@ -1,7 +1,8 @@
 import type { Ride, TaskPhase } from "../../demo/autonomous_taxi/demo_events";
 
 // The ride as the rider's app sees it: only what the requester's task handle reads from the task
-// space (phase, ranked options, assigned taxi, its latest progress).
+// space (phase, ranked options, assigned taxi, its latest progress), or why the app did not
+// request it.
 // Used by: components/demo_view.tsx
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -50,11 +51,16 @@ const OUTCOME: Partial<Record<TaskPhase, string>> = {
 
 interface RidePanelProps {
 	ride?: Ride;
+	// Why the rider's app did not request the ride, if it did not (no road near a stop)
+	refusal?: string;
 	// Display name of a taxi by DID
 	nameOf(did: string): string;
 }
 
-export default function RidePanel({ ride, nameOf }: RidePanelProps) {
+export default function RidePanel({ ride, refusal, nameOf }: RidePanelProps) {
+	if (ride === undefined && refusal !== undefined) {
+		return <p className="ride-outcome">{refusal}</p>;
+	}
 	if (ride === undefined) {
 		return (
 			<p className="panel-note">

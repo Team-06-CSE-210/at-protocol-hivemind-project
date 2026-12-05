@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import type { GeoPoint } from "../../../core/protocol/interfaces/internal/types.js";
+import {
+	durationOf,
+	lengthOf,
+	NO_ROAD,
+	OsrmRoadRouter,
+	type OsrmRoutingConfig,
+	positionAt,
+	routeServiceOf,
+	stopsFarFromRoad,
+	straightLineDistance,
+	straightRoute,
+} from "../../../demo/autonomous_taxi/simulation/road_routes.js";
+
+// The taxis' routes on their own: OSRM answers come from a fake fetch, nothing goes online.
+
+const CONFIG: OsrmRoutingConfig = {
+	name: "Test OSRM",
+	baseUrl: "https://osrm.example/routed-car",
+	routePath: "route/v1/driving",
+	attribution: "Routes: test",
+	userAgent: "hivemind-test",
+	minIntervalMs: 0,
+	timeoutMs: 1_000,
+};
+
+// A service that needs an access token, as Mapbox's Directions API does
+const TOKEN_CONFIG: OsrmRoutingConfig = {
+	...CONFIG,
+	name: "Test Mapbox",
+	baseUrl: "https://api.example",
+	routePath: "directions/v5/mapbox/driving-traffic",
+	accessTokenVariable: "TEST_ROUTE_TOKEN",
+};
+
+const TAXI = { latE7: 327549000, lonE7: -1171970000 };
+const PICKUP = { latE7: 327480000, lonE7: -1171640000 };
+const DROPOFF = { latE7: 327980000, lonE7: -1172400000 };
+
+// An OSRM answer for TAXI -> PICKUP -> DROPOFF: the stops snapped a little onto the road, two
+// stretches per leg; the geometry shares the point between the legs
+const OSRM_ANSWER = {
+	code: "Ok",
+	routes: [
+		{
+			geometry: {
+				coordinates: [
+					[-117.1971, 32.7549],
+					[-117.18, 32.752],
+					[-117.164, 32.7481],
+					[-117.2, 32.77],
+					[-117.24, 32.798],
+				],
+			},
+			legs: [
+				{ annotation: { distance: [1700, 1600], duration: [100, 120] } },
+				{ annotation: { distance: [4000, 4500], duration: [200, 300] } },
+			],
+		},
+	],
+};
+
+// A fetch that answers with the given body, and the URLs it was asked for
+function fakeFetch(body: unknown, status = 200) {
+	const urls: string[] = [];
+	const fetchRoute = (async (input: string | URL | Request) => {
+		urls.push(String(input));
+		return new Response(JSON.stringify(body), { status });
+	}) as typeof fetch;
+	return { urls, fetchRoute };
+}
+
+describe("road routes: OSRM", () => {
+	test("splits the route into legs that start and end at the exact stops", async () => {
+		const { urls, fetchRoute } = fakeFetch(OSRM_ANSWER);
+		const legs = await new OsrmRoadRouter(CONFIG, { fetchRoute }).route([
+			TAXI,
+			PICKUP,
+			DROPOFF,
+		]);
+
+		assert.equal(urls.length, 1);
+		assert.match(
+			urls[0],
+			/^https:\/\/osrm\.example\/routed-car\/route\/v1\/driving\/-117\.197,32\.7549;-117\.164,32\.748;-117\.24,32\.798\?/,
+		);
+		assert.ok(Array.isArray(legs));
+		assert.equal(legs.length, 2);
+		const [toPickup, toDropoff] = legs;
+		assert.deepEqual(toPickup.points[0], TAXI);
+		assert.deepEqual(toPickup.points.at(-1), PICKUP);
+		assert.deepEqual(toDropoff.points[0], PICKUP);
+		assert.deepEqual(toDropoff.points.at(-1), DROPOFF);
+		assert.ok(toPickup.onRoads && toDropoff.onRoads);
+		// Stops, the road's three points, stops: the way onto and off the road adds a little
+		assert.equal(toPickup.points.length, 5);
+		assert.ok(durationOf(toPickup) >= 220 && durationOf(toPickup) < 222);
+		assert.ok(durationOf(toDropoff) >= 500 && durationOf(toDropoff) < 502);
+		assert.ok(lengthOf(toPickup) >= 3300 && lengthOf(toPickup) < 3330);
+		assert.equal(toPickup.secondsAt.length, toPickup.points.length);
+	});
+
+	test("answers nothing, and says why, when the service fails, errs or is out of reach", async () => {
+		const stops = [TAXI, PICKUP];
+		const offline = (async () => {
+			throw new TypeError("fetch failed");
+		}) as typeof fetch;
+		const cases: Array<[string, typeof fetch]> = [
+			["refused", fakeFetch({ code: "InvalidQuery" }, 400).fetchRoute],
+			["server error", fakeFetch({}, 500).fetchRoute],
+			["not OSRM", fakeFetch({ code: "Ok", routes: [{}] }).fetchRoute],
+			["offline", offline],
+		];
+		for (const [name, fetchRoute] of cases) {
+			const errors: unknown[] = [];
+			const router = new OsrmRoadRouter(CONFIG, {
+				fetchRoute,
+				onError: (error) => errors.push(error),
+			});
+			assert.equal(await router.route(stops), undefined, name);
+			assert.equal(errors.length, 1, name);
+		}
+	});
+
+	test("answers NO_ROAD, not as an error, when the service finds no road joining the stops", async () => {
+		const cases: Array<[string, typeof fetch]> = [
+			[
+				"Mapbox: roads that do not connect",
+				fakeFetch({ code: "NoRoute" }).fetchRoute,
+			],
+			[
+				"OSRM: no road reaches a stop",
+				fakeFetch({ code: "NoSegment" }, 400).fetchRoute,
+			],
+		];
+		for (const [name, fetchRoute] of cases) {
+			const errors: unknown[] = [];
+			const router = new OsrmRoadRouter(CONFIG, {
+				fetchRoute,
+				onError: (error) => errors.push(error),
+			});
+			assert.equal(await router.route([TAXI, PICKUP]), NO_ROAD, name);
+			assert.equal(errors.length, 0, name);
+		}
+	});
+
+	test("spaces requests from when the previous one was sent, also after a stall", async () => {
+		const sentAt: number[] = [];
+		const fetchRoute = (async () => {
+			sentAt.push(Date.now());
+			return new Response(JSON.stringify(OSRM_ANSWER));
+		}) as typeof fetch;
+		const router = new OsrmRoadRouter(
+			{ ...CONFIG, minIntervalMs: 50 },
+			{ fetchRoute },
+		);
+		const requests = [0, 1, 2].map(() => router.route([TAXI, PICKUP, DROPOFF]));
+		// Block the event loop past both waits, so their timers fire late, together
+		const blockedUntil = Date.now() + 200;
+		while (Date.now() < blockedUntil) {
+			// busy
+		}
+		await Promise.all(requests);
+
+		assert.equal(sentAt.length, 3);
+		assert.ok(sentAt[1] - sentAt[0] >= 45, `${sentAt[1] - sentAt[0]} ms`);
+		assert.ok(sentAt[2] - sentAt[1] >= 45, `${sentAt[2] - sentAt[1]} ms`);
+	});
+
+	test("waits minIntervalMs between two requests", async () => {
+		const { fetchRoute } = fakeFetch(OSRM_ANSWER);
+		const router = new OsrmRoadRouter(
+			{ ...CONFIG, minIntervalMs: 50 },
+			{ fetchRoute },
+		);
+		const started = Date.now();
+		await Promise.all([
+			router.route([TAXI, PICKUP, DROPOFF]),
+			router.route([TAXI, PICKUP, DROPOFF]),
+		]);
+		assert.ok(Date.now() - started >= 45);
+	});
+
+	test("sends the access token to a service that needs one, and never reports it", async () => {
+		const { urls, fetchRoute } = fakeFetch({ message: "Not Authorized" }, 401);
+		const errors: unknown[] = [];
+		const router = new OsrmRoadRouter(TOKEN_CONFIG, {
+			accessToken: "secret+token",
+			fetchRoute,
+			onError: (error) => errors.push(error),
+		});
+		assert.equal(await router.route([TAXI, PICKUP]), undefined);
+
+		assert.match(
+			urls[0],
+			/^https:\/\/api\.example\/directions\/v5\/mapbox\/driving-traffic\/-117\.197,32\.7549;-117\.164,32\.748\?.*&access_token=secret%2Btoken$/,
+		);
+		assert.equal(errors.length, 1);
+		assert.doesNotMatch(String(errors[0]), /secret/);
+	});
+
+	test("picks the first service it can use: with its token set, or needing none", () => {
+		const services = [TOKEN_CONFIG, CONFIG];
+		assert.deepEqual(routeServiceOf(services, { TEST_ROUTE_TOKEN: "token" }), {
+			service: TOKEN_CONFIG,
+			accessToken: "token",
+		});
+		assert.deepEqual(routeServiceOf(services, { TEST_ROUTE_TOKEN: "" }), {
+			service: CONFIG,
+		});
+		assert.deepEqual(routeServiceOf(services, {}), { service: CONFIG });
+		assert.equal(routeServiceOf([TOKEN_CONFIG], {}), undefined);
+	});
+});
+
+describe("road routes: driving a leg", () => {
+	test("a straight leg takes its length at the given speed", () => {
+		const leg = straightRoute(TAXI, PICKUP, 10);
+		assert.equal(leg.onRoads, false);
+		assert.equal(lengthOf(leg), straightLineDistance(TAXI, PICKUP));
+		assert.ok(
+			Math.abs(durationOf(leg) - straightLineDistance(TAXI, PICKUP) / 10) <
+				1e-9,
+		);
+	});
+
+	test("finds the position after some seconds, between two points", () => {
+		const corner: GeoPoint = { latE7: TAXI.latE7, lonE7: PICKUP.lonE7 };
+		const leg = {
+			points: [TAXI, corner, PICKUP],
+			secondsAt: [0, 100, 300],
+			metersAt: [0, 1000, 2000],
+			onRoads: true,
+			startToRoadMeters: 0,
+			roadToEndMeters: 0,
+		};
+		assert.deepEqual(positionAt(leg, 0), TAXI);
+		assert.deepEqual(positionAt(leg, 100), corner);
+		assert.deepEqual(positionAt(leg, 1000), PICKUP);
+		const halfway = positionAt(leg, 200);
+		assert.equal(halfway.lonE7, PICKUP.lonE7);
+		assert.equal(halfway.latE7, Math.round((corner.latE7 + PICKUP.latE7) / 2));
+	});
+});
+
+describe("road routes: stops off the road", () => {
+	test("a leg knows how far its stops lie from the road the service found", async () => {
+		const { fetchRoute } = fakeFetch(OSRM_ANSWER);
+		const legs = await new OsrmRoadRouter(CONFIG, { fetchRoute }).route([
+			TAXI,
+			PICKUP,
+			DROPOFF,
+		]);
+		assert.ok(Array.isArray(legs));
+		const [toPickup, toDropoff] = legs;
+		// OSRM snapped the taxi 0.0001° (about 9 m) and the pickup about 11 m onto the road; the
+		// dropoff lies on it
+		assert.ok(
+			toPickup.startToRoadMeters > 5 && toPickup.startToRoadMeters < 15,
+		);
+		assert.ok(toPickup.roadToEndMeters > 5 && toPickup.roadToEndMeters < 15);
+		assert.equal(toDropoff.roadToEndMeters, 0);
+		assert.equal(straightRoute(TAXI, PICKUP, 10).startToRoadMeters, 0);
+	});
+
+	test("names the stops that lie too far off the road, by index", () => {
+		const leg = (startToRoadMeters: number, roadToEndMeters: number) => ({
+			...straightRoute(TAXI, PICKUP, 10),
+			startToRoadMeters,
+			roadToEndMeters,
+		});
+		// Pickup and dropoff near the road
+		assert.deepEqual(stopsFarFromRoad([leg(10, 20)], 500), []);
+		// Pickup 800 m off, dropoff near
+		assert.deepEqual(stopsFarFromRoad([leg(800, 20)], 500), [0]);
+		// Dropoff 4 km off (out at sea), pickup near
+		assert.deepEqual(stopsFarFromRoad([leg(10, 4_000)], 500), [1]);
+		// Both
+		assert.deepEqual(stopsFarFromRoad([leg(600, 700)], 500), [0, 1]);
+		// Three stops: the middle one starts the second leg
+		assert.deepEqual(stopsFarFromRoad([leg(0, 900), leg(900, 0)], 500), [1]);
+	});
+});

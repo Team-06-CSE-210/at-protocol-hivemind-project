@@ -44,7 +44,8 @@ export default function DemoView() {
 	const connection = connected
 		? "Connected to the demo runner"
 		: "Not connected: start it with npm run demo (reconnecting…)";
-	let rideStatus = "No ride yet";
+	let rideStatus =
+		state.refusal === undefined ? "No ride yet" : "Ride not requested";
 	if (ride !== undefined) {
 		const taxi = ride.assignedAgent
 			? ` · ${taxiNameOf(state, ride.assignedAgent)}`
@@ -75,7 +76,11 @@ export default function DemoView() {
 						<p className="panel-note">
 							What the rider's task handle reads from the task space.
 						</p>
-						<RidePanel ride={ride} nameOf={(did) => taxiNameOf(state, did)} />
+						<RidePanel
+							ride={ride}
+							refusal={state.refusal}
+							nameOf={(did) => taxiNameOf(state, did)}
+						/>
 					</section>
 					<section
 						className="demo-steps-section"
