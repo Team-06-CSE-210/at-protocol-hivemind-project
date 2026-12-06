@@ -255,6 +255,29 @@ ADR-006 plans the production coordinator as `did:web:hivemind-network.com`. Sett
 - The coordinator's DID depends on the PDS's rotation key and on `plc.directory`. Losing the key means losing control of the DID, so it is backed up with the PDS's data.
 - Moving to `did:web` later gives the coordinator a new DID: feed declarations name their coordinator, so they are declared again.
 
+## ADR-012: Tasks are assigned in rounds
+
+Date: 2026-12-07. Status: proposed (feature/assignment-rounds).
+
+### Context
+
+Each task was assigned the moment its collection ended, to the best offer from a free agent. With many requests at once, the first task to close took the agent that was best for it, even when that agent was the only good one for the next task: one rider waited two minutes, the next ten, where both could have waited a little over one. A coordinator that sees several tasks together can spread the agents over them.
+
+### Decision
+
+- Every `assignmentIntervalMs` (`TasksConfig`, 10 s), at the multiples of it since 1970, the coordinator runs an assignment round over every task whose collection has ended (`respondBy` passed, or every eligible agent answered). The clock-aligned times let anyone who knows the interval tell when rounds run.
+- Auto-mode tasks of a task type are matched together by the matching service (`MatchingEngine.assignRound`): each task at most one offer, each agent at most one task (ADR-008); first as many tasks as possible, then the plan whose offers score best together. Scores are the weighted min-max scores of the ranking, with each criterion's range taken over the whole round. The service solves it exactly with the Hungarian algorithm.
+- Choose-mode tasks of the round get their options afterwards, from the agents still free.
+- Each task's change still runs in that task's queue; the round has a queue of its own. A planned agent taken meanwhile (by a selection) is replaced by the task's next offer that the round did not plan for another task.
+- `assignmentIntervalMs` 0 keeps the previous behaviour: each task is assigned as soon as its collection ends.
+
+### Consequences
+
+- A task waits up to one interval longer before it is assigned; its phase stays `collecting` past `respondBy` meanwhile.
+- The ranking a requester sees in choose mode is unchanged; only auto mode is matched over the round.
+- The round compares offers of different tasks with one set of criteria, the task type's defaults. Feed owners' own weights, once they exist, apply only to the order within a task.
+- Tests of one task's lifecycle run with rounds off; rounds have their own tests.
+
 ## ADR-014: A feed can cover whole tasks
 
 Date: 2026-12-07. Status: proposed (feature/assignment-rounds).

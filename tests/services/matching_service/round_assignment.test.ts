@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import type {
+	RoundTask,
+	ScoringCriterion,
+} from "../../../core/protocol/interfaces/internal/types.js";
+import { RankingInputError } from "../../../services/matching_service/min_max_scoring.js";
+import {
+	assignRoundTasks,
+	cheapestAssignment,
+} from "../../../services/matching_service/round_assignment.js";
+import { WeightedRanking } from "../../../services/matching_service/weighted_ranking.js";
+
+// The matching of an assignment round (ADR-012): as many tasks served as possible, each agent
+// once, and among those plans the one that scores best over the round.
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Fixtures
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// The ride's criteria: pickup ETA 50 %, price 40 %, trip time 10 %
+const CRITERIA: ScoringCriterion[] = [
+	{ feature: "pickupEtaSeconds", weightPercent: 50, better: "lower" },
+	{ feature: "price", weightPercent: 40, better: "lower" },
+	{ feature: "tripDurationSeconds", weightPercent: 10, better: "lower" },
+];
+
+// A candidate whose only difference to the others is its pickup time; agent: a short name
+function offer(optionId: string, agent: string, pickupEtaSeconds: number) {
+	return {
+		optionId,
+		agent: `did:example:${agent}` as const,
+		values: [
+			{ feature: "pickupEtaSeconds", value: pickupEtaSeconds },
+			{ feature: "price", value: 1_500 },
+			{ feature: "tripDurationSeconds", value: 600 },
+		],
+	};
+}
+
+function planOf(tasks: RoundTask[]): Record<string, string> {
+	return Object.fromEntries(
+		assignRoundTasks(CRITERIA, tasks).map(({ taskId, optionId }) => [
+			taskId,
+			optionId,
+		]),
+	);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Tests
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+describe("round assignment", () => {
+	test("spreads the agents so the round does best together, not the first task alone", () => {
+		// Greedy, task a takes agent one (60 s) and task b gets agent two (600 s); the round gives
+		// a agent two (70 s) and b agent one (65 s)
+		const plan = planOf([
+			{
+				taskId: "a",
+				candidates: [offer("a1", "one", 60), offer("a2", "two", 70)],
+			},
+			{
+				taskId: "b",
+				candidates: [offer("b1", "one", 65), offer("b2", "two", 600)],
+			},
+		]);
+		assert.deepEqual(plan, { a: "a2", b: "b1" });
+	});
+
+	test("serves as many tasks as possible before it looks at scores", () => {
+		// Task b has only agent one. Agent one is far better for a, but then b would go unserved
+		const plan = planOf([
+			{
+				taskId: "a",
+				candidates: [offer("a1", "one", 30), offer("a2", "two", 900)],
+			},
+			{ taskId: "b", candidates: [offer("b1", "one", 900)] },
+		]);
+		assert.deepEqual(plan, { a: "a2", b: "b1" });
+	});
+
+	test("leaves a task out when every one of its agents serves another task", () => {
+		const plan = planOf([
+			{ taskId: "a", candidates: [offer("a1", "one", 60)] },
+			{ taskId: "b", candidates: [offer("b1", "one", 120)] },
+			{ taskId: "c", candidates: [] },
+		]);
+		assert.deepEqual(plan, { a: "a1" });
+	});
+
+	test("keeps each task's own order between offers that score the same", () => {
+		const plan = planOf([
+			{
+				taskId: "a",
+				candidates: [offer("a1", "one", 60), offer("a2", "two", 60)],
+			},
+		]);
+		assert.deepEqual(plan, { a: "a1" });
+	});
+
+	test("compares values over the whole round, not within each task", () => {
+		// Within its own task, b's 300 s would count as best; over the round it is the slowest
+		const plan = planOf([
+			{
+				taskId: "a",
+				candidates: [offer("a1", "one", 60), offer("a2", "two", 61)],
+			},
+			{
+				taskId: "b",
+				candidates: [offer("b1", "one", 300), offer("b2", "two", 900)],
+			},
+		]);
+		assert.deepEqual(plan, { a: "a2", b: "b1" });
+	});
+
+	test("an empty round assigns nothing", () => {
+		assert.deepEqual(assignRoundTasks(CRITERIA, []), []);
+		assert.deepEqual(
+			assignRoundTasks(CRITERIA, [{ taskId: "a", candidates: [] }]),
+			[],
+		);
+	});
+
+	test("refuses a task given twice, an agent twice in one task, and criteria it cannot score", () => {
+		assert.throws(
+			() =>
+				assignRoundTasks(CRITERIA, [
+					{ taskId: "a", candidates: [] },
+					{ taskId: "a", candidates: [] },
+				]),
+			RankingInputError,
+		);
+		assert.throws(
+			() =>
+				assignRoundTasks(CRITERIA, [
+					{
+						taskId: "a",
+						candidates: [offer("a1", "one", 60), offer("a2", "one", 70)],
+					},
+				]),
+			RankingInputError,
+		);
+		assert.throws(
+			() =>
+				assignRoundTasks(
+					[],
+					[{ taskId: "a", candidates: [offer("a1", "one", 60)] }],
+				),
+			RankingInputError,
+		);
+	});
+
+	test("WeightedRanking serves rounds through the matching engine interface", async () => {
+		const assignments = await new WeightedRanking().assignRound(CRITERIA, [
+			{ taskId: "a", candidates: [offer("a1", "one", 60)] },
+		]);
+		assert.deepEqual(assignments, [{ taskId: "a", optionId: "a1" }]);
+	});
+});
+
+describe("cheapest assignment (Hungarian algorithm)", () => {
+	test("finds the cheapest of all pairings of a square matrix", () => {
+		// A worked example: the optimum 5 (rows to columns 1, 0, 2) beats every greedy choice
+		const columns = cheapestAssignment(
+			[
+				[4, 1, 3],
+				[2, 0, 5],
+				[3, 2, 2],
+			],
+			3,
+		);
+		assert.deepEqual(columns, [1, 0, 2]);
+	});
+
+	test("leaves the costly columns of a wide matrix unused", () => {
+		const columns = cheapestAssignment(
+			[
+				[9, 1, 9, 9],
+				[9, 9, 9, 2],
+			],
+			4,
+		);
+		assert.deepEqual(columns, [1, 3]);
+	});
+
+	test("matches brute force on random matrices", () => {
+		// A repeatable stand-in for Math.random
+		let state = 12_345;
+		const random = () => {
+			state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+			return state / 2_147_483_648;
+		};
+		for (let round = 0; round < 50; round++) {
+			const rows = 1 + Math.floor(random() * 4);
+			const columnCount = rows + Math.floor(random() * 3);
+			const costs = Array.from({ length: rows }, () =>
+				Array.from({ length: columnCount }, () => Math.floor(random() * 20)),
+			);
+			const found = cheapestAssignment(costs, columnCount);
+			const total = found.reduce(
+				(sum, column, row) => sum + costs[row][column],
+				0,
+			);
+			assert.equal(new Set(found).size, rows, "no column twice");
+			assert.equal(total, bruteForce(costs, columnCount), `round ${round}`);
+		}
+	});
+});
+
+// The cheapest total over every way to give each row its own column
+function bruteForce(costs: number[][], columnCount: number): number {
+	const best = (row: number, used: Set<number>): number => {
+		if (row === costs.length) {
+			return 0;
+		}
+		let cheapest = Number.POSITIVE_INFINITY;
+		for (let column = 0; column < columnCount; column++) {
+			if (!used.has(column)) {
+				used.add(column);
+				cheapest = Math.min(cheapest, costs[row][column] + best(row + 1, used));
+				used.delete(column);
+			}
+		}
+		return cheapest;
+	};
+	return best(0, new Set());
+}

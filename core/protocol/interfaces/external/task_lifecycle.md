@@ -10,7 +10,7 @@ The coordinator keeps the phase in `coordinator.taskState` (record key `self`) i
 
 | Phase | Entered when | Coordinator does | Leaves to |
 | --- | --- | --- | --- |
-| `collecting` | The coordinator reads a valid `requester.request` in the request intake space and at least one feed matches. | Creates the task space with the requester as member, writes `taskState`, writes one `coordinator.dispatch` per matched feed. | `awaitingSelection` (choose mode) or `assigned` (auto mode) once `respondBy` passes or every eligible agent has answered; `noOffers` if no offer was accepted or no agent that accepted is free; `failed` if the accepted offers cannot be ranked. |
+| `collecting` | The coordinator reads a valid `requester.request` in the request intake space and at least one feed matches. | Creates the task space with the requester as member, writes `taskState`, writes one `coordinator.dispatch` per matched feed. | `awaitingSelection` (choose mode) or `assigned` (auto mode) once `respondBy` passes or every eligible agent has answered, at the next assignment round where the coordinator runs them ([Assignment rounds](#assignment-rounds)); `noOffers` if no offer was accepted or no agent that accepted is free; `failed` if the accepted offers cannot be ranked. |
 | `awaitingSelection` | Ranking is done in choose mode. | Writes the ranked `options` and `selectBy` into `taskState`, leaving out agents that hold another task or may no longer read any of the task's feeds. | `assigned` on a valid `requester.selection`; `noOffers` if no option's agent is free by then; `expired` once `selectBy` passes. |
 | `assigned` | The best offer (auto) or the selected one (choose) wins, from an agent that may still read one of the task's feeds and holds no other active task (see [One task per agent](#one-task-per-agent)). | Writes `coordinator.assignment`, adds the winning agent to the task space, clears `options`, sets `assignedAgent`, deletes all dispatches of the task. | `completed` or `failed` when the assigned agent writes `agent.progress` with that status; `failed` also when the agent writes no progress at all within the coordinator's start window (a coordinator setting, 60 s by default; ADR-010). |
 
@@ -30,6 +30,15 @@ End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expir
 - `respondBy` = dispatch time + the longest `answerWindowMs` among the matched feeds, capped by the request's `maxWaitMs`.
 - Collection ends early once every eligible agent has written an offer (accept or decline). A withdrawn (deleted) offer is no answer.
 - `selectBy` = ranking time + the coordinator's selection window (a coordinator setting, not part of the protocol).
+
+## Assignment rounds
+
+A coordinator may assign in rounds (ADR-012): every `assignmentIntervalMs` (a coordinator setting, 10 s by default), at the multiples of it since 1970, it takes every task whose collection has ended at once. Until then such a task stays in `collecting`, past its `respondBy`; it waits at most one interval.
+
+- Auto mode first, all tasks of a task type together: each gets one offer, each agent goes to at most one task, as many tasks as possible get an offer, and among the plans that serve that many, the one whose offers score best over the round wins. Values are compared over the whole round, so a pickup in two minutes counts the same in every task.
+- Then choose mode: the options leave out the agents auto mode took in the same round.
+- A task left without an offer ends in `noOffers`, as before.
+- With `assignmentIntervalMs` 0, every task is assigned as soon as its collection ends.
 
 ## Who learns what
 

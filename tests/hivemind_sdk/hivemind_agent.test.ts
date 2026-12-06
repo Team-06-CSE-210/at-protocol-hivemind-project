@@ -8,7 +8,6 @@ import {
 	type UnsignedAssignment,
 } from "../../core/coordinator/authentication/attestation_signer.js";
 import { DEFAULT_BILLING_CONFIG } from "../../core/coordinator/config/billing_config.js";
-import { DEFAULT_TASKS_CONFIG } from "../../core/coordinator/config/tasks_config.js";
 import { BillingRuntime } from "../../core/coordinator/runtime/billing.js";
 import { TaskRunner } from "../../core/coordinator/runtime/task_runner.js";
 import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
@@ -49,6 +48,7 @@ import {
 	fakeMatching,
 	fakeRouter,
 	feedDeclaration,
+	NO_ROUNDS_TASKS_CONFIG,
 	OPERATOR,
 	PRIVATE_FEED,
 	RIDER,
@@ -1673,7 +1673,7 @@ test("HivemindAgent carries a won ride through the coordinator until completed e
 				errors.push(error);
 			},
 		},
-		DEFAULT_TASKS_CONFIG,
+		NO_ROUNDS_TASKS_CONFIG,
 	);
 	const statuses: string[] = [];
 	// The agent as an operator runs it: router and assignment runner wired by HivemindAgent

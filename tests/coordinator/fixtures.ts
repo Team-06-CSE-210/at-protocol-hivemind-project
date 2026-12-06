@@ -1,3 +1,7 @@
+import {
+	DEFAULT_TASKS_CONFIG,
+	type TasksConfig,
+} from "../../core/coordinator/config/tasks_config.js";
 import type { RecordChange } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import type { AttestationSigner } from "../../core/protocol/interfaces/internal/attestation.js";
 import type { MatchingEngine } from "../../core/protocol/interfaces/internal/matching_engine.js";
@@ -26,6 +30,17 @@ import { taskSpaceRef } from "../../core/protocol/protocol_config/space_definiti
 
 // Participants, records and fake services shared by the coordinator tests. The fakes record what
 // the coordinator asks of them, so tests check its decisions without a network.
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Configs
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Tasks assigned as soon as their collection ends, without assignment rounds (ADR-012): what the
+// tests of one task's lifecycle check. Rounds have tests of their own (assignment_rounds.test.ts)
+export const NO_ROUNDS_TASKS_CONFIG: TasksConfig = {
+	...DEFAULT_TASKS_CONFIG,
+	assignmentIntervalMs: 0,
+};
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Participants
@@ -360,6 +375,18 @@ export const fakeMatching: MatchingEngine = {
 		return [...candidates]
 			.sort((one, other) => firstValue(one) - firstValue(other))
 			.map(({ optionId }, index) => ({ optionId, score: 1_000 - index * 100 }));
+	},
+	// Each task in turn takes its first candidate whose agent no earlier task took
+	assignRound: async (_criteria, tasks) => {
+		const taken = new Set<string>();
+		return tasks.flatMap(({ taskId, candidates }) => {
+			const free = candidates.find(({ agent }) => !taken.has(agent));
+			if (free === undefined) {
+				return [];
+			}
+			taken.add(free.agent);
+			return [{ taskId, optionId: free.optionId }];
+		});
 	},
 };
 

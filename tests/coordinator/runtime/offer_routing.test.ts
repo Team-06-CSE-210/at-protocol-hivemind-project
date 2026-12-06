@@ -17,6 +17,7 @@ import {
 	fakeMatching,
 	fakeRouter,
 	fakeSigner,
+	NO_ROUNDS_TASKS_CONFIG,
 	OPERATOR,
 	RIDER,
 	registration,
@@ -46,7 +47,7 @@ test("routes a feed dispatch through the offer inbox into the coordinator, then 
 				errors.push(error);
 			},
 		},
-		DEFAULT_TASKS_CONFIG,
+		NO_ROUNDS_TASKS_CONFIG,
 	);
 	const agent = new AgentOfferRouter({
 		gateway: world.taxi,
@@ -120,7 +121,7 @@ async function collectingHarness(t: TestContext) {
 				errors.push(error);
 			},
 		},
-		DEFAULT_TASKS_CONFIG,
+		NO_ROUNDS_TASKS_CONFIG,
 	);
 	t.after(() => runner.stop());
 	await runner.start();

@@ -79,6 +79,12 @@ export function respondBy(
 	return new Date(dispatchedAt.getTime() + windowMs);
 }
 
+// The next assignment round after now: the next multiple of intervalMs since 1970, so every process
+// that knows the interval knows when rounds run (ADR-012)
+export function nextRoundAt(now: Date, intervalMs: number): Date {
+	return new Date((Math.floor(now.getTime() / intervalMs) + 1) * intervalMs);
+}
+
 // Delay before the next attempt at writes that failed: doubling from firstRetryDelayMs, at most
 // maxRetryDelayMs. failedAttempts counts the failures so far (1 after the first)
 export function retryDelayMs(

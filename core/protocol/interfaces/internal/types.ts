@@ -48,6 +48,10 @@ export type ScoringCriterion =
 export type FeatureValue = internal.hivemind.coordinator.defs.FeatureValue;
 export type RankCandidate = internal.hivemind.coordinator.defs.RankCandidate;
 export type RankedOption = internal.hivemind.coordinator.defs.RankedOption;
+export type RoundCandidate = internal.hivemind.coordinator.defs.RoundCandidate;
+export type RoundTask = internal.hivemind.coordinator.defs.RoundTask;
+export type RoundAssignment =
+	internal.hivemind.coordinator.defs.RoundAssignment;
 
 /** A record as the caller fills it in: the SDK adds $type and createdAt. */
 export type Draft<RecordType> = Omit<RecordType, "$type" | "createdAt">;
