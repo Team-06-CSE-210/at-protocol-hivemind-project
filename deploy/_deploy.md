@@ -184,7 +184,7 @@ The first run creates the accounts; later runs log in to them. Earlier rides sta
 
 ## 11. Host the demo
 
-Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD` (your choice), `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`, so the map shows the protocol log). Then:
+Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD` (the password of step 10 if the demo accounts exist already, since the demo logs in to them; your choice only on a PDS where they do not exist yet), `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`, so the map shows the protocol log). Then:
 
 ```
 docker compose up -d demo view
@@ -200,12 +200,12 @@ Wait for `Waiting for the map` in `docker compose logs demo` (about 20 seconds) 
 
 ## Continuous deployment
 
-Every push to `develop` that passes Check, Build and test, and Build the view runs the job `Deploy to the demo server` (`.github/workflows/ci.yml`). It logs in with a key that may only run `/usr/local/bin/hivemind-deploy` (`ci_deploy.sh`), which:
+Every push to `develop` that passes Check, Build and test, Build the view and the image builds runs the job `Deploy to the demo server` (`.github/workflows/ci.yml`). It logs in with a key that may only run `/usr/local/bin/hivemind-deploy` (`ci_deploy.sh`), which:
 
 1. checks that the commit is on `origin/develop` and waits for any deploy still running,
-2. checks the commit out in `/opt/hivemind`, builds the images and restarts what changed (and reloads Caddy if the `Caddyfile` changed),
-3. waits up to three minutes for the PDS and the coordinator to answer over HTTPS and for the map and the runner to run,
-4. if they do not, deploys the previous commit again and fails the job.
+2. checks the commit out in `/opt/hivemind`, builds the images and restarts what changed (and recreates Caddy if the `Caddyfile` changed, since the running container keeps the old file),
+3. waits up to three minutes for the PDS and the coordinator to answer over HTTPS and for the map and the runner to answer in their containers,
+4. if a step fails or they do not answer, deploys the previous commit again, so the checkout is back on the last good commit, and fails the job.
 
 Each deploy appends to `/var/log/hivemind-deploy.log` on the server. The repository's checkout on the server belongs to the deploys: local changes to tracked files are lost at the next one. Settings and secrets stay, since git ignores them.
 
