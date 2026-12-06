@@ -5,11 +5,11 @@ import {
 	canChangePhase,
 	clampAnswerWindow,
 	everyEligibleAgentAnswered,
-	isEndPhase,
 	phaseAfterCollection,
 	respondBy,
 	selectBy,
 } from "../../../core/coordinator/library/task_rules.js";
+import { isEndPhase } from "../../../core/protocol/interfaces/internal/task_phases.js";
 import { START, TAXI_ONE, TAXI_TWO } from "../fixtures.js";
 
 // The lifecycle rules of task_lifecycle.md as functions.
@@ -20,6 +20,7 @@ const after = (durationMs: number) => new Date(START.getTime() + durationMs);
 describe("task rules: phases", () => {
 	test("only the changes task_lifecycle.md lists are allowed", () => {
 		assert.equal(canChangePhase("collecting", "assigned"), true);
+		assert.equal(canChangePhase("collecting", "failed"), true);
 		assert.equal(canChangePhase("awaitingSelection", "expired"), true);
 		assert.equal(canChangePhase("assigned", "cancelled"), true);
 		assert.equal(canChangePhase("collecting", "completed"), false);

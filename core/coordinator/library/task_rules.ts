@@ -1,3 +1,4 @@
+import type { TaskPhase } from "../../protocol/interfaces/internal/task_phases.js";
 import type { Did } from "../../protocol/interfaces/internal/types.js";
 import type { TasksConfig } from "../config/tasks_config.js";
 
@@ -8,37 +9,20 @@ import type { TasksConfig } from "../config/tasks_config.js";
 // Phases
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-export type TaskPhase =
-	| "collecting"
-	| "awaitingSelection"
-	| "assigned"
-	| "completed"
-	| "failed"
-	| "cancelled"
-	| "noCoverage"
-	| "noOffers"
-	| "expired";
-
-// Once a task reaches one of these, nobody writes to its space any more
-export const END_PHASES: ReadonlySet<string> = new Set<TaskPhase>([
-	"completed",
-	"failed",
-	"cancelled",
-	"noCoverage",
-	"noOffers",
-	"expired",
-]);
+// The phases and which of them end a task: core/protocol/interfaces/internal/task_phases.ts
 
 // Every phase change task_lifecycle.md allows; cancelling is possible until an end phase
 const NEXT_PHASES: Readonly<Record<string, readonly TaskPhase[]>> = {
-	collecting: ["awaitingSelection", "assigned", "noOffers", "cancelled"],
+	collecting: [
+		"awaitingSelection",
+		"assigned",
+		"noOffers",
+		"failed",
+		"cancelled",
+	],
 	awaitingSelection: ["assigned", "expired", "cancelled"],
 	assigned: ["completed", "failed", "cancelled"],
 };
-
-export function isEndPhase(phase: string): boolean {
-	return END_PHASES.has(phase);
-}
 
 export function canChangePhase(from: string, to: TaskPhase): boolean {
 	return NEXT_PHASES[from]?.includes(to) ?? false;

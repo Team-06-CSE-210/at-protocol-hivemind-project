@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DEFAULT_DEMO_CONFIG } from "../../../demo/autonomous_taxi/config/demo_config.js";
+import { connectInMemory } from "../../../demo/autonomous_taxi/demo_connection.js";
+import { milestonesOf, runScenarioRide } from "./scenario_ride.js";
+
+// The demo on the in-memory network, without the event stream or the map: the scenario's ride runs
+// through the coordinator, the SDK and the payment stand-in until the rider sees it completed,
+// while the coordinator's protocol observer logs it. Simulated time runs at 10,000 times real time
+// (the demo uses 10), so the ride takes a fraction of a second.
+
+test("the scenario's ride completes through the coordinator and the SDK", async (t) => {
+	const ride = await runScenarioRide(
+		t,
+		(hooks) => connectInMemory(DEFAULT_DEMO_CONFIG, hooks),
+		{ timeScale: 10_000, tickMs: 5 },
+	);
+
+	// Onboarding went through the coordinator's calls, with the payment stand-in
+	assert.deepEqual(
+		ride.calls.map(({ summary }) => summary),
+		[
+			"registered as operator: pendingPayment",
+			"registered again after its payment: active",
+			...ride.fleet.vehicles.map(
+				({ displayName }) => `enrolled ${displayName} as its agent`,
+			),
+			"registered as requester: active",
+		],
+	);
+
+	// A taxi of the fleet carried the ride out, and the rider saw its final report
+	assert.ok(ride.taxis.includes(ride.completed.assignedAgent as never));
+	assert.equal(ride.progress.at(-1), "completed");
+	assert.deepEqual(ride.errors, []);
+
+	// The protocol log saw every step of the task, in order, and nothing that breaks a rule
+	assert.deepEqual(
+		ride.log.filter((entry) => entry.type === "anomaly"),
+		[],
+	);
+	assert.deepEqual(milestonesOf(ride), [
+		"requested",
+		"dispatched",
+		"firstAnswer",
+		"collected",
+		"assigned",
+		"ended",
+	]);
+});

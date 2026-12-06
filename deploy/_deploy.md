@@ -1,0 +1,260 @@
+# Deploying the demo
+
+How to run Hivemind on a server with a domain, so the taxi demo runs on a real network: the Hivemind PDS on the Spaces alpha, the coordinator, the demo with its map behind a password, and HTTPS in front of all of them. The demo can also run from any machine with `npm run demo -- --network deploy/hivemind.json`. Once the server is set up, every push to `develop` that passes CI deploys itself (Continuous deployment, below).
+
+| File | What it is |
+| --- | --- |
+| `docker-compose.yml` | The five services: `caddy` (HTTPS), `pds`, `coordinator`, `demo` (the demo runner) and `view` (its map), all but Caddy built from this repository. |
+| `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, and the demo behind a password. |
+| `Dockerfile.pds`, `pds_server.mjs` | The PDS's image: `@atproto/pds` from the lockfile, so it speaks the same Spaces alpha as the coordinator (ADR-001). The published atproto images speak a different Spaces API, and the coordinator fails against them. `pds_server.mjs` also answers Caddy's `/tls-check`, which this `@atproto/pds` does not serve. |
+| `Dockerfile.coordinator` | The coordinator's image: builds the repository, keeps only what `main.js` needs. The demo runner uses it too. |
+| `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
+| `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
+| `.env.example` | Host names and the certificate contact, for `docker compose`. Not secret. |
+| `coordinator.env.example` | The coordinator's two secrets, empty. |
+| `demo.env.example` | The demo runner's three secrets, empty. |
+| `hivemind.example.json` | The deployment's config: the coordinator's (`main.js --config`) and the demo's (`demo.handleDomain`). Not secret. |
+
+The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `coordinator.env`, `demo.env`, `demo-access.txt`, `hivemind.json`), `data/` and `backup/` stay out of git (`.gitignore`).
+
+## What is different from production
+
+- **The coordinator is a `did:plc`** on the Hivemind PDS, not `did:web:hivemind-network.com` (ADR-011). `scripts/set_up_coordinator.ts` creates its account and publishes its two DID entries; nothing has to be served at the domain's root.
+- **No payment service:** the coordinator runs with `billing.paymentRequired: false`, so operators are active when they register.
+- **The PDS's firehose** feeds the coordinator's index directly (`runtime.firehoseUrl`); no relay is needed, since every demo account lives on this PDS.
+
+## Before you start
+
+- A Linux server with a public IP address, Docker with the compose plugin, and ports 80 and 443 open.
+- A domain whose DNS you control. The examples use `example.org`; replace it everywhere.
+- On your own machine: this repository, built (`npm ci`, `npm run build`).
+
+Steps 1 to 11 run on the server, in the repository's `deploy/` folder. Each command is on its own line.
+
+## 1. DNS
+
+Point four names at the server's IP address (A records, and AAAA records if it has IPv6):
+
+| Name | Why |
+| --- | --- |
+| `pds.example.org` | the PDS |
+| `*.pds.example.org` | the handles of its accounts, e.g. `demo-rider.pds.example.org` |
+| `coordinator.example.org` | the coordinator's XRPC server, where the PDS asks who may write to a space |
+| `demo.example.org` | the demo's map and its event stream |
+
+Some DNS providers refuse the wildcard. The demo works without it: the PDS resolves its own accounts' handles. Only apps outside this server cannot verify them.
+
+## 2. Host names
+
+```
+cp .env.example .env
+```
+
+Edit `.env`: `PDS_HOSTNAME`, `COORDINATOR_HOSTNAME`, `DEMO_HOSTNAME`, and `ACME_EMAIL` (Let's Encrypt writes there about expiring certificates).
+
+The demo sits behind a password. Choose one, keep it in `demo-access.txt` (only root can read it), and put its hash in `.env` in single quotes:
+
+```
+umask 077; printf "user: hivemind\npassword: %s\n" "$(openssl rand -hex 12)" > demo-access.txt
+```
+```
+echo "DEMO_PASSWORD_HASH='$(docker run --rm caddy:2 caddy hash-password --plaintext "$(sed -n 's/^password: //p' demo-access.txt)")'" >> .env
+```
+
+The demo runner's secrets come in step 10; its file has to exist from the start:
+
+```
+cp demo.env.example demo.env
+```
+
+## 3. The PDS's secrets
+
+```
+cp ../core/hivemind_pds/pds.env.example pds.env
+```
+
+Fill in the three empty secrets, each with its own value (the third needs `xxd`, e.g. from the `xxd` or `vim-common` package):
+
+```
+sed -i "s/^PDS_ADMIN_PASSWORD=.*/PDS_ADMIN_PASSWORD=$(openssl rand -hex 16)/" pds.env
+```
+```
+sed -i "s/^PDS_JWT_SECRET=.*/PDS_JWT_SECRET=$(openssl rand -hex 16)/" pds.env
+```
+```
+sed -i "s/^PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=.*/PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=$(openssl ecparam --name secp256k1 --genkey --noout --outform DER | tail --bytes=+8 | head --bytes=32 | xxd --plain --cols 32)/" pds.env
+```
+
+`PDS_HOSTNAME`, the port and the data folders are set by `docker-compose.yml`. `PDS_CRAWLERS` asks the Bluesky relay to crawl the PDS, which makes the demo's public records (profiles, feed declarations) visible there; empty it to keep them on this server.
+
+## 4. The deployment's config
+
+```
+cp hivemind.example.json hivemind.json
+```
+
+Replace `example.org` with your domain in all five places. The coordinator's handle (`identity.accountIdentifier`) must end in the PDS's host name.
+
+## 5. The coordinator's secrets
+
+```
+cp coordinator.env.example coordinator.env
+```
+```
+docker compose build coordinator
+```
+
+Put a password of your choice in `HIVEMIND_ACCOUNT_PASSWORD`, and a new attestation key, generated here on the server, in `HIVEMIND_ATTESTATION_KEY`:
+
+```
+docker compose run --rm --no-deps coordinator node dist/scripts/generate_attestation_key.js
+```
+
+It prints the private key (hex) for `coordinator.env` and, separately, its public `did:key`. Never copy the private key off the server.
+
+## 6. Start the PDS and HTTPS
+
+The PDS runs as uid 1000 and needs its data folder to be its own:
+
+```
+mkdir -p data/pds && chown 1000:1000 data/pds
+```
+```
+docker compose up -d pds caddy
+```
+```
+curl https://pds.example.org/xrpc/_health
+```
+
+The answer names the PDS's version. The repository's packages use `0.0.0-spaces-alpha-20261105160032` (ADR-001); if the PDS reports another version and a later step fails, look here first. The first request can take a few seconds while Caddy gets the certificate.
+
+The script of step 7 runs as root and may leave files in `data/pds` that the PDS cannot open; run the `chown` again after it.
+
+## 7. Set up the coordinator's account
+
+This creates the account (with an invite code from the PDS admin) and publishes its two DID entries. The PLC operation needs the token the PDS would mail to the account; the script reads it from the PDS's data folder.
+
+```
+export PDS_ADMIN_PASSWORD="$(sed -n 's/^PDS_ADMIN_PASSWORD=//p' pds.env)"
+```
+```
+docker compose run --rm --no-deps --user root -e PDS_ADMIN_PASSWORD -v "$PWD/data/pds:/pds" coordinator node dist/scripts/set_up_coordinator.js --config /config/hivemind.json --pds-data /pds
+```
+
+This takes only the admin password from `pds.env`. Loading the whole file into the shell would also export its `PDS_HOSTNAME`, which overrides the one in `.env` for every later `docker compose` command in this shell. The script runs as root only to read the PDS's database, which the PDS container owns. It ends with the coordinator's DID and its two entries. Running it again changes nothing once both are published; after a new attestation key or service URL it publishes the new entries.
+
+The coordinator reads its key and service URL only when it starts. After publishing new ones, recreate it so it signs with the new key:
+
+```
+docker compose up -d --force-recreate coordinator
+```
+
+## 8. Start the coordinator
+
+```
+docker compose up -d coordinator
+```
+```
+docker compose logs coordinator
+```
+
+The log ends with `Coordinator did:plc:... listening on port 2590`. A coordinator that cannot find its entries refuses to start and says which one is missing (ADR-006).
+
+## 9. An invite code for the demo accounts
+
+The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the first scenario (zone owner, operator, three taxis, rider), seventeen for the current one (two zone owners, three operators, eleven vehicles, rider). Twenty-five leave room for a larger fleet. A code that runs out stops the demo's setup; make a new one and put it in `demo.env`:
+
+```
+curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 25}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
+```
+
+Run it in the shell of step 7, which has `PDS_ADMIN_PASSWORD`. Keep the code for step 10. It creates accounts, so treat it like a password.
+
+## 10. The acceptance check (on the server)
+
+The demo runner checks the protocol with the coordinator's account, so it runs here, where that password already is; it never goes onto a laptop. The demo accounts can be driven by one runner at a time: two runners would act as the same taxis at once. Stop the hosted runner (step 11) before any other run, and start it again afterwards:
+
+```
+docker compose stop demo
+```
+
+1. Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD`, `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`). The demo password is your choice on a PDS where the demo accounts do not exist yet; once a run created them, every run logs in to them and needs that same password. The hosted runner of step 11 uses the same file.
+2. One ride, without the map. Exit code 0 means it completed and the protocol log shows no broken rule; 2 means it completed, but the protocol was not checked (the log did not show the ride's end in time); 1 means anything else:
+   ```
+   docker compose run --rm demo node dist/demo/autonomous_taxi/run_demo.js --network /config/hivemind.json --headless
+   ```
+3. If the hosted runner was running, start it again:
+   ```
+   docker compose start demo
+   ```
+
+The first run creates the accounts; later runs log in to them. Earlier rides stay in the spaces and in the protocol log file, but not on the map.
+
+The demo can also run from a laptop (`npm run demo -- --network deploy/hivemind.json`, with the server's `hivemind.json`, and in `.env` the demo password of `demo.env` and the invite code), with the hosted runner stopped. Without the coordinator's password it shows only its own calls and cannot check the protocol (exit code 2).
+
+## 11. Host the demo
+
+`demo.env` is filled in since step 10; the coordinator's password in it lets the map show the protocol log. Then:
+
+```
+docker compose up -d demo view
+```
+
+Open `https://demo.example.org` with the user and password from `demo-access.txt`. The runner plays one ride, starting when the first map connects, and everyone who opens the map watches the same one. Before showing the demo again, start a new ride:
+
+```
+docker compose restart demo
+```
+
+Wait for `Waiting for the map` in `docker compose logs demo` (about 20 seconds) before opening the page.
+
+The hosted runner holds the demo accounts while it runs: stop it before the acceptance check or a run from a laptop (step 10). A deploy (Continuous deployment) starts it again.
+
+## Continuous deployment
+
+Every push to `develop` that passes Check, Build and test, Build the view and the image builds runs the job `Deploy to the demo server` (`.github/workflows/ci.yml`). It logs in with a key that may only run `/usr/local/bin/hivemind-deploy` (`ci_deploy.sh`), which:
+
+1. checks that the commit is on `origin/develop` and waits for any deploy still running,
+2. checks the commit out in `/opt/hivemind`, builds the images and restarts what changed (and recreates Caddy if the `Caddyfile` changed, since the running container keeps the old file),
+3. waits up to three minutes for the PDS and the coordinator to answer over HTTPS and for the map and the runner to answer in their containers,
+4. if a step fails or they do not answer, deploys the previous commit again, so the checkout is back on the last good commit, and fails the job.
+
+Each deploy appends to `/var/log/hivemind-deploy.log` on the server. The repository's checkout on the server belongs to the deploys: local changes to tracked files are lost at the next one. Settings and secrets stay, since git ignores them.
+
+Setting it up, once:
+
+1. Install the script outside the repository, so a commit cannot change how it deploys:
+   ```
+   install -m 755 /opt/hivemind/deploy/ci_deploy.sh /usr/local/bin/hivemind-deploy
+   ```
+   Install it again after it changes.
+2. Make a key for CI, on your machine, without a passphrase:
+   ```
+   ssh-keygen -t ed25519 -N "" -C hivemind-ci-deploy -f hivemind_deploy
+   ```
+3. On the server, allow that key to run the script and nothing else: add a line to `/root/.ssh/authorized_keys` with `restrict,command="/usr/local/bin/hivemind-deploy" ` before the contents of `hivemind_deploy.pub`.
+4. In the repository's GitHub settings, create the environment `demo` and give it three secrets: `DEPLOY_SSH_KEY` (the contents of `hivemind_deploy`), `DEPLOY_HOST` (the server's address) and `DEPLOY_KNOWN_HOSTS` (the output of `ssh-keyscan -t ed25519 <server>`, after checking its fingerprint against the server's). Then delete `hivemind_deploy` from your machine.
+
+To deploy a commit by hand: `hivemind-deploy <full commit hash>` on the server. To deploy from another branch for a test: `DEPLOY_BRANCH=<branch> hivemind-deploy <hash>`.
+
+## Stop, update, back up
+
+- Stop: `docker compose down` (the data stays in `data/pds` and the `coordinator-data` volume).
+- Update: a push to `develop` deploys itself (Continuous deployment). By hand: `hivemind-deploy <full commit hash>`.
+- Back up into a new folder each time: the six filled-in files with the secrets, `data/pds`, and the coordinator's database (registrations, feed members, tasks) from the `coordinator-data` volume. The services are stopped while their SQLite files are copied, which the containers own, so that copy runs as root:
+  ```
+  backup="backup/$(date +%Y-%m-%d-%H%M)"
+  ```
+  ```
+  (umask 077 && mkdir -p "$backup" && cp .env pds.env coordinator.env demo.env demo-access.txt hivemind.json "$backup"/)
+  ```
+  ```
+  docker compose stop demo coordinator pds
+  ```
+  ```
+  docker compose run --rm --no-deps --user root -v "$PWD/data/pds:/pds:ro" -v "$PWD/$backup:/backup" coordinator sh -c "cp -a /pds /backup/pds && cp -a /data /backup/coordinator-data"
+  ```
+  ```
+  docker compose start pds coordinator demo
+  ```
+  The folder holds every secret of the deployment: keep a copy off the server, as safe as the secrets themselves. Losing `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` means losing control of every DID the PDS created.

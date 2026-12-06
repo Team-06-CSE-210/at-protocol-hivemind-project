@@ -18,11 +18,12 @@ The two implementations of `AtprotoGateway` and `SpaceAuthority` (`interfaces/in
 These follow from how the frozen alpha behaves and are tested on both:
 
 - **Writes without access are accepted and stay invisible.** The writer's own PDS takes the write; the space host leaves the writer out, so no reader ever sees it. `putSpaceRecord` therefore never tells you a write was refused. (The in-memory network lists such writes in `hiddenWrites` for tests.)
-- **Following a space replays it.** `watchSpace` first delivers every record already in the space as `create`, then new changes.
+- **Following a space replays it.** `watchSpace` first delivers every record already in the space as `create`, then new changes. It resolves only once that replay has reached `onChange` (in memory also with `deliveryDelayMs`), so the caller knows the current records right after awaiting it. Exception: a writer that a `RevisionStore` synced before a restart resumes instead (see below).
 - **Order per writer, not across writers.** One writer's changes arrive in the order they were made; changes of different writers can interleave in any order.
 - **Intermediate states may collapse.** The PDS gateway polls; a record changed several times between two polls arrives only in its latest state. Records must therefore describe a state (as `taskState` and `progress` do), not an event that must not be missed.
 - **A refusal rejects `watchSpace`.** No access or no such space: `SpaceAccessDeniedError`. The alpha answers `SpaceNotFound` for both, so they cannot be told apart.
 - **`watchPublic` is live only.** It delivers public records written after it started, no backfill.
+- **Creating an existing space is refused.** `createSpace` rejects with `SpaceAlreadyExistsError` (the alpha answers `SpaceAlreadyExists`), so a caller that retries can treat it as success.
 - **Managed spaces have no member list.** `putMember` on one is refused; access is decided by the managing app.
 
 ## How the PDS gateway reads a space
@@ -42,4 +43,4 @@ With a `RevisionStore`, a watch resumes from the last synced revision after a re
 - **Everyone polls.** The space host can only notify services that have an endpoint in their DID document (`registerNotify`), so clients poll (`pollIntervalMs`, default 2 s).
 - **Operations are not yet checked against the commit's set hash.** Step 5 trusts the operation list once the commit's MAC is valid; step 4 checks everything.
 - **A shortened operation log is not handled yet.** The host keeps only recent operations. What `listRepoOps` answers when our last revision is older than what it kept is untested; restarting without a stored revision always works (step 4).
-- **`callProcedure` is untested on a real PDS** because the coordinator has no HTTP server yet. It needs a service identifier with a fragment, e.g. `did:web:hivemind-network.com#hivemind_coordinator`; the account's PDS forwards the call (`atproto-proxy` header) with a service-auth token.
+- **`callProcedure` on a real PDS** is covered by the end-to-end ride (`tests/e2e/one_ride.test.ts`), which registers every participant through the coordinator's XRPC server. It needs a service identifier with a fragment, e.g. `did:web:hivemind-network.com#hivemind_coordinator`, which `coordinatorServiceId` (`core/protocol/protocol_config/coordinator_service.ts`) builds from the coordinator's DID; the account's PDS forwards the call (`atproto-proxy` header) with a service-auth token.

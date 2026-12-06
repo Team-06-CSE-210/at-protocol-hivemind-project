@@ -14,6 +14,7 @@ import type {
 	TaskRecord,
 	TaskStore,
 } from "../../protocol/interfaces/internal/stores.js";
+import { END_PHASES } from "../../protocol/interfaces/internal/task_phases.js";
 import type {
 	AgentProfile,
 	AtUri,
@@ -25,7 +26,6 @@ import type {
 	TaskId,
 } from "../../protocol/interfaces/internal/types.js";
 import type { DataConfig } from "../config/data_config.js";
-import { END_PHASES } from "../library/task_rules.js";
 import { classifyPublicChange } from "./public_records.js";
 import { COORDINATOR_SCHEMA } from "./schema.js";
 

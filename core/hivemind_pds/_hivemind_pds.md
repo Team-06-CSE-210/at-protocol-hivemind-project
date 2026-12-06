@@ -9,13 +9,18 @@ It is a stock atproto PDS on the frozen Spaces alpha (ADR-001); nothing here cha
 | `pds_config.ts` | Its settings as a config object (`PdsConfig`, `DEFAULT_PDS_CONFIG`). |
 | `pds.env.example` | The same settings as the PDS's environment, for the production server. Secrets stay empty here. |
 | `invites.ts` | Creates invite codes; accounts need one because `inviteRequired` is on. |
-| `start_local.ts` | Development only: a PDS and PLC directory in one process via `@atproto/dev-env`, with the coordinator account and its DID entries (ADR-006). |
+| `start_local.ts` | Development only: a PDS and PLC directory in one process via `@atproto/dev-env`, with the coordinator account and its DID entries (ADR-006). From the command line (`npm run pds:local`) it listens on the ports `main.js --local` and the demo expect: PDS 2583, PLC 2582 (`LOCAL_IDENTITY_CONFIG`). |
+| `coordinator_identity.ts` | Publishes the coordinator's two DID entries in its `did:plc` with a PLC operation the PDS signs; used by `start_local.ts` and `scripts/set_up_coordinator.ts`. |
 
 This folder is small, so its settings live in `pds_config.ts` instead of a `config/` folder (style sheet, section 6).
 
 ## Secrets
 
 The admin password, JWT secret and PLC rotation key exist only as environment variables on the server. The coordinator's account password and attestation key are the coordinator's (`core/coordinator/config/environment_config.ts`).
+
+## The coordinator's account in the demo deployment
+
+The demo deployment (`deploy/_deploy.md`) gives the coordinator an ordinary account on this PDS, with a `did:plc` (ADR-011). `scripts/set_up_coordinator.ts` creates it with an invite code and publishes its two DID entries: the PDS signs the PLC operation once it has the token it would mail to the account, which the script reads from the PDS's account database (`account.sqlite` in its data folder, `--pds-data`). On a PDS that sends email, run it without `--pds-data`: it asks the PDS to mail the token and stops; run it again with `--token <token>`. Every request replaces the account's earlier token, so `--token` requests none.
 
 ## The coordinator's account in production
 

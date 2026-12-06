@@ -40,7 +40,10 @@ import {
 // register, setFeedMember and checkUserAccess as the coordinator answers them, and the payment
 // outcomes that make an operator (and with it its agents) active.
 
-function setUp(publicRecords = new Map<AtUri, object>()) {
+function setUp(
+	publicRecords = new Map<AtUri, object>(),
+	paymentRequired?: boolean,
+) {
 	const stores: CoordinatorStores = createMemoryStores(COORDINATOR);
 	const spaces = new FakeSpaceService();
 	const api = new CoordinatorApiHandlers({
@@ -58,6 +61,7 @@ function setUp(publicRecords = new Map<AtUri, object>()) {
 			spaces,
 		}),
 		clock: new ManualClock(START),
+		paymentRequired,
 	});
 	const billing = new BillingRuntime(stores, DEFAULT_BILLING_CONFIG);
 	return { stores, spaces, api, billing, publicRecords };
@@ -332,4 +336,17 @@ describe("billing runtime", () => {
 		assert.equal(await billing.operatorChargeMinor(OPERATOR, "2026-11"), 900);
 		assert.equal(await billing.operatorChargeMinor(OPERATOR, "2026-12"), 1800);
 	});
+});
+
+test("without a payment service an operator is active as soon as it registers", async () => {
+	const { api } = setUp(new Map(), false);
+	assert.equal(
+		(await api.register(OPERATOR, { role: "operator" })).status,
+		"active",
+	);
+	// Requesters and agents start as they always do
+	assert.equal(
+		(await api.register(RIDER, { role: "requester" })).status,
+		"active",
+	);
 });

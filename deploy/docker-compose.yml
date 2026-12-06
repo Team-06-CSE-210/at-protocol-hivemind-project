@@ -1,0 +1,91 @@
+# The demo deployment on one server: the Hivemind PDS on the Spaces alpha, the coordinator, the
+# demo runner and its map, and Caddy for HTTPS. deploy/_deploy.md walks through it; run docker
+# compose from this folder.
+name: hivemind
+
+services:
+  # HTTPS for the PDS, the handles of its accounts, the coordinator and the demo (Caddyfile)
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PDS_HOSTNAME: ${PDS_HOSTNAME:?set PDS_HOSTNAME in deploy/.env}
+      COORDINATOR_HOSTNAME: ${COORDINATOR_HOSTNAME:?set COORDINATOR_HOSTNAME in deploy/.env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in deploy/.env}
+      DEMO_HOSTNAME: ${DEMO_HOSTNAME:?set DEMO_HOSTNAME in deploy/.env}
+      DEMO_USER: ${DEMO_USER:?set DEMO_USER in deploy/.env}
+      DEMO_PASSWORD_HASH: ${DEMO_PASSWORD_HASH:?set DEMO_PASSWORD_HASH in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - pds
+
+  # The Hivemind PDS: @atproto/pds from the lockfile (Dockerfile.pds), the same Spaces alpha as every
+  # other atproto package here (ADR-001). The published images speak a different Spaces API.
+  # Runs as uid 1000, which must own data/pds. Its secrets are in pds.env (from
+  # core/hivemind_pds/pds.env.example)
+  pds:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.pds
+    restart: unless-stopped
+    env_file: ./pds.env
+    environment:
+      PDS_HOSTNAME: ${PDS_HOSTNAME:?set PDS_HOSTNAME in deploy/.env}
+      PDS_PORT: "2583"
+      PDS_DATA_DIRECTORY: /pds
+      PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
+    volumes:
+      - ./data/pds:/pds
+
+  # The coordinator (main.js) with the deployment's config; its secrets are in coordinator.env.
+  # It logs in to the PDS through its public URL, so it starts again until the PDS answers
+  coordinator:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.coordinator
+    restart: unless-stopped
+    env_file: ./coordinator.env
+    volumes:
+      - ./hivemind.json:/config/hivemind.json:ro
+      - coordinator-data:/data
+    depends_on:
+      - pds
+
+  # The demo runner (demo/autonomous_taxi/run_demo.ts) on this deployment: sets up the demo
+  # accounts, plays one ride when the first map connects, and serves the event stream the map
+  # follows. Its secrets (demo accounts, invite code, coordinator password) are in demo.env
+  demo:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.coordinator
+    restart: unless-stopped
+    env_file: ./demo.env
+    command: ["node", "dist/demo/autonomous_taxi/run_demo.js", "--network", "/config/hivemind.json"]
+    volumes:
+      - ./hivemind.json:/config/hivemind.json:ro
+      - ../demo/autonomous_taxi/config:/app/demo/autonomous_taxi/config:ro
+    depends_on:
+      - coordinator
+
+  # The demo map (view/), served by Next.js; it follows the runner's event stream through Caddy
+  view:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.view
+      args:
+        NEXT_PUBLIC_DEMO_EVENTS_URL: https://${DEMO_HOSTNAME:?set DEMO_HOSTNAME in deploy/.env}/events
+        DEMO_RUNNER_URL: http://demo:8787
+    restart: unless-stopped
+    depends_on:
+      - demo
+
+volumes:
+  caddy-data:
+  caddy-config:
+  coordinator-data:

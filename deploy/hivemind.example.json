@@ -1,0 +1,20 @@
+{
+	"identity": {
+		"accountIdentifier": "coordinator.pds.example.org",
+		"pdsUrl": "https://pds.example.org",
+		"plcUrl": "https://plc.directory",
+		"serviceUrl": "https://coordinator.example.org"
+	},
+	"runtime": {
+		"firehoseUrl": "wss://pds.example.org"
+	},
+	"data": {
+		"databasePath": "/data/coordinator.sqlite"
+	},
+	"billing": {
+		"paymentRequired": false
+	},
+	"demo": {
+		"handleDomain": "pds.example.org"
+	}
+}
