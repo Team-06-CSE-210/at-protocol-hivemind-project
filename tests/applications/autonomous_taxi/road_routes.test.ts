@@ -103,6 +103,42 @@ describe("road routes: OSRM", () => {
 		assert.equal(toPickup.secondsAt.length, toPickup.points.length);
 	});
 
+	test("counts the turns the leg's duration holds, spread over its stretches", async () => {
+		// Stretches of 100 and 120 s, but 264 s for the leg: 44 s of turns, 20 % on every stretch.
+		// The second leg's duration adds nothing, so its stretches stay as they are
+		const [first, second] = OSRM_ANSWER.routes[0].legs;
+		const answer = {
+			...OSRM_ANSWER,
+			routes: [
+				{
+					...OSRM_ANSWER.routes[0],
+					legs: [
+						{ ...first, duration: 264 },
+						{ ...second, duration: 500 },
+					],
+				},
+			],
+		};
+		const { fetchRoute } = fakeFetch(answer);
+		const legs = await new OsrmRoadRouter(CONFIG, { fetchRoute }).route([
+			TAXI,
+			PICKUP,
+			DROPOFF,
+		]);
+
+		assert.ok(Array.isArray(legs));
+		const [toPickup, toDropoff] = legs;
+		// The road's stretches: from the point onto the road (index 1) to the last road point
+		const onRoad = (leg: (typeof legs)[number]) =>
+			leg.secondsAt[leg.secondsAt.length - 2] - leg.secondsAt[1];
+		assert.ok(Math.abs(onRoad(toPickup) - 264) < 1e-9);
+		assert.ok(Math.abs(onRoad(toDropoff) - 500) < 1e-9);
+		// The first stretch takes its share of the turns: 100 s of 220, times 264
+		assert.ok(
+			Math.abs(toPickup.secondsAt[2] - toPickup.secondsAt[1] - 120) < 1e-9,
+		);
+	});
+
 	test("answers nothing, and says why, when the service fails, errs or is out of reach", async () => {
 		const stops = [TAXI, PICKUP];
 		const offline = (async () => {
