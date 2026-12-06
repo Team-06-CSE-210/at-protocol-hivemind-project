@@ -69,6 +69,7 @@
 						},
 						"taskTypes": ["com.hivemind-network.mobility.ride"],
 						"access": "private",
+						"coversWholeTask": true,
 						"answerWindowMs": 5000
 					}
 				}

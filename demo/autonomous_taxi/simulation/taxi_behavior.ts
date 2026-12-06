@@ -30,8 +30,9 @@ import {
 //
 // A ride follows the roads, at the times the router gives each stretch (road_routes.ts);
 // without a router, or when it cannot answer, the taxi drives in straight lines at its speed.
-// Offers estimate pickup, trip and price along the roads too, if the router answers well before
-// the offer is due (offerReserveMs); else with straight lines times roadDistanceFactor.
+// Offers come in two steps (ADR-013): a quick estimate in straight lines times roadDistanceFactor,
+// asking the router nothing; then, when the coordinator asks the taxis of the best few, a precise
+// one along the roads, if the router answers well before it is due (offerReserveMs).
 //
 // Payloads are checked with the ride lexicon only. The ride task type module
 // (core/protocol/type_definition/task_types/taxi_ride.ts) is the coordinator's half; its extra
@@ -198,39 +199,40 @@ export class TaxiBehavior implements AgentBehavior {
 	// Answering dispatches
 	// * * * * * * * * * * * * * * * * * *
 
-	// The dispatch shows a coarsened pickup (about ±400 m); good enough for an estimate
+	// The first answer (two-step offers, ADR-013): a quick estimate in straight lines times
+	// roadDistanceFactor, asking the router nothing. The coordinator asks the taxis of the best few
+	// estimates for a precise offer (onRefine). Without a router, straight lines are all the taxi
+	// can do, so its estimate is its precise offer. The dispatch shows a coarsened pickup (about
+	// ±400 m); good enough for an estimate
 	async onDispatch(dispatch: Dispatch): Promise<OfferAnswer> {
-		let snapshot = this.snapshot();
+		const checked = this.check(dispatch);
+		if ("decision" in checked) {
+			return checked;
+		}
+		const { request, snapshot } = checked;
+		const estimate = this.straightEstimate(
+			this.currentPosition,
+			request.pickup,
+			request.dropoff,
+		);
+		return this.offerFor(
+			estimate,
+			snapshot,
+			this.simulation.router === undefined ? "precise" : "quick",
+		);
+	}
 
-		// Only rides, and only when free
-		if (!ride.request.isTypeOf(dispatch.payload)) {
-			return { decision: "decline", declineReason: "other", snapshot };
+	// The precise offer the coordinator asked for: along the roads where the router answers before
+	// the refinement's respondBy, less offerReserveMs; else the straight estimate again
+	async onRefine(dispatch: Dispatch): Promise<OfferAnswer> {
+		const checked = this.check(dispatch);
+		if ("decision" in checked) {
+			return checked;
 		}
-		if (this.busy) {
-			return { decision: "decline", declineReason: "busy", snapshot };
-		}
-
-		// Can this vehicle take everyone, and is the pickup close enough?
-		const request = ride.request.parse(dispatch.payload);
-		if (request.passengers > this.taxi.seats) {
-			return {
-				decision: "decline",
-				declineReason: "insufficientCapacity",
-				snapshot,
-			};
-		}
-		// A cheap look first, so a taxi far away asks the router nothing
-		if (
-			this.roadDistance(this.position, request.pickup) >
-			this.taxi.maxPickupDistanceMeters
-		) {
-			return { decision: "decline", declineReason: "outOfArea", snapshot };
-		}
-
-		// Estimate the ride in simulated seconds: along the roads where the router answers before
-		// the offer is due, else straight lines times roadDistanceFactor at the taxi's speed
+		const { request } = checked;
+		const respondBy = dispatch.refine?.respondBy ?? dispatch.respondBy;
 		const deadline = new Date(
-			Date.parse(dispatch.respondBy) - this.simulation.offerReserveMs,
+			Date.parse(respondBy) - this.simulation.offerReserveMs,
 		);
 		const origin = this.currentPosition;
 		const legs = await this.askRouter(
@@ -239,7 +241,7 @@ export class TaxiBehavior implements AgentBehavior {
 		);
 		// The router took time: the answer reports the taxi as it is now, and the taxi may have
 		// taken a ride meanwhile
-		snapshot = this.snapshot();
+		const snapshot = this.snapshot();
 		if (this.busy) {
 			return { decision: "decline", declineReason: "busy", snapshot };
 		}
@@ -256,11 +258,55 @@ export class TaxiBehavior implements AgentBehavior {
 						tripDistanceMeters: lengthOf(legs[1]),
 						tripSeconds: durationOf(legs[1]),
 					};
+		return this.offerFor(estimate, snapshot, "precise");
+	}
+
+	// What both answers check first: only rides, only when free, enough seats, and the pickup in
+	// reach by a cheap look, so a taxi far away asks the router nothing. A decline, or the request
+	private check(
+		dispatch: Dispatch,
+	):
+		| OfferAnswer
+		| { request: hivemind.mobility.ride.Request; snapshot: AgentSnapshot } {
+		const snapshot = this.snapshot();
+		if (!ride.request.isTypeOf(dispatch.payload)) {
+			return { decision: "decline", declineReason: "other", snapshot };
+		}
+		if (this.busy) {
+			return { decision: "decline", declineReason: "busy", snapshot };
+		}
+		const request = ride.request.parse(dispatch.payload);
+		if (request.passengers > this.taxi.seats) {
+			return {
+				decision: "decline",
+				declineReason: "insufficientCapacity",
+				snapshot,
+			};
+		}
+		if (
+			this.roadDistance(this.position, request.pickup) >
+			this.taxi.maxPickupDistanceMeters
+		) {
+			return { decision: "decline", declineReason: "outOfArea", snapshot };
+		}
+		return { request, snapshot };
+	}
+
+	// The offer for an estimate in simulated seconds and meters: priced from its trip, declined
+	// when the way to the pickup is beyond the taxi's range
+	private offerFor(
+		estimate: {
+			pickupDistanceMeters: number;
+			pickupSeconds: number;
+			tripDistanceMeters: number;
+			tripSeconds: number;
+		},
+		snapshot: AgentSnapshot,
+		precision: "quick" | "precise",
+	): OfferAnswer {
 		if (estimate.pickupDistanceMeters > this.taxi.maxPickupDistanceMeters) {
 			return { decision: "decline", declineReason: "outOfArea", snapshot };
 		}
-
-		// Price it
 		const { tripDistanceMeters } = estimate;
 		const pickupEtaSeconds = Math.round(estimate.pickupSeconds);
 		const tripDurationSeconds = Math.round(estimate.tripSeconds);
@@ -287,6 +333,8 @@ export class TaxiBehavior implements AgentBehavior {
 			decision: "accept",
 			payload: l.asUnknown$TypedObject(offer),
 			snapshot,
+			// A precise offer needs no word: it is the default
+			...(precision === "quick" ? { precision } : {}),
 		};
 	}
 

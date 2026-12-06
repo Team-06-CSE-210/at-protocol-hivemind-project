@@ -293,10 +293,11 @@ async function appOnNetwork(
 	}
 	const errors: unknown[] = [];
 	const onError = (error: unknown) => errors.push(error);
-	const connection = await connectInMemory(config, {
-		onProtocolLog: () => {},
-		onError,
-	});
+	// Short assignment rounds, so a ride does not wait for the demo's 10 s ones
+	const connection = await connectInMemory(
+		{ ...config, assignmentIntervalMs: 200 },
+		{ onProtocolLog: () => {}, onError },
+	);
 	let world: DemoNetwork;
 	try {
 		world = await startDemoNetwork(

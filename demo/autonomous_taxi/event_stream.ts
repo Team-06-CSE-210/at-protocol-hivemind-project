@@ -9,6 +9,7 @@ import type {
 	BillingPlan,
 	CoordinatorTask,
 	DemoEvent,
+	NextTimeScale,
 	Operator,
 	ProtocolStep,
 	Ride,
@@ -50,6 +51,7 @@ interface DemoState {
 	tasks: Map<string, CoordinatorTask>;
 	steps: ProtocolStep[];
 	timeScale: number;
+	nextTimeScale?: NextTimeScale;
 	routing?: string;
 }
 
@@ -98,6 +100,11 @@ export class EventStream {
 	// The rider's pickup and dropoff for the next ride
 	get riderPlaces(): RiderPlaces {
 		return this.state.riderPlaces;
+	}
+
+	// The time scale the taxis drive at now
+	get timeScale(): number {
+		return this.state.timeScale;
 	}
 
 	// The port the stream listens on, once it does: config.eventsPort, or for port 0 the one the
@@ -244,6 +251,11 @@ export class EventStream {
 				break;
 			case "timeScale":
 				state.timeScale = event.timeScale;
+				if (event.next === undefined) {
+					delete state.nextTimeScale;
+				} else {
+					state.nextTimeScale = event.next;
+				}
 				break;
 		}
 	}
@@ -323,6 +335,9 @@ export class EventStream {
 			tasks: [...state.tasks.values()],
 			steps: state.steps.slice(-this.config.maxStepsInSnapshot),
 			timeScale: state.timeScale,
+			...(state.nextTimeScale === undefined
+				? {}
+				: { nextTimeScale: state.nextTimeScale }),
 			...(state.routing === undefined ? {} : { routing: state.routing }),
 			limits: this.config.commandLimits,
 		};

@@ -47,6 +47,10 @@ export interface CommandContext {
 	onOperatorStatus(operator: string, status: string): void;
 	// A ride the page requested: follow it to its end
 	onRide(ended: Promise<unknown>): void;
+	// When the coordinator's next assignment round runs (ADR-012)
+	nextRoundAt(): Date;
+	// Run a change at the given time; a later change with the same key replaces a waiting one
+	schedule(key: string, at: Date, run: () => void): void;
 }
 
 // Check a posted command and carry it out; rejects with a message for the page
@@ -165,12 +169,24 @@ export async function runCommand(
 			);
 			return;
 		}
-		case "setTimeScale":
-			for (const { behavior } of world.taxis) {
-				behavior.setTimeScale(command.timeScale);
-			}
-			stream.send({ type: "timeScale", timeScale: command.timeScale });
+		case "setTimeScale": {
+			// From the next assignment round on, so the offers of one round all count in the same
+			// simulated seconds; until then the page shows it waiting
+			const at = context.nextRoundAt();
+			const { timeScale } = command;
+			stream.send({
+				type: "timeScale",
+				timeScale: stream.timeScale,
+				next: { timeScale, at: at.toISOString() },
+			});
+			context.schedule("timeScale", at, () => {
+				for (const { behavior } of world.taxis) {
+					behavior.setTimeScale(timeScale);
+				}
+				stream.send({ type: "timeScale", timeScale });
+			});
 			return;
+		}
 	}
 }
 

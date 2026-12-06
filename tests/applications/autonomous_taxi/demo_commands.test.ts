@@ -35,6 +35,9 @@ import {
 // Fixtures
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// When the coordinator's next assignment round runs, for commands that wait for it
+const NEXT_ROUND = new Date("2026-11-19T12:00:10.000Z");
+
 const PLACES: RiderPlaces = {
 	pickup: LITTLE_ITALY,
 	dropoff: BALBOA_PARK,
@@ -134,6 +137,12 @@ function demo() {
 		onOperatorStatus: (operator, status) => statuses.push([operator, status]),
 		onRide: () => {
 			rides++;
+		},
+		nextRoundAt: () => NEXT_ROUND,
+		// Run at once, noting when it was due
+		schedule: (key, at, run) => {
+			asked.push(`${key} at ${at.toISOString()}`);
+			run();
 		},
 	};
 	return {
@@ -336,10 +345,30 @@ test("a failed payment suspends the operator, a payment makes it active again", 
 	);
 });
 
-test("a new time scale reaches every taxi", async () => {
-	const { run, asked } = demo();
+test("a new time scale reaches every taxi at the next assignment round", async () => {
+	const { run, asked, stream } = demo();
+	const sent: unknown[] = [];
+	const send = stream.send.bind(stream);
+	stream.send = (event) => {
+		sent.push(event);
+		send(event);
+	};
 
 	await run({ type: "setTimeScale", timeScale: 40 });
 
-	assert.deepEqual(asked, ["taxi 1 drives at 40", "taxi 2 drives at 40"]);
+	assert.deepEqual(asked, [
+		`timeScale at ${NEXT_ROUND.toISOString()}`,
+		"taxi 1 drives at 40",
+		"taxi 2 drives at 40",
+	]);
+	// First shown waiting for the round, then in effect
+	assert.deepEqual(sent, [
+		{
+			type: "timeScale",
+			timeScale: 10,
+			next: { timeScale: 40, at: NEXT_ROUND.toISOString() },
+		},
+		{ type: "timeScale", timeScale: 40 },
+	]);
+	assert.equal(stream.timeScale, 40);
 });

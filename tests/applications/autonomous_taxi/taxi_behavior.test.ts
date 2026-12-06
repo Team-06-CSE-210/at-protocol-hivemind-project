@@ -188,7 +188,61 @@ describe("taxi behavior: answering dispatches", () => {
 		expectDecline(await taxi.onDispatch(dispatch), "other");
 	});
 
-	test("prices an offer along the roads when the router answers in time", async () => {
+	test("with a router, answers first with a quick estimate in straight lines, asking the router nothing", async () => {
+		const asked: GeoPoint[][] = [];
+		const routed = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					route: async (stops) => {
+						asked.push(stops);
+						return undefined;
+					},
+				},
+			}),
+		);
+		const plain = new TaxiBehavior(downtownTaxi, instantSimulation());
+		const dispatch = dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK));
+
+		const quick = await routed.onDispatch(dispatch);
+		const precise = await plain.onDispatch(dispatch);
+		assert.deepEqual(asked, []);
+		assert.equal(quick.decision === "accept" && quick.precision, "quick");
+		// Without a router the same straight estimate is all the taxi can do: its precise offer
+		assert.equal(precise.decision === "accept" && precise.precision, undefined);
+		assert.deepEqual(
+			quick.decision === "accept" && quick.payload,
+			precise.decision === "accept" && precise.payload,
+		);
+	});
+
+	test("gives its precise offer by the refinement's respondBy, not the dispatch's", async () => {
+		let asked = false;
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					route: async () => {
+						asked = true;
+						return undefined;
+					},
+				},
+			}),
+		);
+		// The dispatch's respondBy is far, the refinement's within offerReserveMs
+		const dispatch: Dispatch = {
+			...dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
+			refine: {
+				agents: ["did:example:taxi"],
+				respondBy: "2026-11-05T12:00:01.000Z",
+			},
+		};
+		const answer = await taxi.onRefine(dispatch);
+		assert.equal(asked, false);
+		assert.equal(answer.decision, "accept");
+	});
+
+	test("prices its precise offer along the roads when the router answers in time", async () => {
 		const asked: GeoPoint[][] = [];
 		const taxi = new TaxiBehavior(
 			downtownTaxi,
@@ -205,7 +259,7 @@ describe("taxi behavior: answering dispatches", () => {
 		);
 		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
 		const dispatch = dispatchFor(request);
-		const answer = await taxi.onDispatch(dispatch);
+		const answer = await taxi.onRefine(dispatch);
 
 		assert.equal(answer.decision, "accept");
 		if (answer.decision !== "accept") {
@@ -235,7 +289,7 @@ describe("taxi behavior: answering dispatches", () => {
 		);
 	});
 
-	test("estimates in straight lines when the offer is due too soon for the router", async () => {
+	test("estimates its precise offer in straight lines when it is due too soon for the router", async () => {
 		let asked = false;
 		const routed = new TaxiBehavior(
 			downtownTaxi,
@@ -256,7 +310,7 @@ describe("taxi behavior: answering dispatches", () => {
 			respondBy: "2026-11-05T12:00:01.000Z",
 		} as Dispatch;
 
-		const answer = await routed.onDispatch(soon);
+		const answer = await routed.onRefine(soon);
 		assert.equal(asked, false);
 		assert.deepEqual(answer, await plain.onDispatch(soon));
 	});
@@ -276,9 +330,7 @@ describe("taxi behavior: answering dispatches", () => {
 			}),
 		);
 		expectDecline(
-			await taxi.onDispatch(
-				dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
-			),
+			await taxi.onRefine(dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK))),
 			"outOfArea",
 		);
 	});
@@ -289,9 +341,7 @@ describe("taxi behavior: answering dispatches", () => {
 			instantSimulation({ router: { route: async () => NO_ROAD } }),
 		);
 		expectDecline(
-			await taxi.onDispatch(
-				dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
-			),
+			await taxi.onRefine(dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK))),
 			"outOfArea",
 		);
 	});
@@ -317,7 +367,7 @@ describe("taxi behavior: answering dispatches", () => {
 			}),
 		);
 		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
-		const answering = taxi.onDispatch(dispatchFor(request));
+		const answering = taxi.onRefine(dispatchFor(request));
 		await routeAsked;
 		// An assignment arrives while the offer waits for the router
 		void taxi.onAssignment(assignmentFor(request), async () => {});
@@ -328,7 +378,7 @@ describe("taxi behavior: answering dispatches", () => {
 		expectDecline(await answering, "busy");
 	});
 
-	test("calls off the router's request when the offer is due", async () => {
+	test("calls off the router's request when the precise offer is due", async () => {
 		let signal: AbortSignal | undefined;
 		const taxi = new TaxiBehavior(
 			downtownTaxi,
@@ -345,7 +395,7 @@ describe("taxi behavior: answering dispatches", () => {
 					new Date(Date.parse(DISPATCH_RESPOND_BY) - fleet.offerReserveMs - 20),
 			}),
 		);
-		const answer = await taxi.onDispatch(
+		const answer = await taxi.onRefine(
 			dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
 		);
 		assert.equal(answer.decision, "accept");

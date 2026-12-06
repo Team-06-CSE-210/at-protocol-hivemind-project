@@ -23,7 +23,12 @@ import {
 test("the scenario's ride completes through the coordinator and the SDK", async (t) => {
 	const ride = await runScenarioRide(
 		t,
-		(hooks) => connectInMemory(DEFAULT_DEMO_CONFIG, hooks),
+		// Short assignment rounds, so the ride does not wait for the demo's 10 s ones
+		(hooks) =>
+			connectInMemory(
+				{ ...DEFAULT_DEMO_CONFIG, assignmentIntervalMs: 200 },
+				hooks,
+			),
 		{ timeScale: 10_000, tickMs: 5 },
 	);
 
