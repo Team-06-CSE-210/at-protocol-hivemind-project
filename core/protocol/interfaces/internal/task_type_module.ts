@@ -7,6 +7,23 @@ import type {
 } from "./types.js";
 
 /**
+ * Two-step offers (ADR-013) for a task type: agents first answer with quick estimates, then the
+ * coordinator asks the agents of the best few for precise offers. What a precise offer costs the
+ * agents (a ride: one road route request) is the task type's business; the coordinator's load
+ * monitor keeps the precise offers it asks for within budgetPerMinute.
+ */
+export interface RefinementProfile {
+	/** What one precise offer costs the agents, in words, e.g. "road route request". */
+	readonly unit: string;
+	/** Precise offers the agents together can afford per minute; a deployment may set another. */
+	readonly budgetPerMinute: number;
+	/** Agents asked per task at most. */
+	readonly maxShortlist: number;
+	/** How long the agents asked have for their precise offers. */
+	readonly refineWindowMs: number;
+}
+
+/**
  * The coordinator's half of an application: everything the coordinator must know about one
  * task type. Each lexicon in type_definition/msg_types/applications/ gets exactly one module,
  * e.g. the ride module for com.hivemind-network.mobility.ride.
@@ -47,4 +64,7 @@ export interface TaskTypeModule<RequestPayload, OfferPayload> {
 
 	/** One-line summary for the requester, e.g. "Pickup in 4 min · $14.50". */
 	headline(offer: OfferPayload): string;
+
+	/** Two-step offers, if agents of the task type answer quick ones first. None: every offer is final as written. */
+	readonly refinement?: RefinementProfile;
 }

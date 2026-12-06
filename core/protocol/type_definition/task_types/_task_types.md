@@ -30,5 +30,6 @@ A payload's task type is its `$type` without the `#fragment`: `com.hivemind-netw
 | `defaultCriteria` | pickup ETA 50 %, price 40 %, trip time 10 %, all lower is better |
 | `featureValues` | `pickupEtaSeconds`, `price` (minor units), `tripDurationSeconds` |
 | `headline` | `Pickup in 4 min · $14.50` |
+| `refinement` | two-step offers (ADR-013): taxis estimate in straight lines first, then the agents of the best 3 per ride ask a route service; budget 200 road route requests a minute, 3 s to answer |
 
 Agents parse dispatches with the lexicon alone, not with the module: a coarsened request may break the module's own rules (a short ride's pickup and dropoff can round onto the same point).

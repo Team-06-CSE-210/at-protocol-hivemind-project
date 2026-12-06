@@ -19,10 +19,28 @@
           "respondBy": {
             "type": "string",
             "format": "datetime",
-            "description": "End of the answer window. Offers after this time are ignored."
+            "description": "End of the answer window. Offers after this time are ignored, except precise offers from the agents refine names."
+          },
+          "refine": {
+            "type": "ref",
+            "ref": "#refinement",
+            "description": "Two-step offers (ADR-013): set once respondBy has passed, when the coordinator asks the agents of the best quick offers for precise ones."
           },
           "createdAt": { "type": "string", "format": "datetime" }
         }
+      }
+    },
+    "refinement": {
+      "type": "object",
+      "description": "The agents asked to make their quick offer precise (agent.offer#precision), and until when. Only they may still answer.",
+      "required": ["agents", "respondBy"],
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": { "type": "string", "format": "did" },
+          "maxLength": 100
+        },
+        "respondBy": { "type": "string", "format": "datetime" }
       }
     }
   }

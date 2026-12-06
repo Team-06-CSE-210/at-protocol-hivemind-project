@@ -364,3 +364,37 @@ test("flags a dispatch left open, a late offer and an invalid record", async (t)
 		["lateOffer", "invalidRecord", "dispatchLeftOpen"],
 	);
 });
+
+test("a precise offer asked for after respondBy is not late until the refinement's respondBy", async (t) => {
+	const world = await observedWorld();
+	t.after(() => world.observer.stop());
+	await world.spaces.setUpFeedSpace(DOWNTOWN_FEED);
+	await world
+		.gatewayOf(FEED_OWNER)
+		.putRecord(
+			hivemind.feed.declaration.$nsid,
+			"downtown",
+			feedDeclaration() as unknown as TypedObject,
+		);
+	await world.settle();
+	const taskId = taskIdFor("refinedlate");
+	await openTask(world, taskId, 1_000);
+
+	// Two-step offers (ADR-013): taxi one is asked for a precise offer until 4 s, taxi two is not
+	await world.spaces.writeDispatch(DOWNTOWN_FEED, {
+		...dispatchFor(taskId, 1_000),
+		refine: {
+			agents: [TAXI_ONE],
+			respondBy: l.toDatetimeString(new Date(START.getTime() + 4_000)),
+		},
+	});
+	await world.settle();
+	await answer(world, TAXI_ONE, taskId, new Date(START.getTime() + 2_000));
+	await answer(world, TAXI_TWO, taskId, new Date(START.getTime() + 2_000));
+	await world.settle(GRACE_MS);
+
+	assert.deepEqual(
+		world.anomalies().map(({ rule, author }) => [rule, author]),
+		[["lateOffer", TAXI_TWO]],
+	);
+});

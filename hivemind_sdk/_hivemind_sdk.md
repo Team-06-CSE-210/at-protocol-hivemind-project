@@ -110,6 +110,14 @@ accept, so those tasks can close early. A decision still running, or an accept s
 written, ends in the decline. `withdraw(taskId)` deletes the offer instead; the coordinator does not
 count a withdrawn offer as an answer, so the task waits for `respondBy`.
 
+Two-step offers (ADR-013): a behavior may answer `onDispatch` with a quick estimate (`precision`
+`quick`, for a ride in straight lines) and implement `onRefine`. When the coordinator updates the
+dispatch with a `refine` list that names the agent (`self`, the agent's DID), the router asks
+`onRefine` once and writes the precise offer under the same record key, until `refine.respondBy`.
+A refinement asked while the quick answer is still being written is answered once that is done. An
+agent that won another task meanwhile declines instead. A behavior without `onRefine` answers
+precisely in `onDispatch`; its offers carry no `precision` and it is never asked.
+
 Once every dispatch of a task is deleted and no decision or write is running, the router forgets
 the task, so a long-running agent keeps state only for open dispatches (`trackedTasks` counts
 them). A deleted dispatch does not come back, and a withdrawal after collection changes nothing.

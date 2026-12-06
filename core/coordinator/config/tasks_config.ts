@@ -19,6 +19,9 @@ export interface TasksConfig {
 	// waits at most this long after its collection ended. 0: each task is assigned as soon as its
 	// collection ends
 	readonly assignmentIntervalMs: number;
+	// Two-step offers (ADR-013): precise offers the agents of a task type can afford per minute, by
+	// task type NSID, where a deployment's differ from the task type's own (RefinementProfile)
+	readonly refinementBudgetsPerMinute?: Readonly<Record<string, number>>;
 	// Delay before writes that failed (space writes, billing, storing an offer change) are tried
 	// again; it doubles with every failed attempt, up to maxRetryDelayMs
 	readonly firstRetryDelayMs: number;

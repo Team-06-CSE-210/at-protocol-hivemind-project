@@ -31,6 +31,17 @@ End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expir
 - Collection ends early once every eligible agent has written an offer (accept or decline). A withdrawn (deleted) offer is no answer.
 - `selectBy` = ranking time + the coordinator's selection window (a coordinator setting, not part of the protocol).
 
+## Two-step offers
+
+A task type may let agents answer in two steps (ADR-013), so that costly look-ups (a ride: a road route) are made by a few agents only.
+
+1. Agents answer the dispatch with a quick offer (`agent.offer#precision: quick`), e.g. estimated in straight lines. Quick offers are terms the agent commits to like any other.
+2. When collection of quick offers ends (`respondBy`, or every eligible agent answered), the coordinator ranks every accepted offer and asks the agents of the best quick ones for precise offers: it updates the dispatches with `refine` (the agents, and a new `respondBy`). How many agents: what the budget per minute of the task type has left, shared by the tasks waiting for this, at most the task type's maximum (ride: 200 a minute, 3 agents, 3 s).
+3. The agents asked write their precise offer (`precision: precise`) in place of the quick one until `refine.respondBy`; collection ends early once all of them have answered.
+4. Then the offers that count are those of the agents asked (precise, or quick if they did not answer) and the precise offers of everyone else. Quick offers of agents not asked drop out. With no budget left, no one is asked and all offers count as they are.
+
+Agents that answer precisely right away are never asked. A task type without two-step offers works as before.
+
 ## Assignment rounds
 
 A coordinator may assign in rounds (ADR-012): every `assignmentIntervalMs` (a coordinator setting, 10 s by default), at the multiples of it since 1970, it takes every task whose collection has ended at once. Until then such a task stays in `collecting`, past its `respondBy`; it waits at most one interval.
@@ -52,7 +63,7 @@ A PDS grants access per space, not per collection. Readers therefore drop record
 
 - The coordinator ignores a `selection` from anyone but the task's requester, and `progress` from anyone but the assigned agent.
 - Agents and requesters ignore `taskState`, `assignment` and `dispatch` records not written by the coordinator.
-- The coordinator ignores offers at or after `respondBy` and offers with `decision: accept` but no payload.
+- The coordinator ignores offers at or after `respondBy` and offers with `decision: accept` but no payload. An agent asked for a precise offer (`dispatch#refine`) may answer until the refinement's `respondBy`.
 - A `requester.request` record is read once. Changing it later, even to a new task ID, does nothing; to change a request, the requester deletes it (which cancels the task) and writes a new one.
 - An `agent.offer` record belongs to the task it was first written for, as long as it is the agent's current offer for that task. Changing it to name another task does nothing. A new offer for the same task replaces the agent's earlier one; the earlier record is then no longer tied to the task, and changing it counts as a new offer.
 

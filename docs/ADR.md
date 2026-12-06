@@ -278,6 +278,29 @@ Each task was assigned the moment its collection ended, to the best offer from a
 - The round compares offers of different tasks with one set of criteria, the task type's defaults. Feed owners' own weights, once they exist, apply only to the order within a task.
 - Tests of one task's lifecycle run with rounds off; rounds have their own tests.
 
+## ADR-013: Two-step offers, within a budget the coordinator keeps
+
+Date: 2026-12-07. Status: proposed (feature/assignment-rounds).
+
+### Context
+
+Every taxi in reach answered every dispatch with an offer priced along the roads, so each asked a route service for every ride: with 200 taxis in a zone, 200 route requests per ride, against Mapbox's limit of 300 a minute. A taxi cannot tell whether it is among the best few without knowing the others, and the coordinator does not know where the taxis are. A cheap estimate tells the coordinator who is worth asking.
+
+### Decision
+
+- `agent.offer` gets an optional `precision`: `quick` (estimated without costly look-ups) or `precise` (the default). Both are binding terms.
+- When collection of quick offers ends, the coordinator ranks every accepted offer and asks the agents of the best quick ones for precise offers: `coordinator.dispatch` gets an optional `refine` (the agents, and a `respondBy` of their own). Only they may still answer, until then; collection ends early once all of them have.
+- The offers that count are then those of the agents asked, and the precise offers of the others; quick offers of agents not asked drop out.
+- How many agents per task is the load monitor's call (`core/coordinator/runtime/load_monitor.ts`): the budget per minute the task type sets (`TaskTypeModule.refinement`; a deployment may set its own in `TasksConfig.refinementBudgetsPerMinute`), minus what it asked for in the last minute, shared by the tasks that wait for this decision, at most the task type's maximum. With nothing left, no one is asked and the quick offers count as they are. The monitor is generic; what a precise offer costs is the task type's business (a ride: one road route request).
+- The SDK's agent answers a refinement that names it through `AgentBehavior.onRefine`, once, under the offer's record key. A behavior without it answers precisely and is never asked. The route requests themselves stay with the agents (the demo's are in `demo/`).
+
+### Consequences
+
+- Route requests per ride fall from one per taxi in reach to the few asked, and stay within the budget however many riders request at once.
+- Collection takes up to the refinement window longer (the ride's: 3 s) when someone is asked.
+- The budget assumes the agents of a task type share one look-up service, as the demo's taxis share one Mapbox token. Operators with their own services would need budgets per operator.
+- Agents learn when they are among the best few of a task, which they did not before; they still learn nothing about the requester or the other offers.
+
 ## ADR-014: A feed can cover whole tasks
 
 Date: 2026-12-07. Status: proposed (feature/assignment-rounds).

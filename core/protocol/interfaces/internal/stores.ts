@@ -48,6 +48,11 @@ export interface TaskRecord {
 	offers: Array<{ agent: Did; rkey: string; offer: AgentOffer }>;
 	/** The task state the spaces should show; the coordinator's own copy. */
 	state: TaskState;
+	/**
+	 * Two-step offers (ADR-013): the agents asked for precise offers once collection of quick ones
+	 * ended, and until when they may answer. No agents: decided not to ask (no budget left).
+	 */
+	refinement?: { agents: Did[]; respondBy: Datetime };
 	assignment?: Assignment;
 	/**
 	 * When the assigned agent first reported progress. Until then the task fails once the

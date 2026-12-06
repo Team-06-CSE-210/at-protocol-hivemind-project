@@ -122,4 +122,14 @@ export const rideTaskType: TaskTypeModule<RideRequest, RideOffer> = {
 		const price = formatMoney(offer.price.amountMinor, offer.price.currency);
 		return `Pickup in ${pickupMinutes} min · ${price}`;
 	},
+
+	// Taxis estimate in straight lines first; the best three per ride ask a route service. Mapbox's
+	// Directions API allows 300 requests a minute (https://docs.mapbox.com/api/navigation/directions/);
+	// 200 leaves room for the requests riders' apps and assigned taxis make
+	refinement: {
+		unit: "road route request",
+		budgetPerMinute: 200,
+		maxShortlist: 3,
+		refineWindowMs: 3_000,
+	},
 };

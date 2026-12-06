@@ -92,6 +92,8 @@ interface ObservedTask {
 	requestedAt?: number;
 	requester?: Did;
 	respondBy?: number;
+	// Two-step offers (ADR-013): the agents asked for precise offers, and until when they may answer
+	refine?: { agents: Set<Did>; respondBy: number };
 	endPhase?: string;
 	endWrittenAt?: number;
 	assignedAgent?: Did;
@@ -366,18 +368,29 @@ export class ProtocolObserver {
 		this.retryNow(taskSpaceRef(this.dependencies.coordinator, task.taskId));
 		task.openDispatches.add(space);
 		task.respondBy = Date.parse(dispatch.respondBy);
+		if (dispatch.refine !== undefined) {
+			task.refine = {
+				agents: new Set(dispatch.refine.agents),
+				respondBy: Date.parse(dispatch.refine.respondBy),
+			};
+		}
 		this.milestone(task, "dispatched");
 	}
 
-	// An answer: the first one counts as a step; one written at or after respondBy is late
+	// An answer: the first one counts as a step; one written at or after respondBy is late,
+	// unless the agent was asked for a precise offer and answered before the refinement's respondBy
 	private offer(task: ObservedTask, agent: Did, writtenAt: string | undefined) {
 		this.milestone(task, "firstAnswer");
 		const answeredAt =
 			writtenAt === undefined ? this.nowMs() : Date.parse(writtenAt);
-		if (task.respondBy !== undefined && answeredAt >= task.respondBy) {
+		const deadline =
+			task.refine?.agents.has(agent) === true
+				? task.refine.respondBy
+				: task.respondBy;
+		if (deadline !== undefined && answeredAt >= deadline) {
 			this.anomaly(
 				"lateOffer",
-				`answer ${answeredAt - task.respondBy} ms after respondBy; the coordinator ignores it`,
+				`answer ${answeredAt - deadline} ms after respondBy; the coordinator ignores it`,
 				{ author: agent, taskId: task.taskId },
 			);
 		}
