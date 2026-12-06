@@ -12,9 +12,15 @@ import type {
 	TypedObject,
 } from "../../../core/protocol/interfaces/internal/types.js";
 import { rideTaskType } from "../../../core/protocol/type_definition/task_types/taxi_ride.js";
+import type { Coverage } from "../../../demo/autonomous_taxi/demo_events.js";
+import {
+	HomeArea,
+	pointAt,
+} from "../../../demo/autonomous_taxi/simulation/home_area.js";
 import {
 	NO_ROAD,
 	type RoadRoute,
+	type RoadRouter,
 } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 import {
 	TaxiBehavior,
@@ -584,5 +590,82 @@ describe("taxi behavior: carrying out a ride", () => {
 			["failed"],
 		);
 		assert.deepEqual(taxi.currentPosition, downtownTaxi.start);
+	});
+});
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Cruising in the home area
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+describe("taxi behavior: cruising in its zones", () => {
+	// A zone of 2 km around Little Italy
+	const zone: Coverage = {
+		$type: "com.hivemind-network.defs#geoCircle",
+		center: LITTLE_ITALY,
+		radiusMeters: 2_000,
+	};
+	const cruise = {
+		radiusMeters: 500,
+		tickMs: 250,
+		speedFactor: 0.5,
+		maxRounds: 1,
+	};
+
+	// Let the cruising taxi's detached steps run: the simulation never really sleeps
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+	test("a free taxi outside its zones drives back in before it cruises", async () => {
+		const home = new HomeArea([zone]);
+		const outside = pointAt(LITTLE_ITALY, 3_500, Math.PI / 2);
+		const moves: GeoPoint[] = [];
+		const behavior = new TaxiBehavior(
+			{ ...downtownTaxi, start: outside },
+			instantSimulation({
+				home,
+				// No round left: only the way back is driven
+				cruise: { config: cruise, budget: { roundsLeft: 0 } },
+				onMove: (position) => moves.push(position),
+			}),
+		);
+
+		behavior.startCruising();
+		await settle();
+
+		assert.ok(moves.length > 1);
+		assert.equal(home.contains(behavior.currentPosition), true);
+		assert.ok(Math.abs(home.edgeScore(behavior.currentPosition) - 0.6) < 0.01);
+		behavior.stop();
+	});
+
+	test("near its zone's border, a taxi's round turns well inside the zone", async () => {
+		const home = new HomeArea([zone]);
+		const nearBorder = pointAt(LITTLE_ITALY, 1_900, 0);
+		const asked: GeoPoint[][] = [];
+		// A router that notes the stops and answers nothing, so the round ends there
+		const router: RoadRouter = {
+			route: async (stops) => {
+				asked.push(stops);
+				return undefined;
+			},
+		};
+		const behavior = new TaxiBehavior(
+			{ ...downtownTaxi, start: nearBorder },
+			instantSimulation({
+				home,
+				router,
+				cruise: { config: cruise, budget: { roundsLeft: 1 } },
+			}),
+		);
+
+		behavior.startCruising();
+		await settle();
+
+		assert.equal(asked.length, 1);
+		const [from, first, second, back] = asked[0];
+		assert.deepEqual(from, nearBorder);
+		assert.deepEqual(back, nearBorder);
+		assert.ok(home.edgeScore(first) <= 0.85);
+		assert.ok(home.edgeScore(second) <= 0.85);
+		behavior.stop();
 	});
 });

@@ -14,7 +14,8 @@ import { HivemindAgent } from "../../hivemind_sdk/hivemind_agent.js";
 import { HivemindOrganization } from "../../hivemind_sdk/hivemind_organization.js";
 import { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
 import type { DemoConnection } from "./demo_connection.js";
-import type { ProtocolStep } from "./demo_events.js";
+import type { Coverage, ProtocolStep } from "./demo_events.js";
+import { HomeArea } from "./simulation/home_area.js";
 import type { RoadRouter } from "./simulation/road_routes.js";
 import {
 	TaxiBehavior,
@@ -231,6 +232,15 @@ export async function startDemoNetwork(
 			const operatorFeeds = operatorConfig.feeds.map(
 				(rkey) => feedByRkey.get(rkey) as DemoFeed,
 			);
+			// Where the operator's taxis cruise while free: its zones
+			const home =
+				operatorFeeds.length === 0
+					? undefined
+					: new HomeArea(
+							operatorFeeds.map(
+								({ declaration }) => declaration.coverage as Coverage,
+							),
+						);
 			const operator = await registerOperator(
 				connection,
 				operatorConfig,
@@ -259,6 +269,7 @@ export async function startDemoNetwork(
 					...(fleet.cruise === undefined
 						? {}
 						: { cruise: { config: fleet.cruise, budget: cruiseBudget } }),
+					...(home === undefined ? {} : { home }),
 					onMove: (position) => hooks.onMove(taxi.did, position),
 					router,
 					onCourse: (points, onRoads, legEnd) =>

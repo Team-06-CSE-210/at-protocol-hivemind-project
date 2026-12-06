@@ -11,6 +11,7 @@ import type {
 	Dispatch,
 	GeoPoint,
 } from "../../../core/protocol/interfaces/internal/types.js";
+import { type HomeArea, pointAt } from "./home_area.js";
 import {
 	durationOf,
 	joinRoads,
@@ -84,7 +85,9 @@ export interface TaxiFleetConfig {
 
 // A free taxi's round: from where it stands along the roads through two turning points and
 // back, driven to and fro until its next ride. One route request per round, so the route service
-// is asked once per taxi at the start and once after each ride, never while a round lasts
+// is asked once per taxi at the start and once after each ride, never while a round lasts. With
+// a home area, the turning points keep the taxi in its zones, and a taxi whose ride ended
+// outside drives back in first (home_area.ts)
 export interface CruiseConfig {
 	// Meters from the taxi to each turning point, as the crow flies
 	radiusMeters: number;
@@ -108,6 +111,8 @@ export interface TaxiSimulationOptions {
 	// Rounds while free (startCruising), with the count of rounds still allowed, which all
 	// taxis share; needs a router
 	cruise?: { config: CruiseConfig; budget: { roundsLeft: number } };
+	// The zones the taxi serves, which it stays in while it cruises; none: it cruises anywhere
+	home?: HomeArea;
 	// Injected so tests can run a whole ride without waiting
 	sleep?: (milliseconds: number) => Promise<void>;
 	now?: () => Date;
@@ -119,24 +124,6 @@ export interface TaxiSimulationOptions {
 	// ride is over, e.g. to draw the course on the demo map. legEnd: index in points where the
 	// current leg ends (the pickup, or the dropoff on the last leg)
 	onCourse?: (points: GeoPoint[], onRoads: boolean, legEnd: number) => void;
-}
-
-// The point the given meters from another, in the direction of the bearing (radians, 0 north)
-function pointAt(from: GeoPoint, meters: number, bearing: number): GeoPoint {
-	const e7 = 10_000_000;
-	const metersPerDegree = 111_320;
-	const latitude = (from.latE7 / e7) * (Math.PI / 180);
-	return {
-		latE7: Math.round(
-			from.latE7 + ((meters * Math.cos(bearing)) / metersPerDegree) * e7,
-		),
-		lonE7: Math.round(
-			from.lonE7 +
-				((meters * Math.sin(bearing)) /
-					(metersPerDegree * Math.cos(latitude))) *
-					e7,
-		),
-	};
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -377,25 +364,42 @@ export class TaxiBehavior implements AgentBehavior {
 
 	// One round while free: ask the router for a way through two turning points and back, then
 	// drive it to and fro. Ends when a ride starts, another round begins or the taxi stops; a
-	// round the router cannot give leaves the taxi standing
+	// round the router cannot give leaves the taxi standing. A taxi outside its home area drives
+	// back in first
 	private cruise(): void {
-		const { cruise } = this.simulation;
+		const { cruise, home } = this.simulation;
 		if (!this.cruises || cruise === undefined || this.busy || this.stopped) {
 			return;
 		}
 		const round = ++this.round;
 		const live = () => round === this.round && !this.busy && !this.stopped;
 		const drive = async () => {
+			const { radiusMeters, tickMs, speedFactor } = cruise.config;
+			// 1. Outside its zones (a ride ended there): back in first, at the roads' own speed.
+			//    Not a round, so not counted against the rounds' budget: a taxi never stays out
+			if (home !== undefined && !home.contains(this.position)) {
+				if (!(await this.driveBack(home, tickMs, live))) {
+					return;
+				}
+			}
+
+			// 2. A round through two turning points and back
 			if (cruise.budget.roundsLeft <= 0) {
 				return;
 			}
 			cruise.budget.roundsLeft--;
-			const { radiusMeters, tickMs, speedFactor } = cruise.config;
 			const bearing = Math.random() * 2 * Math.PI;
-			const legs = await this.askRouter([
+			const [first, second] = home?.turningPoints(
 				this.position,
+				radiusMeters,
+			) ?? [
 				pointAt(this.position, radiusMeters, bearing),
 				pointAt(this.position, radiusMeters, bearing + (2 * Math.PI) / 3),
+			];
+			const legs = await this.askRouter([
+				this.position,
+				first,
+				second,
 				this.position,
 			]);
 			const way = Array.isArray(legs) ? joinRoads(legs) : undefined;
@@ -422,6 +426,30 @@ export class TaxiBehavior implements AgentBehavior {
 		};
 		// The router never rejects; a round that fails otherwise only leaves the taxi standing
 		drive().catch(() => {});
+	}
+
+	// Drive from outside the home area to a point well inside it (HomeArea.wayBack): along the
+	// roads if the router answers, else straight at the taxi's speed. False if a ride or another
+	// round took over on the way (live)
+	private async driveBack(
+		home: HomeArea,
+		tickMs: number,
+		live: () => boolean,
+	): Promise<boolean> {
+		const target = home.wayBack(this.position);
+		const [way] = await this.plan([this.position, target]);
+		const total = durationOf(way);
+		let at = 0;
+		while (at < total) {
+			await this.sleep(tickMs);
+			if (!live()) {
+				return false;
+			}
+			at = Math.min(total, at + (tickMs * this.timeScale) / 1000);
+			this.position = positionAt(way, at);
+			this.simulation.onMove?.(this.currentPosition);
+		}
+		return live();
 	}
 
 	// The legs between the stops: along the roads if the router answers, else straight lines
