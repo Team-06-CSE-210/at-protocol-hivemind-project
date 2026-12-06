@@ -12,7 +12,7 @@ How to run Hivemind on a server with a domain, so the taxi demo runs on a real n
 | `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
 | `.env.example` | Host names and the certificate contact, for `docker compose`. Not secret. |
 | `coordinator.env.example` | The coordinator's two secrets, empty. |
-| `demo.env.example` | The demo runner's three secrets, empty. |
+| `demo.env.example` | The demo runner's three secrets, and the optional Mapbox token, empty. |
 | `hivemind.example.json` | The deployment's config: the coordinator's (`main.js --config`) and the demo's (`demo.handleDomain`). Not secret. |
 
 The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `coordinator.env`, `demo.env`, `demo-access.txt`, `hivemind.json`), `data/` and `backup/` stay out of git (`.gitignore`).
@@ -184,7 +184,7 @@ The first run creates the accounts; later runs log in to them. Earlier rides sta
 
 ## 11. Host the demo
 
-Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD` (the password of step 10 if the demo accounts exist already, since the demo logs in to them; your choice only on a PDS where they do not exist yet), `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`, so the map shows the protocol log). Then:
+Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD` (the password of step 10 if the demo accounts exist already, since the demo logs in to them; your choice only on a PDS where they do not exist yet), `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`, so the map shows the protocol log). `MAPBOX_ACCESS_TOKEN` is optional: with a Mapbox account's public token the taxis follow Mapbox's routes with live traffic, without one FOSSGIS's public OSRM. Then:
 
 ```
 docker compose up -d demo view
