@@ -9,9 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push cancels the checks still running for the branch, except on develop, where a run may
+# be deploying (job deploy)
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
 
 jobs:
   check:
@@ -65,3 +67,57 @@ jobs:
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+
+  # The images the demo server runs (deploy/docker-compose.yml), built as the deploy builds them,
+  # so a broken Dockerfile fails here instead of on the server. Built only, never pushed. The
+  # demo service runs the coordinator image
+  images:
+    name: Build image (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [pds, coordinator, view]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # The view's addresses as deploy/docker-compose.yml passes them; the hostname is a stand-in,
+      # since only the page's code depends on it
+      - name: Build deploy/Dockerfile.${{ matrix.image }}
+        run: >-
+          docker build
+          --file deploy/Dockerfile.${{ matrix.image }}
+          --build-arg NEXT_PUBLIC_DEMO_EVENTS_URL=https://demo.example.org/events
+          --build-arg DEMO_RUNNER_URL=http://demo:8787
+          --tag hivemind-${{ matrix.image }}:ci
+          .
+
+  # Every push to develop that passes the checks goes to the demo server (deploy/_deploy.md,
+  # Continuous deployment). The key may only run the server's deploy script, which deploys this
+  # commit and rolls back if the services do not come up.
+  deploy:
+    name: Deploy to the demo server
+    needs: [check, test, view, images]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: demo
+      url: https://demo.hivemind-network.com
+    concurrency:
+      group: deploy-demo
+      cancel-in-progress: false
+    steps:
+      - name: Deploy this commit
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 "root@$DEPLOY_HOST" "$GITHUB_SHA"

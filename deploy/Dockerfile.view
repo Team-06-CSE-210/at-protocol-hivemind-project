@@ -1,0 +1,24 @@
+# The demo map (view/) as the demo deployment runs it (docker-compose.yml). Built from the
+# repository root: docker compose build view. Both runner settings are fixed at build time:
+# NEXT_PUBLIC_DEMO_EVENTS_URL for the first page, which follows the runner's events directly, and
+# DEMO_RUNNER_URL for the current one (view/next.config.ts), which passes /runner on to the runner.
+# Each page reads only its own.
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+COPY view/package.json view/package-lock.json view/
+RUN cd view && npm ci --no-audit --no-fund
+COPY view view
+COPY demo/autonomous_taxi/demo_events.ts demo/autonomous_taxi/demo_events.ts
+ARG NEXT_PUBLIC_DEMO_EVENTS_URL
+ARG DEMO_RUNNER_URL=http://demo:8787
+ENV NEXT_PUBLIC_DEMO_EVENTS_URL=$NEXT_PUBLIC_DEMO_EVENTS_URL DEMO_RUNNER_URL=$DEMO_RUNNER_URL NEXT_TELEMETRY_DISABLED=1
+RUN cd view && npm run build && npm prune --omit=dev
+
+FROM node:24-bookworm-slim
+ARG DEMO_RUNNER_URL=http://demo:8787
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 DEMO_RUNNER_URL=$DEMO_RUNNER_URL
+WORKDIR /app/view
+COPY --from=build /app/view ./
+USER node
+EXPOSE 3000
+CMD ["node_modules/.bin/next", "start", "-p", "3000"]
