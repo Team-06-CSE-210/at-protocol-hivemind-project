@@ -16,6 +16,9 @@ import type { GeoPoint } from "../../../core/protocol/interfaces/internal/types.
 const EARTH_RADIUS_METERS = 6_371_008.8;
 const DEG_E7_TO_RAD = Math.PI / 180 / 1e7;
 const E7 = 1e7;
+// Speed for the way between a stop and the road when the service gives no road to average over
+// (both stops snapped onto the same point): 30 km/h, a city street's limit in much of the world
+const FALLBACK_METERS_PER_SECOND = 30_000 / 3600;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Routes
@@ -46,8 +49,13 @@ export interface RoadRouter {
 	// Find the legs between consecutive stops (stops.length - 1 of them); NO_ROAD when the service
 	// answers that no road joins them; undefined when it cannot answer. Either way the caller
 	// drives in straight lines instead. Never rejects: an implementation reports why it could not
-	// answer to its own onError.
-	route(stops: GeoPoint[]): Promise<RoadRoute[] | typeof NO_ROAD | undefined>;
+	// answer to its own onError. Once signal aborts, the caller no longer needs the answer: a
+	// request still waiting for its turn is never sent and one in flight is given up, both
+	// answering undefined without an error.
+	route(
+		stops: GeoPoint[],
+		signal?: AbortSignal,
+	): Promise<RoadRoute[] | typeof NO_ROAD | undefined>;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -129,9 +137,12 @@ export class OsrmRoadRouter implements RoadRouter {
 	// Ask the service for the legs between the stops, one request for all of them
 	async route(
 		stops: GeoPoint[],
+		signal?: AbortSignal,
 	): Promise<RoadRoute[] | typeof NO_ROAD | undefined> {
-		// One request at a time, minIntervalMs apart
-		await this.waitForTurn();
+		// One request at a time, minIntervalMs apart; a request no longer needed gives up its turn
+		if (!(await this.waitForTurn(signal))) {
+			return undefined;
+		}
 		const coordinates = stops
 			.map(({ latE7, lonE7 }) => `${lonE7 / E7},${latE7 / E7}`)
 			.join(";");
@@ -140,7 +151,13 @@ export class OsrmRoadRouter implements RoadRouter {
 		try {
 			const response = await this.fetchRoute(url, {
 				headers: { "User-Agent": this.config.userAgent },
-				signal: AbortSignal.timeout(this.config.timeoutMs),
+				signal:
+					signal === undefined
+						? AbortSignal.timeout(this.config.timeoutMs)
+						: AbortSignal.any([
+								AbortSignal.timeout(this.config.timeoutMs),
+								signal,
+							]),
 			});
 			const body: unknown = await response.json().catch(() => undefined);
 			// OSRM and Mapbox answer this with a code, whatever the HTTP status
@@ -158,25 +175,33 @@ export class OsrmRoadRouter implements RoadRouter {
 			return legs;
 		} catch (error) {
 			// Offline, timed out, an error or an answer it cannot read: the caller drives in
-			// straight lines
-			this.options.onError?.(error);
+			// straight lines. Given up by the caller: not an error
+			if (!signal?.aborted) {
+				this.options.onError?.(error);
+			}
 			return undefined;
 		}
 	}
 
 	// Wait until the requests before have had their turn and minIntervalMs have passed since the
 	// previous one was actually sent. Turns run one after another and measure from the clock
-	// when they start, so timers that fire late together never release a burst.
-	private waitForTurn(): Promise<void> {
+	// when they start, so timers that fire late together never release a burst. False if signal
+	// aborted first: the turn is given up without counting as a request sent, so the next waits
+	// no longer for it.
+	private waitForTurn(signal?: AbortSignal): Promise<boolean> {
 		const turn = this.turns.then(async () => {
 			let waitMs = this.lastSentAt + this.config.minIntervalMs - Date.now();
-			while (waitMs > 0) {
+			while (waitMs > 0 && !signal?.aborted) {
 				await new Promise((resolve) => setTimeout(resolve, waitMs));
 				waitMs = this.lastSentAt + this.config.minIntervalMs - Date.now();
 			}
+			if (signal?.aborted) {
+				return false;
+			}
 			this.lastSentAt = Date.now();
+			return true;
 		});
-		this.turns = turn;
+		this.turns = turn.then(() => {});
 		return turn;
 	}
 }
@@ -236,6 +261,15 @@ function legsOf(route: OsrmRoute, stops: GeoPoint[]): RoadRoute[] | undefined {
 	if (route.legs.length !== stops.length - 1) {
 		return undefined;
 	}
+	// The whole route's average speed, for a leg with no road of its own to average over
+	const allMeters = route.legs.flatMap(({ distance }) => distance);
+	const allSeconds = route.legs.flatMap(({ duration }) => duration);
+	const routeMeters = allMeters.reduce((sum, value) => sum + value, 0);
+	const routeSeconds = allSeconds.reduce((sum, value) => sum + value, 0);
+	const fallbackMetersPerSecond =
+		routeMeters > 0 && routeSeconds > 0
+			? routeMeters / routeSeconds
+			: FALLBACK_METERS_PER_SECOND;
 	const legs: RoadRoute[] = [];
 	let first = 0;
 	for (const [index, { distance, duration }] of route.legs.entries()) {
@@ -249,7 +283,14 @@ function legsOf(route: OsrmRoute, stops: GeoPoint[]): RoadRoute[] | undefined {
 			return undefined;
 		}
 		legs.push(
-			withStops(stops[index], stops[index + 1], roadPoints, distance, duration),
+			withStops(
+				stops[index],
+				stops[index + 1],
+				roadPoints,
+				distance,
+				duration,
+				fallbackMetersPerSecond,
+			),
 		);
 		first += duration.length;
 	}
@@ -257,18 +298,23 @@ function legsOf(route: OsrmRoute, stops: GeoPoint[]): RoadRoute[] | undefined {
 }
 
 // A leg from its road points and stretches, with the short ways from the start onto the road and
-// from the road to the end, taken at the leg's average speed
-function withStops(
+// from the road to the end, taken at the leg's average speed, or at fallbackMetersPerSecond when
+// the leg has no road to average over
+export function withStops(
 	start: GeoPoint,
 	end: GeoPoint,
 	roadPoints: GeoPoint[],
 	meters: number[],
 	seconds: number[],
+	fallbackMetersPerSecond: number,
 ): RoadRoute {
 	const roadMeters = meters.reduce((sum, value) => sum + value, 0);
 	const roadSeconds = seconds.reduce((sum, value) => sum + value, 0);
-	const secondsFor = (wayMeters: number) =>
-		roadMeters > 0 ? (wayMeters * roadSeconds) / roadMeters : 0;
+	const metersPerSecond =
+		roadMeters > 0 && roadSeconds > 0
+			? roadMeters / roadSeconds
+			: fallbackMetersPerSecond;
+	const secondsFor = (wayMeters: number) => wayMeters / metersPerSecond;
 
 	const points = [start];
 	const secondsAt = [0];

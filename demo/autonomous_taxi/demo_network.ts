@@ -69,7 +69,12 @@ export interface DemoNetworkHooks {
 	// A taxi moved (TaxiBehavior's onMove)
 	onMove(taxi: Did, position: GeoPoint): void;
 	// A taxi's way ahead changed (TaxiBehavior's onCourse); for the map only
-	onCourse?(taxi: Did, points: GeoPoint[], onRoads: boolean): void;
+	onCourse?(
+		taxi: Did,
+		points: GeoPoint[],
+		onRoads: boolean,
+		legEnd: number,
+	): void;
 	// A call to the coordinator; records reach the protocol log instead
 	onCall(step: Omit<ProtocolStep, "at" | "kind">): void;
 	// Failures in background work: the agents
@@ -183,8 +188,8 @@ export async function startDemoNetwork(
 				offerReserveMs: fleet.offerReserveMs,
 				onMove: (position) => hooks.onMove(taxi.did, position),
 				router,
-				onCourse: (points, onRoads) =>
-					hooks.onCourse?.(taxi.did, points, onRoads),
+				onCourse: (points, onRoads, legEnd) =>
+					hooks.onCourse?.(taxi.did, points, onRoads, legEnd),
 			});
 			const agent = new HivemindAgent(
 				{

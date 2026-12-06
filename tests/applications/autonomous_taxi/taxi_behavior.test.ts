@@ -66,12 +66,14 @@ function rideRequest(pickup: GeoPoint, dropoff: GeoPoint, passengers = 1) {
 	} as const;
 }
 
+const DISPATCH_RESPOND_BY = "2026-11-05T12:00:30.000Z";
+
 function dispatchFor(request: ReturnType<typeof rideRequest>): Dispatch {
 	return {
 		$type: "com.hivemind-network.coordinator.dispatch",
 		taskId: "testtask",
 		payload: rideTaskType.coarsen(request) as unknown as TypedObject,
-		respondBy: "2026-11-05T12:00:30.000Z",
+		respondBy: DISPATCH_RESPOND_BY,
 		createdAt: "2026-11-05T12:00:00.000Z",
 	} as Dispatch;
 }
@@ -275,6 +277,75 @@ describe("taxi behavior: answering dispatches", () => {
 		);
 	});
 
+	test("declines, and does not offer, when the router finds no road to the pickup", async () => {
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({ router: { route: async () => NO_ROAD } }),
+		);
+		expectDecline(
+			await taxi.onDispatch(
+				dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
+			),
+			"outOfArea",
+		);
+	});
+
+	test("declines as busy when it takes a ride while asking the router", async () => {
+		let answerRoute = (_legs: RoadRoute[]) => {};
+		let asked = () => {};
+		const routeAsked = new Promise<void>((resolve) => {
+			asked = resolve;
+		});
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					route: () =>
+						new Promise((resolve) => {
+							answerRoute = resolve;
+							asked();
+						}),
+				},
+				// Hold the ride on its first tick
+				sleep: () => new Promise(() => {}),
+			}),
+		);
+		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+		const answering = taxi.onDispatch(dispatchFor(request));
+		await routeAsked;
+		// An assignment arrives while the offer waits for the router
+		void taxi.onAssignment(assignmentFor(request), async () => {});
+		answerRoute([
+			cornerRoute(downtownTaxi.start, LITTLE_ITALY),
+			cornerRoute(LITTLE_ITALY, BALBOA_PARK),
+		]);
+		expectDecline(await answering, "busy");
+	});
+
+	test("calls off the router's request when the offer is due", async () => {
+		let signal: AbortSignal | undefined;
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					route: (_stops, given) => {
+						signal = given;
+						// Never answers
+						return new Promise(() => {});
+					},
+				},
+				// The offer is due offerReserveMs + 20 ms from now
+				now: () =>
+					new Date(Date.parse(DISPATCH_RESPOND_BY) - fleet.offerReserveMs - 20),
+			}),
+		);
+		const answer = await taxi.onDispatch(
+			dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
+		);
+		assert.equal(answer.decision, "accept");
+		assert.equal(signal?.aborted, true);
+	});
+
 	test("declines while busy with a ride", async () => {
 		// Hold the taxi on its first tick until the test lets it go
 		let release = () => {};
@@ -329,7 +400,8 @@ describe("taxi behavior: carrying out a ride", () => {
 	test("follows the router's course at its times and shows the way ahead", async () => {
 		const reports: Draft<AgentProgress>[] = [];
 		const moves: GeoPoint[] = [];
-		const courses: { points: GeoPoint[]; onRoads: boolean }[] = [];
+		const courses: { points: GeoPoint[]; onRoads: boolean; legEnd: number }[] =
+			[];
 		const asked: GeoPoint[][] = [];
 		const taxi = new TaxiBehavior(
 			downtownTaxi,
@@ -343,7 +415,8 @@ describe("taxi behavior: carrying out a ride", () => {
 					},
 				},
 				onMove: (position) => moves.push(position),
-				onCourse: (points, onRoads) => courses.push({ points, onRoads }),
+				onCourse: (points, onRoads, legEnd) =>
+					courses.push({ points, onRoads, legEnd }),
 			}),
 		);
 		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
@@ -365,15 +438,21 @@ describe("taxi behavior: carrying out a ride", () => {
 		const legMs = (CORNER_ROUTE_SECONDS * 1000) / fleet.timeScale;
 		assert.equal(Date.parse(reports[1].eta ?? ""), now + legMs);
 		assert.equal(Date.parse(reports[3].eta ?? ""), now + legMs);
-		// The way ahead: both legs, then the second, then nothing
+		// The way ahead: both legs, then the second, then nothing; each time the current leg ends
+		// at its corner route's last point
 		assert.deepEqual(
-			courses.map(({ points, onRoads }) => [points.length, onRoads]),
+			courses.map(({ points, onRoads, legEnd }) => [
+				points.length,
+				onRoads,
+				legEnd,
+			]),
 			[
-				[5, true],
-				[3, true],
-				[0, false],
+				[5, true, 2],
+				[3, true, 2],
+				[0, false, 0],
 			],
 		);
+		assert.deepEqual(courses[0].points[courses[0].legEnd], LITTLE_ITALY);
 		assert.deepEqual(courses[1].points.at(-1), BALBOA_PARK);
 	});
 
