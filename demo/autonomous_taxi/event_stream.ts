@@ -13,6 +13,7 @@ import type {
 	ProtocolStep,
 	Ride,
 	RiderPlaces,
+	RiderWaiting,
 	Taxi,
 	Zone,
 } from "./demo_events.js";
@@ -45,6 +46,7 @@ interface DemoState {
 	riderPlaces: RiderPlaces;
 	ride?: Ride;
 	refusal?: string;
+	waiting?: RiderWaiting;
 	tasks: Map<string, CoordinatorTask>;
 	steps: ProtocolStep[];
 	timeScale: number;
@@ -217,6 +219,13 @@ export class EventStream {
 				state.ride = event.ride;
 				delete state.refusal;
 				break;
+			case "riderWaiting":
+				if (event.waiting === undefined) {
+					delete state.waiting;
+				} else {
+					state.waiting = event.waiting;
+				}
+				break;
 			case "coordinatorTask":
 				state.tasks.set(event.task.taskId, event.task);
 				// Oldest first (a Map keeps the order tasks arrived in): drop the oldest
@@ -310,6 +319,7 @@ export class EventStream {
 			riderPlaces: state.riderPlaces,
 			...(state.ride === undefined ? {} : { ride: state.ride }),
 			...(state.refusal === undefined ? {} : { refusal: state.refusal }),
+			...(state.waiting === undefined ? {} : { waiting: state.waiting }),
 			tasks: [...state.tasks.values()],
 			steps: state.steps.slice(-this.config.maxStepsInSnapshot),
 			timeScale: state.timeScale,

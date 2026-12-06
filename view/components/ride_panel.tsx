@@ -6,6 +6,7 @@ import type {
 	Ride,
 	RideOption,
 	RiderPlaces,
+	RiderWaiting,
 	TaskOffer,
 	TaskPhase,
 } from "../../demo/autonomous_taxi/demo_events";
@@ -21,7 +22,8 @@ import type { ViewConfig } from "../view_config";
 // The Ride tab, split by who can see what:
 //  - Rider app: only what the requester's task handle reads from the task space. The request
 //    form while no ride runs, the ride while one does. A click on the pickup or the destination
-//    shows it on the map.
+//    shows it on the map. When no taxi took a request, the rider is asked to wait for one or to
+//    cancel; when no zone covers the pickup, to confirm that it lies outside the service zones.
 //  - Inside the coordinator: the zones the request went to and every answer, which neither the
 //    rider nor competing operators see. It stays on view after the ride, tagged "Last request".
 // Used by: components/demo_view.tsx
@@ -56,13 +58,12 @@ const PROGRESS_LABEL: Record<string, string> = {
 	failed: "the ride could not be completed",
 };
 
-// How the last ride ended (task_lifecycle.md, End phases)
+// How the last ride ended (task_lifecycle.md, End phases); noOffers and noCoverage are asked
+// about first (NoTaxiPrompt, NotInZonePrompt)
 const OUTCOME: Partial<Record<TaskPhase, string>> = {
 	completed: "The last ride is complete.",
-	noCoverage:
-		"No feed this rider may post to covers that pickup. Move the pickup, or let the rider post to a private feed in the Feeds tab.",
-	noOffers:
-		"No free taxi accepted the last request. Try again, or move the pickup closer to the taxis.",
+	noCoverage: "The last pickup was not in a service zone.",
+	noOffers: "No taxi was available for the last request.",
 	expired: "The last request expired before a taxi was chosen.",
 	cancelled: "The last request was cancelled.",
 	failed: "The last ride failed.",
@@ -130,7 +131,15 @@ export default function RideTab({
 						places={state.riderPlaces}
 						shownOptions={config.shownOptions}
 						timeScale={state.timeScale}
+						waiting={state.waiting}
 						nameOf={nameOf}
+						onShowPlace={onShowPlace}
+						send={send}
+					/>
+				) : state.waiting !== undefined ? (
+					<WaitingForTaxi
+						waiting={state.waiting}
+						places={state.riderPlaces}
 						onShowPlace={onShowPlace}
 						send={send}
 					/>
@@ -206,6 +215,8 @@ function RequestForm({
 	};
 	const [chooseFromBest, setChooseFromBest] = useState(true);
 	const [sending, setSending] = useState(false);
+	// The ride whose prompt the rider answered; the prompt stays until then
+	const [answered, setAnswered] = useState<string>();
 	const outcome = ride?.phase === undefined ? undefined : OUTCOME[ride.phase];
 	const wait = riderPlaces?.waitSeconds;
 
@@ -214,6 +225,27 @@ function RequestForm({
 		await send({ type: "requestRide", passengers, chooseFromBest });
 		setSending(false);
 	};
+
+	// The last request found no taxi, or no zone: ask before showing the form again
+	if (
+		refusal === undefined &&
+		ride !== undefined &&
+		answered !== ride.taskId &&
+		(ride.phase === "noOffers" || ride.phase === "noCoverage")
+	) {
+		const answer = () => setAnswered(ride.taskId);
+		return ride.phase === "noOffers" ? (
+			<NoTaxiPrompt
+				onWait={async () => {
+					answer();
+					await send({ type: "waitForTaxi" });
+				}}
+				onCancel={answer}
+			/>
+		) : (
+			<NotInZonePrompt onConfirm={answer} />
+		);
+	}
 
 	return (
 		<div className="ride-form">
@@ -335,6 +367,115 @@ function RequestForm({
 	);
 }
 
+// No taxi took the request (noOffers): the rider waits for one, and the app requests the ride
+// again until a taxi takes it, or cancels. The request has ended either way; cancelling only
+// leaves it at that
+function NoTaxiPrompt({
+	onWait,
+	onCancel,
+}: {
+	onWait(): Promise<void>;
+	onCancel(): void;
+}) {
+	return (
+		<div
+			className="prompt"
+			role="alertdialog"
+			aria-labelledby="no-taxi-title"
+			aria-describedby="no-taxi-text"
+		>
+			<p id="no-taxi-title" className="prompt__title">
+				No taxi available
+			</p>
+			<p id="no-taxi-text">
+				No free taxi could take this ride right now. Wait, and the rider's app
+				requests it again until a taxi takes it, or cancel the request.
+			</p>
+			<div className="prompt__actions">
+				<button
+					type="button"
+					className="primary-button primary-button--small"
+					onClick={onWait}
+				>
+					Wait for a taxi
+				</button>
+				<button type="button" className="secondary-button" onClick={onCancel}>
+					Cancel request
+				</button>
+			</div>
+		</div>
+	);
+}
+
+// No zone the rider may use covers the pickup (noCoverage): no taxi was asked. The rider
+// confirms that the pickup lies outside the service zones
+function NotInZonePrompt({ onConfirm }: { onConfirm(): void }) {
+	return (
+		<div
+			className="prompt"
+			role="alertdialog"
+			aria-labelledby="no-zone-title"
+			aria-describedby="no-zone-text"
+		>
+			<p id="no-zone-title" className="prompt__title">
+				Not in a service zone
+			</p>
+			<p id="no-zone-text">
+				No zone this rider may use covers the pickup, so no taxi was asked. Move
+				the pickup into a zone, or let the rider use the private campus zone in
+				the Feeds tab.
+			</p>
+			<div className="prompt__actions">
+				<button
+					type="button"
+					className="primary-button primary-button--small"
+					onClick={onConfirm}
+				>
+					OK
+				</button>
+			</div>
+		</div>
+	);
+}
+
+// The rider waits for a free taxi between two requests: how many were made, when the next
+// goes out, and a way to stop
+function WaitingForTaxi({
+	waiting,
+	places,
+	onShowPlace,
+	send,
+}: {
+	waiting: RiderWaiting;
+	places?: RiderPlaces;
+	onShowPlace(point: GeoPoint): void;
+	send(command: DemoCommand): Promise<void>;
+}) {
+	useSecondTicker();
+	const { tries, nextTryAt } = waiting;
+	return (
+		<div className="waiting">
+			<p className="waiting__title">Waiting for a free taxi</p>
+			<p>
+				{tries === 0
+					? "No taxi took the request."
+					: `No taxi took the ${tries + 1} requests so far.`}{" "}
+				{nextTryAt === undefined
+					? "Requesting again…"
+					: `The app requests the ride again in ${secondsUntil(nextTryAt)} s.`}
+			</p>
+			{places !== undefined && <Places places={places} onShow={onShowPlace} />}
+			<button
+				type="button"
+				className="secondary-button"
+				onClick={() => send({ type: "stopWaiting" })}
+			>
+				Stop waiting
+			</button>
+		</div>
+	);
+}
+
 // Where the ride starts and ends: the address near each, for the viewer to recognise the place,
 // and the coordinates, which are what the request carries
 function Places({
@@ -419,6 +560,7 @@ function ActiveRide({
 	places,
 	shownOptions,
 	timeScale,
+	waiting,
 	nameOf,
 	onShowPlace,
 	send,
@@ -428,6 +570,8 @@ function ActiveRide({
 	shownOptions: number;
 	// Simulated seconds per real second
 	timeScale: number;
+	// The rider waits for a free taxi and this is one of the requests made meanwhile
+	waiting?: RiderWaiting;
 	nameOf(did: string): string;
 	onShowPlace(point: GeoPoint): void;
 	send(command: DemoCommand): Promise<void>;
@@ -470,6 +614,8 @@ function ActiveRide({
 					The request for {ride.passengers} passenger
 					{ride.passengers === 1 ? "" : "s"} is with the coordinator. Taxis are
 					answering.
+					{waiting !== undefined &&
+						` Waiting for a free taxi: request ${waiting.tries + 1}.`}
 				</p>
 			)}
 

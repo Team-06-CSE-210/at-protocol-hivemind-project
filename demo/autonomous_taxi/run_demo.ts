@@ -357,6 +357,16 @@ async function main(): Promise<void> {
 			console.log(`[rider app] ${reason}`);
 			stream.send({ type: "rideRefused", reason });
 		},
+		onWaiting: (waiting) => {
+			stream.send({
+				type: "riderWaiting",
+				...(waiting === undefined ? {} : { waiting }),
+			});
+		},
+		// Followed like a ride the page requested (context, below)
+		onRetry: (ended) => context.onRide(ended),
+		onError: (error) =>
+			console.error("[rider app] Waiting for a taxi failed:", error),
 	});
 
 	// Where the free taxi nearest to the pickup is, of those a request of the rider could reach:

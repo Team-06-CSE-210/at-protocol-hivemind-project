@@ -16,7 +16,7 @@ The taxi network end to end (D1, #41), shown on the demo page in `view/` (D2, #2
 | `demo_events.ts` | The event and command format between the runner and the page (type-only) |
 | `config/scenario.json` | The feed owners and their zones (feed declarations), the operators with their colour, zones and vehicles, and the rider's first pickup, dropoff, passengers and selection mode (the headless ride) |
 | `config/taxi_fleet.json` | The vehicles, the simulation speed (`timeScale`), how long before an offer is due it stops waiting for a route (`offerReserveMs`), how long a taxi stands while riders get in and out (`boardingSeconds`, `alightingSeconds`: 10 simulated seconds each, so one real second at `timeScale` 10), and how free taxis drive around (`cruise`) |
-| `config/demo_config.ts` | `DemoConfig`: port and paths of the event stream and the commands, what a command may ask for (`commandLimits`, which the page receives in its snapshot) and how long it may be, snapshot size, the address lookup (`placeNames`), waits and poll intervals in memory and on a PDS, protocol log file, the route services (`roadRouting`), how far from a road a stop may lie (`maxOffRoadMeters`), from how far off the road a stop is moved to the roadside (`roadsideMinMeters`) |
+| `config/demo_config.ts` | `DemoConfig`: port and paths of the event stream and the commands, what a command may ask for (`commandLimits`, which the page receives in its snapshot) and how long it may be, snapshot size, the address lookup (`placeNames`), how long a rider who waits for a taxi waits between two requests (`waitRetryMs`), waits and poll intervals in memory and on a PDS, protocol log file, the route services (`roadRouting`), how far from a road a stop may lie (`maxOffRoadMeters`), from how far off the road a stop is moved to the roadside (`roadsideMinMeters`) |
 | `simulation/taxi_behavior.ts` | `TaxiBehavior`: how a simulated taxi answers dispatches and drives a ride; `setTimeScale` changes its speed while it runs |
 | `simulation/road_routes.ts` | `RoadRouter`: the legs of a ride along the roads, with the time of every stretch; `OsrmRoadRouter` asks a service that answers in OSRM's format (Mapbox, an OSRM server), `routeServiceOf` picks the one to use, `straightRoute` is the fallback |
 | `demo_page_handover.md` | Handover notes for the demo page v2 (2026-12-05): what was built and checked, known weaknesses, where the route service is asked, and where the demo could go next |
@@ -65,9 +65,10 @@ The page posts each command as JSON to `http://localhost:8787/command` (`DemoCon
 
 | Command | Carried out as |
 | --- | --- |
-| `setPickup`, `setDropoff` | The rider's app: where the next ride starts and ends |
+| `setPickup`, `setDropoff` | The rider's app: where the next ride starts and ends. Refused while the app holds the places fixed: from the request until the ride ends, and while the rider waits for a taxi (`placesLocked`) |
 | `requestRide` | The rider's app, after the road check: auto mode, or choose mode (`chooseFromBest`) where the rider picks from the ranked options. Refused while a ride is under way |
 | `selectOption`, `cancelRide` | The rider's app, through the task handle (`select`, `cancel`) |
+| `waitForTaxi`, `stopWaiting` | The rider's app, after a request no taxi took (`noOffers`): it requests the same ride at the current places again `DemoConfig.waitRetryMs` (10 s) after each request no taxi took, until a taxi is assigned or offers come to choose from; a request that ends otherwise (no zone covers the pickup, cancelled) or is refused by the road check ends the waiting too. `stopWaiting` ends it and cancels a request still collecting offers (`riderWaiting`) |
 | `setAnswerWindow` | The zone's owner declares the zone again, same record key, with the new answer window (`declareFeed`) |
 | `setRiderAllowed` | The owner of a private zone puts the rider on its allowlist or takes it off (`setFeedMember`) |
 | `setTimeScale` | Every taxi drives at the new speed from its next tick |
@@ -124,6 +125,7 @@ The parts that do not exist yet are stood in for in the demo only. Each goes awa
 | `taxiCourse` | A taxi starts a leg of its ride: the way ahead, along the roads (with the route service's credit) or straight, and where the current leg ends in it (`onCourse`); without a course once the ride is over |
 | `riderPlaces` | The pickup or dropoff of the next ride moved, or the address near one of them, their roadside points, the drive between them or the nearest free taxi's way to the pickup (`waitSeconds`; `run_demo.ts` picks the taxi, the rider app's one route request tells the time) were found |
 | `rideRefused` | The rider's app did not request the ride: no road near the pickup or the dropoff (Along the roads) |
+| `riderWaiting` | The rider waits for a free taxi: since when, the requests made, when the next goes out; without it once the waiting ended |
 | `ride` | The ride changed, as the rider's task handle reports it: phase, ranked options, assigned taxi, the terms of its assignment, latest progress with the arrival time the taxi reported |
 | `coordinatorTask` | What the coordinator saw of a task changed: the zones it dispatched into, the answers, the phase |
 | `step` | A protocol step: a record, a call, a timing or an anomaly (`kind`) |

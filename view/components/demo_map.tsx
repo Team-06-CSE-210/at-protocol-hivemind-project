@@ -34,7 +34,12 @@ import type {
 	TaxiStatus,
 	Zone,
 } from "../../demo/autonomous_taxi/demo_events";
-import { colorOf, type DemoState, rideUnderWay } from "../library/demo_state";
+import {
+	colorOf,
+	type DemoState,
+	placesLocked,
+	rideUnderWay,
+} from "../library/demo_state";
 import { E7, METERS_PER_DEGREE } from "../library/geo_points";
 import type { ViewConfig } from "../view_config";
 
@@ -210,6 +215,8 @@ function PlainMap({
 	// The layer all shapes are drawn on, kept at hand for ShapesInFlight
 	const shapes = useMemo(() => svg(), []);
 	const underWay = rideUnderWay(ride);
+	// The pins cannot be dragged while the places are fixed
+	const fixed = placesLocked(state);
 	const colors = dark ? NIGHT_COLORS : DAY_COLORS;
 	const suspended = new Set(
 		state.operators
@@ -389,14 +396,14 @@ function PlainMap({
 							point={places.pickup.pin}
 							icon={PICKUP_ICON}
 							label="Rider (pickup)"
-							draggable={!underWay}
+							draggable={!fixed}
 							onMove={onPickup}
 						/>
 						<DraggablePin
 							point={places.dropoff.pin}
 							icon={DROPOFF_ICON}
 							label="Destination"
-							draggable={!underWay}
+							draggable={!fixed}
 							onMove={onDropoff}
 						/>
 					</>
