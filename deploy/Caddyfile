@@ -1,6 +1,7 @@
 # HTTPS in front of the demo deployment (docker-compose.yml). Certificates come from Let's
 # Encrypt; the handles of the PDS's accounts get theirs on demand, once the PDS confirms the
-# handle is one of its own (/tls-check), as the official PDS installer sets it up.
+# handle is one of its own (/tls-check, served by pds_server.mjs), as the official PDS installer
+# sets it up.
 {
 	email {$ACME_EMAIL}
 	on_demand_tls {
