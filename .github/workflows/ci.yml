@@ -68,12 +68,38 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: "1"
 
+  # The images the demo server runs (deploy/docker-compose.yml), built as the deploy builds them,
+  # so a broken Dockerfile fails here instead of on the server. Built only, never pushed. The
+  # demo service runs the coordinator image
+  images:
+    name: Build image (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [pds, coordinator, view]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # The view's addresses as deploy/docker-compose.yml passes them; the hostname is a stand-in,
+      # since only the page's code depends on it
+      - name: Build deploy/Dockerfile.${{ matrix.image }}
+        run: >-
+          docker build
+          --file deploy/Dockerfile.${{ matrix.image }}
+          --build-arg NEXT_PUBLIC_DEMO_EVENTS_URL=https://demo.example.org/events
+          --build-arg DEMO_RUNNER_URL=http://demo:8787
+          --tag hivemind-${{ matrix.image }}:ci
+          .
+
   # Every push to develop that passes the checks goes to the demo server (deploy/_deploy.md,
   # Continuous deployment). The key may only run the server's deploy script, which deploys this
   # commit and rolls back if the services do not come up.
   deploy:
     name: Deploy to the demo server
-    needs: [check, test, view]
+    needs: [check, test, view, images]
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     timeout-minutes: 30
