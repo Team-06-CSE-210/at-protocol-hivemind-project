@@ -140,6 +140,39 @@ describe("CoverageRouting", () => {
 		);
 		assert.deepEqual(uris(routed), [CITY.uri, DOWNTOWN.uri]);
 	});
+
+	it("routes into a feed that covers whole tasks only a task that ends inside it too", async () => {
+		// Downtown as a campus: its shuttles never leave it
+		const campus: IndexedFeed = {
+			...DOWNTOWN,
+			declaration: { ...DOWNTOWN.declaration, coversWholeTask: true },
+		};
+
+		const leaving = await router.route(
+			RIDE_TASK_TYPE,
+			[LITTLE_ITALY],
+			[campus, DOWNTOWN],
+			[LITTLE_ITALY, NORTH_PARK],
+		);
+		const staying = await router.route(
+			RIDE_TASK_TYPE,
+			[LITTLE_ITALY],
+			[campus, DOWNTOWN],
+			[LITTLE_ITALY, LITTLE_ITALY],
+		);
+		assert.deepEqual(uris(leaving), [DOWNTOWN.uri]);
+		assert.deepEqual(uris(staying), [campus.uri, DOWNTOWN.uri]);
+	});
+
+	it("without service points, a feed that covers whole tasks checks the routing points", async () => {
+		const campus: IndexedFeed = {
+			...DOWNTOWN,
+			declaration: { ...DOWNTOWN.declaration, coversWholeTask: true },
+		};
+
+		const routed = await router.route(RIDE_TASK_TYPE, [LITTLE_ITALY], [campus]);
+		assert.deepEqual(uris(routed), [campus.uri]);
+	});
 });
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -453,7 +453,8 @@ export class TaskRunner {
 			}
 		}
 
-		// 3. Route: task type and geometry, then private-feed allowlists
+		// 3. Route: task type and geometry (for a feed that covers whole tasks, every place of the
+		//    task: ADR-014), then private-feed allowlists
 		const routedFeeds =
 			module === undefined
 				? []
@@ -461,6 +462,7 @@ export class TaskRunner {
 						module.taskType,
 						module.routingPoints(parsedRequest),
 						await stores.publicIndex.listFeeds(),
+						module.servicePoints(parsedRequest),
 					);
 		const matchedFeeds = [];
 		for (const feed of routedFeeds) {

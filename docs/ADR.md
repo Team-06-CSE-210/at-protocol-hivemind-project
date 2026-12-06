@@ -254,3 +254,23 @@ ADR-006 plans the production coordinator as `did:web:hivemind-network.com`. Sett
 - Nothing has to be served at the domain's root; the PDS and the coordinator each need one host name.
 - The coordinator's DID depends on the PDS's rotation key and on `plc.directory`. Losing the key means losing control of the DID, so it is backed up with the PDS's data.
 - Moving to `did:web` later gives the coordinator a new DID: feed declarations name their coordinator, so they are declared again.
+
+## ADR-014: A feed can cover whole tasks
+
+Date: 2026-12-07. Status: proposed (feature/assignment-rounds).
+
+### Context
+
+Feeds are matched by their routing points: for a ride, the pickup. A ride from the UCSD campus to downtown therefore went to the private campus feed, and a campus shuttle took it off campus. A feed owner whose agents must stay inside the area (a campus, a warehouse yard) needs the whole task inside, and only the coordinator knows the exact drop-off: dispatches carry it rounded by up to 400 m.
+
+### Decision
+
+- `feed.declaration` gets an optional `coversWholeTask` (default false). True: the coordinator routes a request into the feed only if every place of the task lies inside its coverage.
+- Each task type module names those places (`servicePoints`): for a ride, the pickup and the drop-off. The routing points stay what they were.
+- The routing service checks the service points only for feeds that cover whole tasks; the coordinator passes them in (`RequestRouter.route`).
+
+### Consequences
+
+- The rule is the feed owner's and holds for every agent on the feed, exactly, without agents having to judge rounded places.
+- A request whose places do not all lie in such a feed simply is not routed there; if no other feed covers it, it ends in `noCoverage`.
+- Feeds without the field behave as before.

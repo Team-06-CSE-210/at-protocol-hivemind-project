@@ -89,6 +89,11 @@ export const rideTaskType: TaskTypeModule<RideRequest, RideOffer> = {
 		return [request.pickup];
 	},
 
+	// A feed that covers whole rides (a campus) takes only those that also end inside it
+	servicePoints(request: RideRequest): GeoPoint[] {
+		return [request.pickup, request.dropoff];
+	},
+
 	coarsen(request: RideRequest): RideRequest {
 		return {
 			...request,

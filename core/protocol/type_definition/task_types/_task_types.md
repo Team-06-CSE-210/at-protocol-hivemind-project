@@ -25,6 +25,7 @@ A payload's task type is its `$type` without the `#fragment`: `com.hivemind-netw
 | --- | --- |
 | `parseRequest`, `parseOffer` | lexicon check plus rules it cannot express: pickup and dropoff differ; enough seats |
 | `routingPoints` | the pickup |
+| `servicePoints` | the pickup and the drop-off: a feed that covers whole tasks takes the ride only if both lie inside (ADR-014) |
 | `coarsen` | pickup and dropoff rounded to a 0.005° grid, `uncertaintyMeters` + 400 |
 | `defaultCriteria` | pickup ETA 50 %, price 40 %, trip time 10 %, all lower is better |
 | `featureValues` | `pickupEtaSeconds`, `price` (minor units), `tripDurationSeconds` |

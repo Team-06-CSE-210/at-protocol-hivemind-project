@@ -21,7 +21,8 @@ type FeedCoverage = FeedDeclaration["coverage"];
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 export class CoverageRouting implements RequestRouter {
-	// The feeds that accept the task type and whose coverage contains every routing point
+	// The feeds that accept the task type and whose coverage contains every routing point, and
+	// for a feed that covers whole tasks every service point too (ADR-014)
 	// -> in the order given
 	// -> a point on a coverage border counts as inside (geometry.ts)
 	// -> no routing points -> no feeds: a request without a location is routed nowhere
@@ -30,17 +31,20 @@ export class CoverageRouting implements RequestRouter {
 		taskType: Nsid,
 		routingPoints: GeoPoint[],
 		feeds: IndexedFeed[],
+		servicePoints: GeoPoint[] = routingPoints,
 	): Promise<IndexedFeed[]> {
 		if (routingPoints.length === 0) {
 			return [];
 		}
-		return feeds.filter(
-			({ declaration }) =>
+		return feeds.filter(({ declaration }) => {
+			const points = declaration.coversWholeTask
+				? [...routingPoints, ...servicePoints]
+				: routingPoints;
+			return (
 				declaration.taskTypes.includes(taskType) &&
-				routingPoints.every((point) =>
-					coverageContains(declaration.coverage, point),
-				),
-		);
+				points.every((point) => coverageContains(declaration.coverage, point))
+			);
+		});
 	}
 }
 

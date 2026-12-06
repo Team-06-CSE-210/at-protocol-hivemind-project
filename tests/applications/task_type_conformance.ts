@@ -66,6 +66,20 @@ export function runTaskTypeConformance<RequestPayload, OfferPayload>(
 			});
 		});
 
+		test("every routing point is also a service point", () => {
+			const request = module.parseRequest(fixtures.validRequest);
+			const servicePoints = module.servicePoints(request);
+			for (const point of module.routingPoints(request)) {
+				assert.ok(
+					servicePoints.some(
+						(service) =>
+							service.latE7 === point.latE7 && service.lonE7 === point.lonE7,
+					),
+					"a routing point is missing among the service points",
+				);
+			}
+		});
+
 		test("default criteria add up to 100 % and every feature has a value", () => {
 			const total = module.defaultCriteria.reduce(
 				(sum, criterion) => sum + criterion.weightPercent,

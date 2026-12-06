@@ -18,7 +18,7 @@ End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expir
 
 | End phase | Cause |
 | --- | --- |
-| `noCoverage` | No feed accepts the task type and covers its routing points (for rides, the pickup), so nothing is dispatched. The task space is still created so the requester can read this phase. |
+| `noCoverage` | No feed accepts the task type and covers its routing points (for rides, the pickup), and, for a feed that covers whole tasks (`coversWholeTask`, ADR-014), every place of the task (for rides, pickup and drop-off), so nothing is dispatched. The task space is still created so the requester can read this phase. |
 | `noOffers` | The answer window closed without an accepted offer, or every agent that accepted holds another task when the coordinator assigns. |
 | `expired` | Choose mode, and the requester did not select before `selectBy`. |
 | `cancelled` | The requester deleted its `requester.request` before an end phase. |

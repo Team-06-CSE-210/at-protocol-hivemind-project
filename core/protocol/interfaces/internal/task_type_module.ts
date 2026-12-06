@@ -29,6 +29,13 @@ export interface TaskTypeModule<RequestPayload, OfferPayload> {
 	/** Points that must lie inside a feed's coverage for the request to be routed there. Rides: the pickup. */
 	routingPoints(request: RequestPayload): GeoPoint[];
 
+	/**
+	 * Every place the task takes an agent to. A feed that covers whole tasks
+	 * (feed.declaration#coversWholeTask) takes the request only if they all lie inside its coverage
+	 * too (ADR-014). Rides: the pickup and the drop-off.
+	 */
+	servicePoints(request: RequestPayload): GeoPoint[];
+
 	/** The request as agents see it in a dispatch: locations rounded, with uncertaintyMeters set. */
 	coarsen(request: RequestPayload): RequestPayload;
 
