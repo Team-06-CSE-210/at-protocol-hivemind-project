@@ -164,7 +164,11 @@ test("a page gets the scene and the command limits as a snapshot, then every eve
 
 test("a page that connects late starts from what the events left", async (t) => {
 	const { stream, url } = await listening(t);
-	const course = { points: [LITTLE_ITALY, BALBOA_PARK], onRoads: false };
+	const course = {
+		points: [LITTLE_ITALY, BALBOA_PARK],
+		onRoads: false,
+		legEnd: 1,
+	};
 	stream.send({ type: "taxiMoved", did: TAXI_ONE, position: BALBOA_PARK });
 	stream.send({ type: "taxiStatus", did: TAXI_ONE, status: "enRoute" });
 	stream.send({ type: "taxiCourse", did: TAXI_ONE, course });
