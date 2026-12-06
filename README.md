@@ -147,7 +147,7 @@ Press Ctrl+C in each terminal, starting with the map and the demo, then the coor
 | Part | State |
 | --- | --- |
 | payment service (`services/payment_service/`) | not built: in memory the demo records the operator's payment directly; on a PDS the coordinator runs with `billing.paymentRequired: false` |
-| rider app input | the request comes from `demo/autonomous_taxi/config/scenario.json`; the map shows the rider's app but takes no input |
+| rider app | a simulated rider (`demo/autonomous_taxi/rider_app.ts`) that the page drives: pickup, destination, request, choice and cancel; headless, the ride comes from `demo/autonomous_taxi/config/scenario.json` |
 
 ## Keys and passwords
 

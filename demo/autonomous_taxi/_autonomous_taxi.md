@@ -30,9 +30,9 @@ The taxi network end to end (D1, #41), shown on the demo page in `view/` (D2, #2
 | Hivemind Robotaxi Co. (`operator`) | Hivemind Taxi 1 to 4 on Downtown and Central San Diego |
 | Pacific Robotaxi (`op-pacific`) | Pacific Van 1 and 2, Pacific Taxi 3 to 5 on San Diego County, spread from La Jolla to Chula Vista |
 | Triton Shuttle (`op-triton`) | Triton Shuttle 1 and 2 on UCSD Campus, allowed there by its owner |
+| Rider | Registers as requester; not on the UCSD allowlist at first |
 
 Vehicles are numbered per operator, in their ids (`hivemind-1`), names and plates alike.
-| Rider | Registers as requester; not on the UCSD allowlist at first |
 
 A request goes to every zone that serves rides and covers the pickup, so the first ride (downtown) is dispatched into three feed spaces at once. The coordinator collects offers until the longest answer window of those zones has passed, or every eligible taxi has answered.
 
@@ -87,7 +87,7 @@ A taxi that answers a dispatch asks the route service for the way from where it 
 
 With the page, a taxi that has no ride drives a round (`TaxiFleetConfig.cruise`): it asks the route service once for a way from where it stands through two turning points `radiusMeters` away and back, and drives that way to and fro at `speedFactor` of the roads' speed until its next ride. So the route service gets one request per taxi when the demo starts and one after each ride, and none while a round lasts; all taxis together get at most `maxRounds` rounds per run, after which a taxi stands where its ride ended. Without a route service, and headless, the taxis stand still. A taxi answers a call for offers from wherever it is on its round.
 
-A taxi whose ride the rider cancels after the assignment learns of it at its next progress report, which the SDK refuses; until then it drives on and declines other calls as busy. The page shows it as free from the moment the task ends, as its records say.
+A taxi whose ride the rider cancels after the assignment stops at once: `run_demo.ts` sees in the coordinator's protocol log that the task ended and calls `TaxiBehavior.endRide` (a stand-in, see Stand-ins), so the taxi is free for the next call. The page shows it as free from the moment the task ends, as its records say.
 
 ## Protocol log
 
