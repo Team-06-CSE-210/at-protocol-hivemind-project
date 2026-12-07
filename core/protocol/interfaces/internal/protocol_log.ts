@@ -66,7 +66,8 @@ export type AnomalyRule =
 	| "afterEnd"
 	| "lateOffer"
 	| "agentBusy"
-	| "dispatchLeftOpen";
+	| "dispatchLeftOpen"
+	| "wrongWinner";
 
 /** A record that breaks a rule. Not every anomaly is a bug: a late offer can be an agent's slow clock. */
 export interface ProtocolAnomaly {

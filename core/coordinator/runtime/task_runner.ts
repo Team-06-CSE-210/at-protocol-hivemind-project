@@ -1537,6 +1537,7 @@ export class TaskRunner {
 			await this.sync(taskId);
 			return;
 		}
+		task.written = undefined;
 		await this.commit(task);
 	}
 
@@ -1583,13 +1584,19 @@ export class TaskRunner {
 	}
 
 	// What the spaces and billing must show for the stored task. Every write is idempotent, so a
-	// publish that failed halfway is simply repeated
+	// publish that failed halfway is simply repeated; writes an earlier state made (task.written)
+	// are not made again
 	private async publish(task: TaskRecord): Promise<void> {
 		const { spaces, billing } = this.dependencies;
 		const { taskId, state, assignment } = task;
+		task.written ??= {};
+		const { written } = task;
 
 		// 1. The task space, with the requester as member
-		await spaces.createTaskSpace(taskId, task.requester);
+		if (!written.taskSpace) {
+			await spaces.createTaskSpace(taskId, task.requester);
+			written.taskSpace = true;
+		}
 
 		// 2. An assignment: billed once per task, in the month it was issued; the winner joins the
 		//    task space while the task is assigned
@@ -1599,20 +1606,31 @@ export class TaskRunner {
 				assignment.agent,
 				new Date(assignment.issuedAt),
 			);
-			if (state.phase === "assigned") {
+			if (state.phase === "assigned" && !written.assignment) {
 				await spaces.assign(taskId, assignment);
+				written.assignment = true;
 			}
 		}
 
-		// 3. The calls for offers: open while collecting and while the requester selects, closed
-		//    in every later phase. They close after the winner joined, because an agent looks at
-		//    the task space once: it won if the space opens, and lost if it is refused (ADR-016)
+		// 3. The calls for offers: open while collecting and while the requester selects. Once the
+		//    task is assigned they close by naming the winner, who joined the task space before
+		//    (ADR-018): the agents that answered learn from the feed whether they won, and only the
+		//    winner opens the task space. They are deleted once the task ends, and at once when it
+		//    ends without an assignment
 		if (state.phase === "collecting") {
 			await this.writeDispatches(task);
-		} else if (state.phase !== "awaitingSelection") {
+		} else if (
+			state.phase === "assigned" &&
+			assignment !== undefined &&
+			written.dispatches === undefined
+		) {
+			await this.writeDispatches(task, assignment.agent);
+			written.dispatches = "awarded";
+		} else if (isEndPhase(state.phase) && written.dispatches !== "deleted") {
 			for (const feed of task.matchedFeeds) {
 				await spaces.closeDispatch(feed, taskId);
 			}
+			written.dispatches = "deleted";
 		}
 
 		// 4. The state last: once the requester sees it, everything it implies is in place
@@ -1647,7 +1665,12 @@ export class TaskRunner {
 	// Helpers
 	// * * * * * * * * * * * * * * * * * *
 
-	private async writeDispatches(task: TaskRecord): Promise<void> {
+	// The task's call for offers into each matched feed; with the agent it was assigned to, closed
+	// (ADR-018)
+	private async writeDispatches(
+		task: TaskRecord,
+		assignedAgent?: Did,
+	): Promise<void> {
 		const { spaces, clock } = this.dependencies;
 		const module = this.moduleOf(task);
 		const { refinement } = task;
@@ -1671,6 +1694,7 @@ export class TaskRunner {
 						},
 					}
 				: {}),
+			...(assignedAgent === undefined ? {} : { assignedAgent }),
 			createdAt: task.state.updatedAt,
 		};
 		for (const feed of task.matchedFeeds) {

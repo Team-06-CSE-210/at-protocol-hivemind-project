@@ -63,7 +63,7 @@ A coordinator may assign in rounds (ADR-012): every `assignmentIntervalMs` (a co
 ## Who learns what
 
 - **Requester**: reads `taskState`, `assignment` and `agent.progress` in its task space. It knows the task space address from the moment it writes the request, because it chose the task ID.
-- **Agents**: see only dispatches, with coarsened locations and no requester, and which agents a dispatch names. An agent learns that it won when the coordinator grants it access to the task space; losing agents are simply refused, so nothing leaks to them. A deleted dispatch means the call for offers is over.
+- **Agents**: see only dispatches, with coarsened locations and no requester, and which agents a dispatch names. When the task is assigned, the coordinator closes each dispatch by naming the winner (`dispatch#assignedAgent`, ADR-018), after the winner joined the task space; the winner opens the task space, and the other agents know they lost without asking for it. So every agent that reads the feed learns which agent won a task, nothing about the requester. The coordinator deletes the dispatches once the task ends, and at once when it ends without an assignment: a dispatch deleted without naming a winner means the call for offers is over without one, and an agent that accepted then looks at the task space once (refused means lost, ADR-016).
 - **Coordinator**: also learns each agent's coarse position and whether it is free, from its `agent.status`.
 - **Winning agent**: verifies the assignment's attestation against a coordinator it trusts before acting. The assignment carries the exact request.
 

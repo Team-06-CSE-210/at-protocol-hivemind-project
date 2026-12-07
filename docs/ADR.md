@@ -397,3 +397,27 @@ Every agent of a matched feed answered every dispatch. With 40 taxis and 20 ride
 - Statuses live in memory: after a restart the intake replays them, and agents without one are still asked, after those with one.
 - The protocol log leaves statuses out; they belong to no task and would make up most of it.
 - Status reports are writes too: at 200 agents every 30 s, about 7 a second. A deployment can lengthen the interval; the demo lengthens it as the simulation runs faster.
+
+## ADR-018: The dispatch names the winner, so only the winner opens the task space
+
+Date: 2026-12-07. Status: proposed (perf/demo-at-scale). Changes how agents learn their outcome in ADR-016.
+
+### Context
+
+Under ADR-016 every agent that accepted a task looks at its task space once the dispatches close: it won if it is let in, and lost if it is refused. Each look costs the agent's PDS a signed delegation token and the space host a signed authorization, with a P-256 key exchange on both sides (ADR-015). Only one agent is let in; with batches of 20 candidates (ADR-017) about as many are refused. In the load test (`docs/Load_Test.md`) with 200 taxis and 150 riders these were the most frequent calls: 2,420 a minute, 1,039 of the authorizations refused, on a PDS that was already at its one core. The prototype's design (Preliminary Prototype Summary, steps 32 and 34) closed dispatches by rewriting them with the reason `assigned`, and losers still asked for the task space.
+
+Also, every state change of a task repeated every write of the earlier ones: the task space (whose creation then failed as existing), the requester's and the winner's membership, the assignment.
+
+### Decision
+
+- **Closing names the winner.** When a task is assigned (in choose mode once the requester selected), the coordinator rewrites each of its dispatches with `assignedAgent`, the agent it went to, after the winner joined the task space and the assignment was written. It deletes the dispatches once the task ends. A task that ends without an assignment (cancelled, no offers, expired, failed before an assignment) has its dispatches deleted at once, as before.
+- **Agents decide from the feed.** An agent that accepted and sees another agent named has lost, and does not ask for the task space. One that sees itself named opens the task space. A dispatch deleted without a name (a coordinator before this ADR, or an agent so far behind that the feed's later delete replaced the closing update before it read it) is handled as in ADR-016: look once, refused means lost.
+- **The protocol log checks it.** A dispatch that names a winner counts as closed; it must name the agent of the signed assignment (anomaly `wrongWinner`).
+- **Each state change makes only the writes it adds** (`TaskRecord.written`): the task space and its requester once, the assignment and the winner's membership once, the dispatches named once and deleted once. A restart publishes a running task in full again, as before (ADR-007).
+
+### Consequences
+
+- The losing agents' looks at the task space are gone: per task about two signed calls for each agent that accepted and lost.
+- One more write per dispatch of an assigned task (the closing update); the delete moves to the task's end, so a closed dispatch stays in its feed while the task runs.
+- **Every agent that reads the feed learns which agent won each task**, agents of other operators too; still nothing about the requester. Accepted for the demo. Later, the DID can give way to a tag only the winner recognises: for example an HMAC of the task ID under a secret the coordinator shares with each agent at enrollment (or derives by key agreement with the agent's key). Agents would compare the tag with their own, and could not tell who else won or link one task's winner to another's.
+- Repeated writes of earlier states are gone: at 200/150, about four calls per request to the coordinator's PDS (`createSpace` that failed as existing, `putMembers`).

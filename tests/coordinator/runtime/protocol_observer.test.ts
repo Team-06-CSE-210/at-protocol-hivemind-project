@@ -328,6 +328,44 @@ test("flags an agent assigned to two active tasks once the grace period passed",
 	);
 });
 
+// ADR-018: assigned, the coordinator closes the dispatch by naming the winner and deletes it once
+// the task ended
+test("a dispatch closed by naming the winner counts as closed, and must name the agent of the assignment", async (t) => {
+	const world = await observedWorld();
+	t.after(() => world.observer.stop());
+	await world.spaces.setUpFeedSpace(DOWNTOWN_FEED);
+	await world
+		.gatewayOf(FEED_OWNER)
+		.putRecord(
+			hivemind.feed.declaration.$nsid,
+			"downtown",
+			feedDeclaration() as unknown as TypedObject,
+		);
+	await world.settle();
+	// The task goes to `agent`; its dispatch names `named`
+	const award = async (taskId: TaskId, agent: Did, named: Did) => {
+		await openTask(world, taskId);
+		await answer(world, agent, taskId);
+		await world.settle(5);
+		await world.spaces.assign(taskId, assignment(taskId, agent));
+		await world.spaces.writeDispatch(DOWNTOWN_FEED, {
+			...dispatchFor(taskId, 30_000),
+			assignedAgent: named,
+		});
+		await world.spaces.writeTaskState(taskId, state("assigned", agent));
+	};
+	await award(taskIdFor("named"), TAXI_ONE, TAXI_ONE);
+	await world.settle(GRACE_MS);
+	assert.deepEqual(world.anomalies(), []);
+
+	await award(taskIdFor("misnamed"), TAXI_TWO, TAXI_ONE);
+	await world.settle(GRACE_MS);
+	assert.deepEqual(
+		world.anomalies().map(({ rule }) => rule),
+		["wrongWinner"],
+	);
+});
+
 test("flags a dispatch left open, a late offer and an invalid record", async (t) => {
 	const world = await observedWorld();
 	t.after(() => world.observer.stop());

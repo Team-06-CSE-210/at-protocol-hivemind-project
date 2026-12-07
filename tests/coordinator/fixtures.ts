@@ -283,17 +283,25 @@ export class FakeSpaceService implements SpaceService {
 	async assign(taskId: TaskId, assignment: Assignment): Promise<void> {
 		this.failIfAsked("assign");
 		this.assignments.set(taskId, assignment);
-		this.dispatchOpenAtAssign.set(
-			taskId,
-			[...this.dispatches.keys()].some((key) => key.endsWith(` ${taskId}`)),
+		this.dispatchOpenAtAssign.set(taskId, this.hasOpenDispatch(taskId));
+	}
+
+	// Whether any dispatch of the task is open: written, and not closed by naming a winner
+	// (ADR-018)
+	hasOpenDispatch(taskId: TaskId): boolean {
+		return [...this.dispatches].some(
+			([key, dispatch]) =>
+				key.endsWith(` ${taskId}`) && dispatch.assignedAgent === undefined,
 		);
 	}
 
-	// Whether any dispatch of the task is open
-	hasOpenDispatch(taskId: TaskId): boolean {
-		return [...this.dispatches.keys()].some((key) =>
-			key.endsWith(` ${taskId}`),
-		);
+	// The winners the task's dispatches name, one per dispatch closed that way
+	winnersNamed(taskId: TaskId): Did[] {
+		return [...this.dispatches]
+			.filter(([key]) => key.endsWith(` ${taskId}`))
+			.flatMap(([, dispatch]) =>
+				dispatch.assignedAgent === undefined ? [] : [dispatch.assignedAgent],
+			);
 	}
 
 	async watchTaskSpace(
@@ -328,7 +336,11 @@ export class FakeSpaceService implements SpaceService {
 		return release;
 	}
 
+	// How often each method was called, failed calls included
+	readonly calls = new Map<keyof SpaceService, number>();
+
 	private failIfAsked(method: keyof SpaceService): void {
+		this.calls.set(method, (this.calls.get(method) ?? 0) + 1);
 		const remaining = this.failures.get(method) ?? 0;
 		if (remaining > 0) {
 			this.failures.set(method, remaining - 1);

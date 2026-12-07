@@ -128,11 +128,14 @@ won another task meanwhile declines instead. A behavior without `onRefine` answe
 from a router without `self`, is refused like an invalid accept: reported through `onError`, not
 written.
 
-Once every dispatch of a task is deleted and no decision or write is running, the router forgets
-the task, so a long-running agent keeps state only for open dispatches (`trackedTasks` counts
-them). A deleted dispatch does not come back, and a withdrawal after collection changes nothing.
-`onClosed` reports that point with what the intake may hold from the agent (an accept, a decline,
-or nothing), and `AgentAssignmentRunner.closed` checks an accepted task there for a win.
+A dispatch closes when the coordinator deletes it or names the agent the task went to
+(`assignedAgent`, ADR-018). Once every dispatch of a task is closed and no decision or write is
+running, the router forgets the task, so a long-running agent keeps state only for open dispatches
+(`trackedTasks` counts them). A closed dispatch does not open again (the delete that follows a
+named winner, or a replay of the closed record, changes nothing), and a withdrawal after
+collection changes nothing. `onClosed` reports that point with what the intake may hold from the
+agent (an accept, a decline, or nothing) and the winner if a dispatch named one, and
+`AgentAssignmentRunner.closed` decides there whether the agent won.
 
 Accepts need a payload that the task type's module accepts for the dispatch (`moduleForPayload`,
 then `parseOffer` against the dispatch's payload; coarsening keeps what that check reads). The
@@ -171,15 +174,17 @@ default it is a `DidAttestationVerifier` that resolves DID documents on the netw
 (`IdResolver` with a `MemoryCache`); a local network with made-up DIDs passes its own, as the
 tests do. `stop()` stops both and waits for an assignment being carried out.
 
-Once a task the agent accepted closes, the runner opens its task space. Access means the agent won;
-a refusal (`SpaceAccessDeniedError`) means it lost, and `onLost` is called (`task_lifecycle.md`,
-Who learns what). The coordinator deletes the dispatches before it adds the winner to the task
-space: in auto mode right away, in choose mode once the requester selects, within the
-coordinator's selection window (60 s by default), and it tries a failed write again after 1 s,
-doubling up to 1 min (ADR-007). A refusal is therefore tried again, waiting 1 s, doubling up to 8 s,
-for an access window of two minutes by default (`AssignmentConfig`), before it counts. A task the
-agent declined cannot be won: it counts as lost as soon as it closes, without a look at its task
-space. Access can come before the assignment record, which the runner then waits for.
+Once a task the agent accepted closes, the runner decides (`task_lifecycle.md`, Who learns what).
+A dispatch that named another agent as the winner means the agent lost: `onLost` is called without
+a look at the task space (ADR-018). One that named this agent means it won, and the runner opens
+the task space, which the coordinator let it into before it closed the dispatch. Without a named
+winner (dispatches deleted by a coordinator before ADR-018, or a closing update the feed replaced
+before the agent read it) the runner opens the task space once: access means the agent won, a
+refusal (`SpaceAccessDeniedError`) that it lost (ADR-016). Only a failure to reach the space host
+is tried again, waiting 1 s, doubling up to 8 s, for an access window of two minutes by default
+(`AssignmentConfig`). A task the agent declined cannot be won: it counts as lost as soon as it
+closes, without a look at its task space. Access can come before the assignment record, which the
+runner then waits for.
 
 Only an assignment record written by the coordinator is taken, once per task. The runner acts on it
 only if its attestation verifies against a trusted coordinator, it names this agent and this task,
