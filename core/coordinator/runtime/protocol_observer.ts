@@ -378,22 +378,34 @@ export class ProtocolObserver {
 	}
 
 	// An answer: the first one counts as a step; one written at or after respondBy is late,
-	// unless the agent was asked for a precise offer and answered before the refinement's respondBy
+	// unless the agent was asked for a precise offer and answered before the refinement's
+	// respondBy. The dispatch that asks comes through a feed space, which syncs apart from the
+	// offer intake: an answer late by respondBy from an agent not known to be asked is judged
+	// again after the grace period
 	private offer(task: ObservedTask, agent: Did, writtenAt: string | undefined) {
 		this.milestone(task, "firstAnswer");
 		const answeredAt =
 			writtenAt === undefined ? this.nowMs() : Date.parse(writtenAt);
-		const deadline =
-			task.refine?.agents.has(agent) === true
-				? task.refine.respondBy
-				: task.respondBy;
-		if (deadline !== undefined && answeredAt >= deadline) {
-			this.anomaly(
-				"lateOffer",
-				`answer ${answeredAt - deadline} ms after respondBy; the coordinator ignores it`,
-				{ author: agent, taskId: task.taskId },
-			);
+		const judge = () => {
+			const deadline =
+				task.refine?.agents.has(agent) === true
+					? task.refine.respondBy
+					: task.respondBy;
+			if (deadline !== undefined && answeredAt >= deadline) {
+				this.anomaly(
+					"lateOffer",
+					`answer ${answeredAt - deadline} ms after respondBy; the coordinator ignores it`,
+					{ author: agent, taskId: task.taskId },
+				);
+			}
+		};
+		const lateByRespondBy =
+			task.respondBy !== undefined && answeredAt >= task.respondBy;
+		if (lateByRespondBy && task.refine?.agents.has(agent) !== true) {
+			this.after(this.config.crossSpaceGraceMs, judge);
+			return;
 		}
+		judge();
 	}
 
 	// The task's phase. An end phase is final: only the same phase may be written again.
