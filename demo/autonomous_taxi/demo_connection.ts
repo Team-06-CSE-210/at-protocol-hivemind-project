@@ -81,6 +81,9 @@ export interface DemoConnection {
 	// Wait between two looks at a space that refuses for now (a feed space being created, a task
 	// space before the assignment)
 	retryMs: number;
+	// The coordinator's assignment rounds (ADR-012): its tasks.assignmentIntervalMs; 0 without
+	// rounds. In memory the demo's own, on a PDS the deployment config's
+	assignmentIntervalMs: number;
 	// Wait until the coordinator has indexed a declared feed, as far as this side can see it;
 	// rejects with a DemoSetupError once that takes longer than the observer tries a space
 	whenFeedIndexed(feed: AtUri): Promise<void>;
@@ -152,6 +155,7 @@ export async function connectInMemory(
 		}),
 		observing: true,
 		retryMs: config.accessRetryMs,
+		assignmentIntervalMs: config.assignmentIntervalMs,
 		// Firehose deliveries arrive on a later turn of the event loop; then the observer follows
 		// the feed space, so a ride started right away is observed from its first dispatch
 		whenFeedIndexed: async (feed) => {
@@ -318,6 +322,7 @@ export async function connectToPds(
 		}),
 		observing: observer !== undefined,
 		retryMs: config.networkRetryMs,
+		assignmentIntervalMs: target.configs.tasks.assignmentIntervalMs,
 		// Only the observer can see the feed space; without it the taxis try their feeds again.
 		// The observer follows a feed once it sees the declaration on the firehose, which it might
 		// miss, so the wait is bounded like the observer's own tries at a space

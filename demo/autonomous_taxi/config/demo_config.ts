@@ -36,9 +36,10 @@ export interface DemoConfig {
 	// the end of a request no taxi took and the next request
 	readonly waitRetryMs: number;
 	// The coordinator's assignment rounds (ADR-012): every this many real milliseconds, at the
-	// multiples of it since 1970. In memory the demo's coordinator runs with it; on a PDS it has to
-	// match the coordinator's tasks.assignmentIntervalMs. A new time scale takes effect at the
-	// next round, so the offers of one round all count in the same simulated seconds
+	// multiples of it since 1970. In memory the demo's coordinator runs with it; on a PDS the
+	// demo takes the coordinator's tasks.assignmentIntervalMs from the deployment config instead. A
+	// new time scale takes effect at the next round, so the offers of one round all count in the
+	// same simulated seconds
 	readonly assignmentIntervalMs: number;
 	// Wait between a taxi's looks at the task space of a task it accepted (AssignmentConfig);
 	// short, so the winner starts soon on the in-memory network

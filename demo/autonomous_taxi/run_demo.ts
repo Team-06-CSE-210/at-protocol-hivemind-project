@@ -556,10 +556,11 @@ async function main(): Promise<void> {
 				.then(suggestRoadside)
 				.catch((error) => console.error("The ride failed:", error));
 		},
-		// The coordinator's rounds run at the multiples of the interval since 1970 (ADR-012)
+		// The coordinator's rounds run at the multiples of its interval since 1970 (ADR-012); on a
+		// PDS that is the deployment config's. Without rounds a new speed applies at once
 		nextRoundAt: () =>
-			config.assignmentIntervalMs > 0
-				? nextRoundAt(new Date(), config.assignmentIntervalMs)
+			connection.assignmentIntervalMs > 0
+				? nextRoundAt(new Date(), connection.assignmentIntervalMs)
 				: new Date(),
 		schedule: (key: string, at: Date, run: () => void) => {
 			clearTimeout(scheduled.get(key));
