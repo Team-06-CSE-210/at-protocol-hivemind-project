@@ -12,7 +12,9 @@ import path from "node:path";
 // Constants
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-const ROLES = ["pds", "coordinator", "demo"] as const;
+// The processes: the PDS, the demo's own PDS where there is one (LOAD_DEMO_PDS), the
+// coordinator, and the driver
+const ROLES = ["pds", "demopds", "coordinator", "demo"] as const;
 // CPU samples count from this long after the setup, when the riders ask for rides
 const SETTLE_SECONDS = 10;
 // Methods and functions listed, the busiest
@@ -157,11 +159,12 @@ function summarize(folder: string, withProfile: boolean): RunSummary {
 		callsPerMinute: 0,
 		methods: {},
 	};
-	// Calls of the coordinator and the driver; the PDS's own (to its PLC) are left out
+	// Calls of the coordinator and the driver; the PDSes' own (to the PLC, to each other) are left
+	// out
 	const methods = new Map<string, [number, number, number]>();
 	const meterFolder = path.join(folder, "meter");
 	for (const file of existsSync(meterFolder) ? readdirSync(meterFolder) : []) {
-		if (file.startsWith("pds")) {
+		if (file.startsWith("pds") || file.startsWith("demopds")) {
 			continue;
 		}
 		const { counts } = JSON.parse(
@@ -224,22 +227,24 @@ function cpuOf(
 			return { t: Number(t), role, cores: Number(cores), rss: Number(rss) };
 		});
 	return Object.fromEntries(
-		ROLES.map((role) => {
-			const own = rows.filter((row) => row.role === role);
-			const running = own.filter(({ t }) => t > fromSecond && t <= toSecond);
-			const cores = running.map((row) => row.cores);
-			return [
-				role,
-				{
-					cores: round2(
-						cores.reduce((sum, value) => sum + value, 0) /
-							Math.max(cores.length, 1),
-					),
-					peakCores: round2(Math.max(0, ...cores)),
-					rssMb: Math.max(0, ...own.map((row) => row.rss)),
-				},
-			];
-		}),
+		ROLES.filter((role) => rows.some((row) => row.role === role)).map(
+			(role) => {
+				const own = rows.filter((row) => row.role === role);
+				const running = own.filter(({ t }) => t > fromSecond && t <= toSecond);
+				const cores = running.map((row) => row.cores);
+				return [
+					role,
+					{
+						cores: round2(
+							cores.reduce((sum, value) => sum + value, 0) /
+								Math.max(cores.length, 1),
+						),
+						peakCores: round2(Math.max(0, ...cores)),
+						rssMb: Math.max(0, ...own.map((row) => row.rss)),
+					},
+				];
+			},
+		),
 	);
 }
 

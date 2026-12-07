@@ -421,3 +421,25 @@ Also, every state change of a task repeated every write of the earlier ones: the
 - One more write per dispatch of an assigned task (the closing update); the delete moves to the task's end, so a closed dispatch stays in its feed while the task runs.
 - **Every agent that reads the feed learns which agent won each task**, agents of other operators too; still nothing about the requester. Accepted for the demo. Later, the DID can give way to a tag only the winner recognises: for example an HMAC of the task ID under a secret the coordinator shares with each agent at enrollment (or derives by key agreement with the agent's key). Agents would compare the tag with their own, and could not tell who else won or link one task's winner to another's.
 - Repeated writes of earlier states are gone: at 200/150, about four calls per request to the coordinator's PDS (`createSpace` that failed as existing, `putMembers`).
+
+## ADR-019: The demo's accounts on a PDS of their own
+
+Date: 2026-12-07. Status: proposed (perf/demo-at-scale).
+
+### Context
+
+A PDS is one Node process and uses one core. In the demo deployment every account lives on one PDS: the coordinator, whose spaces it hosts, and the demo's zone owners, operators, taxis and riders. The load test (`docs/Load_Test.md`) found that PDS at its one core with 100 taxis and 75 riders on a machine whose cores are about three times faster than the demo server's, while the server's other cores stayed mostly idle. Most of its work is per account: each write to a space is stored, MAC'd and signed by the writer's PDS, each read of a writer's records is answered by the writer's PDS, and each delegation token comes from the account's own PDS. Only the authorizations, the space's writer list and the coordinator's own records stay with the space host.
+
+### Decision
+
+- **Optionally, a second PDS for the demo's accounts.** The demo's config names it (`demo.pdsUrl` in the deployment's `hivemind.json`; locally `run_demo.ts --network local --demo-pds`), and the demo creates and logs in to its accounts there. The coordinator, its account and its spaces stay on the first PDS.
+- **The coordinator follows both firehoses.** Feed declarations and agent profiles are public records of the demo's accounts; without a relay, the coordinator follows the second PDS's firehose besides the first (`runtime.moreFirehoseUrls`; the gateway's `firehoseService` takes several), as does the demo's protocol log.
+- **Off by default.** In the deployment the second PDS is a compose profile (`demo-pds`), its secrets an optional file (`demo-pds.env`) and its Caddy site a file to copy (`sites/demo-pds.caddy.example`; the Caddyfile imports `sites/*.caddy`, and a glob without matches is no error). A deploy without them runs one PDS as before. Locally, `start_local.ts --demo-pds` runs the second PDS in the same process, `--demo-pds-only` in a process of its own.
+
+### Consequences
+
+- Two cores for the PDS work instead of one; the space host's share (authorizations, writer lists, the coordinator's own writes) stays on the first.
+- One more service to run, back up and keep on the same beta (ADR-015): its own data folder, secrets, host name and invite codes.
+- The demo's accounts are created anew on the second PDS; those on the first stay unused.
+- Cross-PDS spaces are what the Spaces beta is built for, and the demo now uses them: a writer on one PDS in a space hosted by another.
+- The demo's handles on the second PDS are not resolvable from outside (no wildcard certificates); the demo resolves them on the PDS itself, and everything else uses DIDs.

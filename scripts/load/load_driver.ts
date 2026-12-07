@@ -207,11 +207,17 @@ async function main(): Promise<void> {
 	const connection: DemoConnection =
 		NETWORK === "memory"
 			? await connectInMemory(config, { onProtocolLog, onError })
-			: await connectToPds(await pdsTargetOf(NETWORK), config, {
-					onProtocolLog,
-					onError,
-					onNote: (note) => console.error(note),
-				});
+			: await connectToPds(
+					await pdsTargetOf(NETWORK, {
+						demoPds: process.argv.includes("--demo-pds"),
+					}),
+					config,
+					{
+						onProtocolLog,
+						onError,
+						onNote: (note) => console.error(note),
+					},
+				);
 	world = await startDemoNetwork(
 		connection,
 		fleet,

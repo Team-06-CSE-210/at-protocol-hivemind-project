@@ -756,10 +756,14 @@ async function connect(
 	if (network === "memory") {
 		return connectInMemory(config, hooks);
 	}
-	const target = await pdsTargetOf(network);
+	// --demo-pds: on the local network, the demo's accounts on the second local PDS (ADR-019);
+	// a deployment's config names its demo PDS itself (demo.pdsUrl)
+	const target = await pdsTargetOf(network, {
+		demoPds: process.argv.includes("--demo-pds"),
+	});
 	const spaceNotifyUrl = argumentAfter("--space-notify-url");
 	console.log(
-		`On ${target.configs.identity.pdsUrl}, coordinator ${target.configs.identity.accountIdentifier}`,
+		`On ${target.configs.identity.pdsUrl}, coordinator ${target.configs.identity.accountIdentifier}${target.accountsPdsUrl === undefined ? "" : `; the demo's accounts on ${target.accountsPdsUrl}`}`,
 	);
 	return connectToPds(
 		spaceNotifyUrl === undefined ? target : { ...target, spaceNotifyUrl },

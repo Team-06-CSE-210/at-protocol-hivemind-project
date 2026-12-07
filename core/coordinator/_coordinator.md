@@ -33,7 +33,7 @@ The secrets always come from the environment (Secrets, below); `npm run coordina
 | `identity_config.ts` | account, PDS, PLC directory, did:web domain, service and key fragments |
 | `tasks_config.ts` | answer-window bounds, the selection window, the assigned agent's start window (ADR-010), the interval of assignment rounds (`assignmentIntervalMs`, 10 s; 0 for none; ADR-012) and the shortest answer window in rounds (`minAnswerWindowRounds`, 1.5), the pre-filter (ADR-017: `candidatesPerTask` 20, `searchBatches` 3, `searchGrowthFactor` 2, `candidateBudgetPerMinute` 1,200, `minCandidatesPerTask` 10, `statusMaxAgeMs` 10 min; per task type where set) and the retry delays for failed writes (`library/task_rules.ts`) |
 | `billing_config.ts` | pricing (`library/billing_rules.ts`), and whether operators wait for a payment before they are active (`paymentRequired`; false without the payment service) |
-| `runtime_config.ts` | how spaces are followed (`followSpaces`: push or poll, ADR-016), the notification URL, resync and poll intervals, firehose, XRPC port |
+| `runtime_config.ts` | how spaces are followed (`followSpaces`: push or poll, ADR-016), the notification URL, resync and poll intervals, firehose (and those of further PDSes no relay gathers, `moreFirehoseUrls`, ADR-019), XRPC port |
 | `data_config.ts` | database file |
 
 `identity_config.ts`, `runtime_config.ts` and `data_config.ts` also hold the local values (`LOCAL_*_CONFIG`) that `--local` uses.

@@ -9,6 +9,9 @@
 #   HIVEMIND_ATTESTATION_KEY=$(node dist/scripts/generate_attestation_key.js 2>/dev/null) \
 #     scripts/load/run_pds.sh <label> <taxis> <riders> <seconds> [pause seconds, default 30]
 #
+# LOAD_DEMO_PDS=1 puts the taxis and riders on a second PDS in a process of its own, as on a
+# server with a demo PDS (ADR-019).
+#
 # Output in $LOAD_OUT/<label> (default dist/load/<label>). REPO and LOAD_DIST point it at another
 # checkout and its build, to measure an earlier version with the same steps.
 set -uo pipefail
@@ -39,8 +42,13 @@ profile() {
 # The coordinator polls as often as on the server, where it is not on the same machine as the PDS
 # (only where it cannot follow a space by push: runtime_config.ts)
 # LOAD_TASKS sets the coordinator's task settings for a run, as JSON ('{"candidatesPerTask": 10}')
+DEMO_PDS=${LOAD_DEMO_PDS:-0}
+MORE_FIREHOSES="[]"
+if [ "$DEMO_PDS" = 1 ]; then
+	MORE_FIREHOSES='["ws://localhost:2584"]'
+fi
 cat >"$OUT/coordinator.json" <<EOF
-{ "runtime": { "spacePollIntervalMs": 2000 }, "tasks": ${LOAD_TASKS:-{\}} }
+{ "runtime": { "spacePollIntervalMs": 2000, "moreFirehoseUrls": $MORE_FIREHOSES }, "tasks": ${LOAD_TASKS:-{\}} }
 EOF
 
 # 1. The PDS and the coordinator, each once it is ready
@@ -48,6 +56,14 @@ EOF
 FETCH_METER_ROLE=pds node "${METER[@]}" $(profile pds) "$DIST/core/hivemind_pds/start_local.js" >"$OUT/pds.log" 2>&1 &
 PDS=$!
 for _ in $(seq 120); do grep -q "Next:" "$OUT/pds.log" && break; sleep 1; done
+DEMO_FLAG=()
+if [ "$DEMO_PDS" = 1 ]; then
+	# shellcheck disable=SC2046
+	FETCH_METER_ROLE=demopds node "${METER[@]}" $(profile demopds) "$DIST/core/hivemind_pds/start_local.js" --demo-pds-only >"$OUT/demo-pds.log" 2>&1 &
+	DEMOPDS=$!
+	for _ in $(seq 120); do grep -q "Next:" "$OUT/demo-pds.log" && break; sleep 1; done
+	DEMO_FLAG=(--demo-pds)
+fi
 # shellcheck disable=SC2046
 FETCH_METER_ROLE=coordinator node "${METER[@]}" $(profile coordinator) "$DIST/core/coordinator/main.js" --local --config "$OUT/coordinator.json" >"$OUT/coordinator.log" 2>&1 &
 COORDINATOR=$!
@@ -56,7 +72,7 @@ for _ in $(seq 120); do grep -q "listening" "$OUT/coordinator.log" && break; sle
 # 2. The driver: sets up the taxis and riders, runs for the seconds given, writes result.json
 # shellcheck disable=SC2046
 FETCH_METER_ROLE=demo node "${METER[@]}" $(profile demo) "$DIST/scripts/load/load_driver.js" \
-	--network local --taxis "$TAXIS" --riders "$RIDERS" --seconds "$RUN_SECONDS" --think "$PAUSE" \
+	--network local "${DEMO_FLAG[@]}" --taxis "$TAXIS" --riders "$RIDERS" --seconds "$RUN_SECONDS" --think "$PAUSE" \
 	--label "$LABEL" --out "$OUT/result.json" >"$OUT/demo.log" 2>"$OUT/demo.err" &
 DRIVER=$!
 
@@ -72,10 +88,10 @@ sample() {
 	while kill -0 "$DRIVER" 2>/dev/null; do
 		sleep 5
 		now=$(date +%s.%N)
-		for entry in "pds:$PDS" "coordinator:$COORDINATOR" "demo:$DRIVER"; do
+		for entry in "pds:$PDS" "demopds:${DEMOPDS:-}" "coordinator:$COORDINATOR" "demo:$DRIVER"; do
 			role=${entry%%:*}
 			pid=${entry#*:}
-			[ -r "/proc/$pid/stat" ] || continue
+			[ -n "$pid" ] && [ -r "/proc/$pid/stat" ] || continue
 			# Fields after the command name: utime and stime are the 12th and 13th, rss the 22nd
 			read -r ticks rss < <(sed 's/^.*) //' "/proc/$pid/stat" | awk '{print $12 + $13, $22}')
 			if [ -n "${last_ticks[$role]:-}" ]; then
@@ -102,5 +118,6 @@ stop() {
 	kill "$1" 2>/dev/null
 }
 stop "$COORDINATOR"
+[ -n "${DEMOPDS:-}" ] && stop "$DEMOPDS"
 stop "$PDS"
 echo "results in $OUT"

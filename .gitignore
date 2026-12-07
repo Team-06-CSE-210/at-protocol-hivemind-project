@@ -55,6 +55,8 @@ deploy/pds.env
 deploy/coordinator.env
 deploy/hivemind.json
 deploy/demo.env
+deploy/demo-pds.env
 deploy/demo-access.txt
 deploy/data/
 deploy/backup/
+deploy/sites/*.caddy

@@ -27,3 +27,8 @@ export const DEFAULT_PDS_CONFIG: PdsConfig = {
 	version: "0.6.4",
 	adminPasswordVariable: "PDS_ADMIN_PASSWORD",
 };
+
+// The local demo PDS beside the local Hivemind PDS (start_local.ts --demo-pds), for the demo's
+// accounts (ADR-019): its port, and the domain of its accounts' handles (dev-env's second PDS)
+export const LOCAL_DEMO_PDS_PORT = 2_584;
+export const LOCAL_DEMO_HANDLE_DOMAIN = "test2";

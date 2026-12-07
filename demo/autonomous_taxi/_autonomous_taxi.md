@@ -47,7 +47,8 @@ A request goes to every zone that serves rides and covers the pickup, so the fir
 | --- | --- |
 | `--network memory` | The default: everything in this process, on the in-memory network |
 | `--network local` | The local PDS (`npm run pds:local`) and the coordinator started with `npm run coordinator -- --local` (README, steps 5 to 7) |
-| `--network <file>` | A deployed PDS and coordinator, from the deployment's config file (`deploy/hivemind.json`, `deploy/_deploy.md`) |
+| `--network <file>` | A deployed PDS and coordinator, from the deployment's config file (`deploy/hivemind.json`, `deploy/_deploy.md`); its `demo.pdsUrl`, if set, is the PDS the demo's accounts live on (ADR-019) |
+| `--demo-pds` | With `--network local`: the demo's accounts on the second local PDS (`npm run pds:local -- --demo-pds`, handles under `.test2`), and the coordinator following its firehose too (its config's `runtime.moreFirehoseUrls`: `["ws://localhost:2584"]`) |
 | `--headless` | Runs the scenario's ride at once, without the page, and ends with it: exit code 0 if the ride completed and the protocol log shows no anomaly, 2 if it completed but the protocol log was off or did not show the ride's end in time, 1 otherwise |
 | `--log <file>` | Appends the protocol log to the file as JSON lines, records included (default: `DemoConfig.protocolLogFile`, none) |
 | `--taxis <n>` | Runs n taxis: the fleet's own vehicles, then copies of them spread over their operators' public zones (`simulation/scaled_fleet.ts`; `hivemind-5`, "Hivemind Taxi 5", plate `HM-005`, …). Not with `--headless` |

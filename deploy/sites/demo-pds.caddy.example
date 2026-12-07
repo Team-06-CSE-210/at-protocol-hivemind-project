@@ -1,0 +1,6 @@
+# The demo's own PDS (ADR-019; deploy/_deploy.md, A PDS for the demo's accounts). Copy this file to
+# demo-pds.caddy in this folder to serve it; the Caddyfile imports every sites/*.caddy file. Its
+# accounts' handles get no certificates: the demo resolves them on the PDS itself
+{$DEMO_PDS_HOSTNAME} {
+	reverse_proxy demo-pds:2583
+}

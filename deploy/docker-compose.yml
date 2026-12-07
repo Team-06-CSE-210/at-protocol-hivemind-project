@@ -18,8 +18,12 @@ services:
       DEMO_HOSTNAME: ${DEMO_HOSTNAME:?set DEMO_HOSTNAME in deploy/.env}
       DEMO_USER: ${DEMO_USER:?set DEMO_USER in deploy/.env}
       DEMO_PASSWORD_HASH: ${DEMO_PASSWORD_HASH:?set DEMO_PASSWORD_HASH in deploy/.env}
+      # The demo's own PDS, if it has one (sites/demo-pds.caddy)
+      DEMO_PDS_HOSTNAME: ${DEMO_PDS_HOSTNAME:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Further sites, each a sites/*.caddy file; none by default
+      - ./sites:/etc/caddy/sites:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on:
@@ -42,6 +46,27 @@ services:
       PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
     volumes:
       - ./data/pds:/pds
+
+  # Optional: the demo's own PDS for its taxis, riders, operators and zone owners (ADR-019), so
+  # their writes and the reads of them run on a second core. Started only with the demo-pds
+  # profile (COMPOSE_PROFILES=demo-pds in deploy/.env); its secrets are in demo-pds.env, which
+  # may be missing while the profile is off (deploy/_deploy.md, A PDS for the demo's accounts)
+  demo-pds:
+    profiles: [demo-pds]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.pds
+    restart: unless-stopped
+    env_file:
+      - path: ./demo-pds.env
+        required: false
+    environment:
+      PDS_HOSTNAME: ${DEMO_PDS_HOSTNAME:-}
+      PDS_PORT: "2583"
+      PDS_DATA_DIRECTORY: /pds
+      PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
+    volumes:
+      - ./data/demo-pds:/pds
 
   # The coordinator (main.js) with the deployment's config; its secrets are in coordinator.env.
   # It logs in to the PDS through its public URL, so it starts again until the PDS answers

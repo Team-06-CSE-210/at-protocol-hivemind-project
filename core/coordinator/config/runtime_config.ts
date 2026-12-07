@@ -14,6 +14,10 @@ export interface RuntimeConfig {
 	readonly spacePollIntervalMs: number;
 	// WebSocket URL of the relay (or PDS) whose firehose feeds the public-record index
 	readonly firehoseUrl: string;
+	// Firehoses of further PDSes whose accounts publish records the index needs (feed
+	// declarations, agent profiles), where no relay gathers them: the demo's own PDS for its
+	// taxis and riders (ADR-019). None by default
+	readonly moreFirehoseUrls?: readonly string[];
 	// Port of the coordinator's XRPC server
 	readonly xrpcPort: number;
 	// With push: the URL the space host calls; without one, identity.serviceUrl (the XRPC server)

@@ -81,8 +81,9 @@ export interface PdsGatewayOptions {
 	agent: Agent;
 	// Resolves DIDs to DID documents (PLC directory, did:web)
 	didResolver: IdResolver;
-	// WebSocket URL of a relay or PDS, for watchPublic, e.g. wss://bsky.network
-	firehoseService?: string;
+	// WebSocket URL of a relay or PDS, for watchPublic, e.g. wss://bsky.network; several where no
+	// relay gathers the PDSes whose records matter (a demo with a PDS of its own, ADR-019)
+	firehoseService?: string | readonly string[];
 	// Lets a watch resume after a restart; without one every watch replays the whole space.
 	// Not used with sync, which has its own
 	revisionStore?: RevisionStore;
@@ -450,16 +451,33 @@ export class PdsGateway implements AtprotoGateway, SpaceReader {
 	// Public records and procedures
 	// * * * * * * * * * * * * * * * * * *
 
-	// Live only: a firehose subscription without a cursor delivers new events, no backfill
+	// Live only: a firehose subscription without a cursor delivers new events, no backfill. One
+	// subscription per firehose service, their events merged
 	async watchPublic(
 		collections: Nsid[],
 		onChange: (change: RecordChange) => void,
 	): Promise<() => void> {
-		if (!this.options.firehoseService) {
+		const services = [this.options.firehoseService ?? []].flat();
+		if (services.length === 0) {
 			throw new Error("watchPublic needs the firehoseService option");
 		}
+		const stops = services.map((service) =>
+			this.watchFirehose(service, collections, onChange),
+		);
+		return () => {
+			for (const stop of stops) {
+				stop();
+			}
+		};
+	}
+
+	private watchFirehose(
+		service: string,
+		collections: Nsid[],
+		onChange: (change: RecordChange) => void,
+	): () => void {
 		const firehose = new Firehose({
-			service: this.options.firehoseService,
+			service,
 			idResolver: this.didResolver,
 			filterCollections: collections,
 			handleEvent: (event) => {

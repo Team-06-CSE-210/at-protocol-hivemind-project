@@ -167,7 +167,7 @@ const OPTIONAL_SETTINGS: Readonly<
 	Record<string, Readonly<Record<string, string>>>
 > = {
 	observer: { logFile: "string" },
-	runtime: { spaceNotifyUrl: "string" },
+	runtime: { spaceNotifyUrl: "string", moreFirehoseUrls: "object" },
 	tasks: {
 		refinementBudgetsPerMinute: "object",
 		candidatesPerTaskType: "object",
@@ -189,6 +189,16 @@ const VALUE_CHECKS: Readonly<
 				: 'must be "push" or "poll"',
 		spaceNotifyUrl: (value) =>
 			URL.canParse(value as string) ? undefined : "must be a URL",
+		moreFirehoseUrls: (value) =>
+			Array.isArray(value) &&
+			value.every(
+				(url) =>
+					typeof url === "string" &&
+					URL.canParse(url) &&
+					/^wss?:$/.test(new URL(url).protocol),
+			)
+				? undefined
+				: "must list ws:// or wss:// URLs",
 	},
 	tasks: {
 		// Budgets per task type NSID (TasksConfig.refinementBudgetsPerMinute)
@@ -568,7 +578,7 @@ export async function startNetworkCoordinator(
 	const gateway = new PdsGateway({
 		agent,
 		didResolver,
-		firehoseService: runtime.firehoseUrl,
+		firehoseService: firehosesOf(runtime),
 		revisionStore: stores.revisions,
 		...(sync === undefined ? {} : { sync }),
 		pollIntervalMs: runtime.spacePollIntervalMs,
@@ -626,7 +636,7 @@ export async function startNetworkCoordinator(
 				gateway: new PdsGateway({
 					agent,
 					didResolver,
-					firehoseService: runtime.firehoseUrl,
+					firehoseService: firehosesOf(runtime),
 					...(observerSync === undefined ? {} : { sync: observerSync }),
 					pollIntervalMs: runtime.spacePollIntervalMs,
 					onError: (error) => console.error(error),
@@ -762,6 +772,12 @@ export async function startInMemoryCoordinator(
 			await running.stop();
 		},
 	};
+}
+
+// Every firehose the public-record index follows: the relay's (or the PDS's), and those of further
+// PDSes no relay gathers (RuntimeConfig.moreFirehoseUrls)
+export function firehosesOf(runtime: RuntimeConfig): string[] {
+	return [runtime.firehoseUrl, ...(runtime.moreFirehoseUrls ?? [])];
 }
 
 // Runs when started directly: node dist/core/coordinator/main.js
