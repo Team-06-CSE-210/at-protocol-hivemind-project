@@ -21,7 +21,7 @@ import {
 	type TaxiFleetConfig,
 } from "./simulation/taxi_behavior.js";
 
-// The taxi demo's participants, onboarded in the order of README steps 8 to 10: the zone, the
+// The taxi demo's participants, onboarded in the order of README step 7 (items 2 to 4): the zone, the
 // operator and its taxis, the rider. Each has its own account and gateway and uses the SDK, so
 // the same steps run on the in-memory network and on a PDS; demo_connection.ts provides either
 // (AtprotoGateway, ADR-005). Each taxi is a HivemindAgent that verifies and carries out its
@@ -115,7 +115,7 @@ export async function startDemoNetwork(
 	const { coordinator } = connection;
 	names.set(coordinator, "Coordinator");
 
-	// 1. The zone (step 8): its owner declares it as a feed (K2); the coordinator indexes it from
+	// 1. The zone (step 7.2): its owner declares it as a feed (K2); the coordinator indexes it from
 	//    the firehose and creates its feed space
 	const zoneOwner = await connection.participant(ZONE_OWNER);
 	names.set(zoneOwner.did, "Zone owner");
@@ -129,7 +129,7 @@ export async function startDemoNetwork(
 	}).declareFeed(scenario.zone.rkey, declaration);
 	await connection.whenFeedIndexed(zoneUri);
 
-	// 2. The operator (step 9.1): active once its payment is recorded, or at once where the
+	// 2. The operator (step 7.3): active once its payment is recorded, or at once where the
 	//    coordinator runs without the payment service
 	const operator = await connection.participant(OPERATOR);
 	names.set(operator.did, scenario.operator.displayName);
@@ -158,7 +158,7 @@ export async function startDemoNetwork(
 		});
 	}
 
-	// 3. The taxis (steps 9.2 to 9.4): profile, enrollment by the operator, then the feeds. A taxi
+	// 3. The taxis (step 7.3): profile, enrollment by the operator, then the feeds. A taxi
 	//    looks at the task space of a task it accepted every retryMs, so the winner starts soon
 	const assignmentConfig: AssignmentConfig = {
 		...DEFAULT_ASSIGNMENT_CONFIG,
@@ -219,7 +219,7 @@ export async function startDemoNetwork(
 			taxis.push({ did: taxi.did, displayName: vehicle.displayName, behavior });
 		}
 
-		// 4. The rider (step 10): registers; the request follows when the ride starts
+		// 4. The rider (step 7.4): registers; the request follows when the ride starts
 		const rider = await connection.participant(RIDER);
 		names.set(rider.did, scenario.rider.displayName);
 		const client = new HivemindRequester({

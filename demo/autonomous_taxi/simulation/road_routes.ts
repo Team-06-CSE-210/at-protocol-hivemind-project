@@ -114,7 +114,8 @@ export function routeServiceOf(
 interface OsrmRoute {
 	// overview=full&geometries=geojson: every point of the whole route, [lon, lat]
 	coordinates: [number, number][];
-	// annotations=distance,duration: per stretch between two points of the geometry, by leg
+	// annotations=distance,duration: per stretch between two points of the geometry, by leg. The
+	// durations include the leg's turns (withTurns)
 	legs: { distance: number[]; duration: number[] }[];
 }
 
@@ -220,7 +221,10 @@ function parseOsrmRoute(body: unknown): OsrmRoute | undefined {
 		code?: unknown;
 		routes?: {
 			geometry?: { coordinates?: unknown };
-			legs?: { annotation?: { distance?: unknown; duration?: unknown } }[];
+			legs?: {
+				duration?: unknown;
+				annotation?: { distance?: unknown; duration?: unknown };
+			}[];
 		}[];
 	} | null;
 	const route = Array.isArray(answer?.routes) ? answer.routes[0] : undefined;
@@ -250,9 +254,21 @@ function parseOsrmRoute(body: unknown): OsrmRoute | undefined {
 		) {
 			return undefined;
 		}
-		legs.push({ distance, duration });
+		legs.push({ distance, duration: withTurns(duration, leg?.duration) });
 	}
 	return { coordinates: coordinates as [number, number][], legs };
+}
+
+// The stretches' seconds with the leg's turns in them. An annotation's durations leave out the
+// time spent turning, which the leg's duration includes (OSRM API: Annotation object), so
+// summed they read short. The difference is spread over the stretches in proportion to their
+// time. Kept as they are when the leg's duration is missing or adds nothing.
+function withTurns(stretchSeconds: number[], legSeconds: unknown): number[] {
+	const summed = stretchSeconds.reduce((sum, value) => sum + value, 0);
+	if (!isFiniteNumber(legSeconds) || summed <= 0 || legSeconds <= summed) {
+		return stretchSeconds;
+	}
+	return stretchSeconds.map((seconds) => (seconds * legSeconds) / summed);
 }
 
 // The legs of an OSRM route. Its geometry runs from the stops as snapped onto the road, so each

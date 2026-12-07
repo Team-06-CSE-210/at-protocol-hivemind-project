@@ -148,6 +148,8 @@ Press Ctrl+C in each terminal, starting with the map and the demo, then the coor
 | --- | --- |
 | payment service (`services/payment_service/`) | not built: in memory the demo records the operator's payment directly; on a PDS the coordinator runs with `billing.paymentRequired: false` |
 | rider app input | the request comes from `demo/autonomous_taxi/config/scenario.json`; the map shows the rider's app but takes no input |
+| feed owners' scoring weights | not built: feed declarations cannot carry weights yet, so every task is ranked with its task type's default criteria (`core/coordinator/library/scoring.ts`) |
+| operator admission | with `billing.paymentRequired: false` (the local PDS and the demo deployment), anyone who can reach the coordinator registers as an active operator and enrolls agents; payment is the only gate the design has |
 
 ## Keys and passwords
 

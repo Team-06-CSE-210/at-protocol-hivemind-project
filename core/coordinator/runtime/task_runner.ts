@@ -586,8 +586,10 @@ export class TaskRunner {
 		if (task?.state.phase !== "collecting") {
 			return;
 		}
-		// The dispatches are closed when the next phase is published
-		this.cancelTimer(taskId);
+		// The dispatches are closed when the next phase is published. The collection deadline stays
+		// armed until that phase is stored (commit re-arms or releases the timer): if storing fails
+		// after collection ended early, the deadline still ends it, and an offer that is tried again
+		// after respondBy cannot. If the deadline fires meanwhile, it finds the task moved on
 
 		// 1. Rank the accepted offers; option IDs follow their order of arrival
 		const module = this.moduleOf(task);
@@ -606,8 +608,8 @@ export class TaskRunner {
 			task.matchedFeeds.map(() => undefined),
 			module.defaultCriteria,
 		);
-		// A ranking that throws (invalid criteria or feature values) ends the task as failed. The
-		// collection timer is already cancelled, so the task would otherwise stay collecting forever.
+		// A ranking that throws (invalid criteria or feature values) ends the task as failed. It would
+		// throw again on every retry of the deadline, so the task would otherwise never end.
 		let ranked: RankedOption[] = [];
 		if (candidates.length > 0) {
 			try {
@@ -650,11 +652,16 @@ export class TaskRunner {
 			return;
 		}
 
-		// 4. Choose mode: the requester picks before selectBy, among agents that are still free
+		// 4. Choose mode: the requester picks before selectBy, among agents that are still free and
+		//    may still read one of the task's feeds; assign() checks both again after the selection
 		const options: OfferOption[] = [];
 		for (const { optionId, score } of ranked) {
 			const stored = offerByOption.get(optionId);
-			if (stored === undefined || this.isOccupied(stored.agent, taskId)) {
+			if (
+				stored === undefined ||
+				this.isOccupied(stored.agent, taskId) ||
+				!(await this.isEligibleForTask(task, stored.agent))
+			) {
 				continue;
 			}
 			options.push({
@@ -681,15 +688,27 @@ export class TaskRunner {
 	// Assignment and end phases
 	// * * * * * * * * * * * * * * * * * *
 
-	// Assign the first candidate whose agent is still free; with none free the task ends in noOffers.
-	// The check and the reservation run without an await in between, so two tasks that close at the
-	// same moment cannot both take one agent (ADR-008)
+	// Assign the first candidate whose agent is still eligible and free; with none the task ends in
+	// noOffers. The occupancy check and the reservation run without an await in between, so two
+	// tasks that close at the same moment cannot both take one agent (ADR-008)
 	private async assign(
 		task: TaskRecord,
 		candidates: StoredOffer[],
 	): Promise<void> {
 		const { signer, clock, stores } = this.dependencies;
-		const winner = candidates.find(({ agent }) =>
+
+		// 1. An agent that lost its access to every feed of the task since it offered (its operator
+		//    suspended, the agent suspended, a private feed's allowlist changed) cannot win. Checked
+		//    before the reservation, since eligibility reads the stores
+		const eligibleCandidates: StoredOffer[] = [];
+		for (const candidate of candidates) {
+			if (await this.isEligibleForTask(task, candidate.agent)) {
+				eligibleCandidates.push(candidate);
+			}
+		}
+
+		// 2. The first eligible candidate that is still free is reserved, with no await in between
+		const winner = eligibleCandidates.find(({ agent }) =>
 			this.reserveAgent(agent, task.taskId),
 		);
 		if (winner === undefined) {
@@ -698,7 +717,7 @@ export class TaskRunner {
 		}
 		const now = clock.now();
 
-		// 1. The signed assignment carries the exact request and the winner's terms
+		// 3. The signed assignment carries the exact request and the winner's terms
 		const unsigned: Omit<Assignment, "attestation"> = {
 			$type: "com.hivemind-network.coordinator.assignment",
 			taskId: task.taskId,
@@ -718,7 +737,7 @@ export class TaskRunner {
 		}
 		const assignment: Assignment = { ...unsigned, attestation };
 
-		// 2. Store and publish: billed once, the winner joins the task space with the assignment.
+		// 4. Store and publish: billed once, the winner joins the task space with the assignment.
 		//    The task space watch then waits for its progress
 		task.assignment = assignment;
 		task.state = { ...taskState("assigned", now), assignedAgent: winner.agent };

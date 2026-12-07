@@ -6,7 +6,7 @@ One ride end to end (D1, #41), shown on the map in `view/` (D2, #21). `npm run d
 | --- | --- |
 | `run_demo.ts` | Entry point (`npm run demo`): sets up the network, serves the event stream, requests the ride and follows it through the rider's task handle, shows the protocol log |
 | `demo_connection.ts` | Where the participants act (`--network`): in memory, with `startInMemoryCoordinator` and its protocol observer in this process; or on a PDS, where the demo accounts log in (or are created) and an observer reads as the coordinator if its password is at hand |
-| `demo_network.ts` | The participants and their onboarding in the order of README steps 8 to 10, the same on either network: the zone (declared with `declareFeed`), the operator and its taxis (each a `HivemindAgent` that verifies its assignments against the coordinator's attestation key), the rider |
+| `demo_network.ts` | The participants and their onboarding in the order of README step 7 (items 2 to 4), the same on either network: the zone (declared with `declareFeed`), the operator and its taxis (each a `HivemindAgent` that verifies its assignments against the coordinator's attestation key), the rider |
 | `protocol_steps.ts` | The coordinator's protocol log in words, for the map and the terminal |
 | `demo_events.ts` | The event format between the runner and the map (type-only) |
 | `config/scenario.json` | The zone (a feed declaration), the operator, and the rider's pickup, dropoff, passengers and selection mode |
@@ -24,7 +24,7 @@ One ride end to end (D1, #41), shown on the map in `view/` (D2, #21). `npm run d
 | Option (`npm run demo -- …`) | What it does |
 | --- | --- |
 | `--network memory` | The default: everything in this process, on the in-memory network |
-| `--network local` | The local PDS (`npm run pds:local`) and the coordinator started with `npm run coordinator -- --local` (README, steps 5 to 11) |
+| `--network local` | The local PDS (`npm run pds:local`) and the coordinator started with `npm run coordinator -- --local` (README, steps 5 to 7) |
 | `--network <file>` | A deployed PDS and coordinator, from the deployment's config file (`deploy/hivemind.json`, `deploy/_deploy.md`) |
 | `--headless` | Runs the ride without waiting for a map and ends with it: exit code 0 if the ride completed and the protocol log shows no anomaly, 2 if it completed but the protocol log was off or did not show the ride's end in time, 1 otherwise |
 | `--log <file>` | Appends the protocol log to the file as JSON lines, records included (default: `DemoConfig.protocolLogFile`, none) |
@@ -40,7 +40,7 @@ On a PDS:
 
 ## Along the roads
 
-A taxi that answers a dispatch asks the route service for the way from where it stands to the pickup and on to the dropoff, as the dispatch shows them (coarsened), in one request. Its offer takes the pickup ETA from the first leg, the trip's distance and duration from the second, and prices the trip from those. When it gets the assignment, it asks again for the exact stops and drives that way: each stretch takes the time the service gives it (divided by `timeScale`), and the ETAs in its progress reports are the legs' times. The map shows the course ahead (`taxiCourse`).
+A taxi that answers a dispatch asks the route service for the way from where it stands to the pickup and on to the dropoff, as the dispatch shows them (coarsened), in one request. Its offer takes the pickup ETA from the first leg, the trip's distance and duration from the second, and prices the trip from those. When it gets the assignment, it asks again for the exact stops and drives that way: each stretch takes the time the service gives it, with the leg's turns spread over its stretches (divided by `timeScale`), and the ETAs in its progress reports are the legs' times. The map shows the course ahead (`taxiCourse`).
 
 - The service is the first of `DemoConfig.roadRouting` that can be used. With `MAPBOX_ACCESS_TOKEN` in `.env` (a Mapbox account's public token): Mapbox's Directions API with live traffic, at most 300 requests per minute (the router sends one every 210 ms, a margin below that). Without it: FOSSGIS's OSRM at `routing.openstreetmap.de`, the car routing behind openstreetmap.org's directions, at most one request per second (with three taxis answering, the last asks about two seconds after the first). The runner names the service it uses when it starts. Each service's terms ask for a credit on the map, which comes with the course (`taxiCourse`); the token is never logged.
 - An offer waits for the service only until `offerReserveMs` (`taxi_fleet.json`) before the dispatch's `respondBy`; after that, or without an answer, it is estimated as before: straight line times `roadDistanceFactor`, at the vehicle's `speedMetersPerSecond`. At that point the request is called off: one still waiting for its turn is never sent, so it does not hold up the requests after it. A taxi whose straight-line estimate is beyond `maxPickupDistanceMeters` declines without asking; one whose road to the pickup is longer, or to whose pickup or dropoff the service finds no road, declines too, as does one that took a ride while it waited.
