@@ -360,7 +360,7 @@ async function main(): Promise<void> {
 
 	// 1. The network: the coordinator (here, or its own process on a PDS) with the protocol
 	//    observer, then everyone else
-	const connection = await connect(network, config, {
+	const connection = await connect(network, config, crowdRiders > 0, {
 		onProtocolLog,
 		onError: reportError,
 		onNote: (note) => console.log(note),
@@ -788,10 +788,12 @@ function invoiceOf(
 	};
 }
 
-// The network --network names: memory, local, or a deployment's config file
+// The network --network names: memory, local, or a deployment's config file. With a crowd, the
+// protocol log on a PDS leaves out the offer intake (PdsTarget.followOfferIntake)
 async function connect(
 	network: string,
 	config: DemoConfig,
+	crowd: boolean,
 	hooks: ConnectionHooks,
 ): Promise<DemoConnection> {
 	if (network === "memory") {
@@ -807,7 +809,11 @@ async function connect(
 		`On ${target.configs.identity.pdsUrl}, coordinator ${target.configs.identity.accountIdentifier}${target.accountsPdsUrl === undefined ? "" : `; the demo's accounts on ${target.accountsPdsUrl}`}`,
 	);
 	return connectToPds(
-		spaceNotifyUrl === undefined ? target : { ...target, spaceNotifyUrl },
+		{
+			...target,
+			...(spaceNotifyUrl === undefined ? {} : { spaceNotifyUrl }),
+			followOfferIntake: !crowd,
+		},
 		config,
 		hooks,
 	);

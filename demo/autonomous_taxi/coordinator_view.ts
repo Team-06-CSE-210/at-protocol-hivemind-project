@@ -14,7 +14,9 @@ import type {
 // What only the coordinator sees, read from its protocol log: for each task, the zones it called
 // for offers in and every answer; for each taxi, what it is doing (idle, offered, assigned, on its
 // way). The demo page shows it next to the rider's view, to make the routing visible. The observer
-// must log records (includeRecords).
+// must log records (includeRecords). A log without the offer intake (a crowd runs,
+// ObserverConfig.followOfferIntake) has no answers; a ride in choose mode still gets the options
+// its task state ranks for the rider as its offers.
 // Used by: run_demo.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -153,11 +155,31 @@ export class CoordinatorView {
 		if (!state.success) {
 			return;
 		}
-		const { phase, respondBy } = state.value;
+		const { phase, respondBy, options = [] } = state.value;
+		const task = this.taskOf(taskId);
+		// The options ranked for the rider (choose mode), as offers where the answers themselves
+		// were not read; their taxis offered
+		const known = new Set(task.offers.map(({ agent }) => agent));
+		const ranked = options
+			.filter(({ agent }) => !known.has(agent))
+			.map(({ agent, terms }) =>
+				answerOf(agent, { decision: "accept", payload: terms }),
+			);
+		if (ranked.length > 0) {
+			const offered = this.offered.get(taskId) ?? new Set<string>();
+			this.offered.set(taskId, offered);
+			for (const { agent } of ranked) {
+				offered.add(agent);
+				if ((this.statuses.get(agent) ?? "idle") === "idle") {
+					this.setStatus(agent, "offered");
+				}
+			}
+		}
 		this.update({
-			...this.taskOf(taskId),
+			...task,
 			phase: phase as TaskPhase,
 			...(respondBy === undefined ? {} : { respondBy }),
+			...(ranked.length === 0 ? {} : { offers: [...task.offers, ...ranked] }),
 		});
 		if (phase === "assigned" || isEndPhase(phase)) {
 			for (const agent of this.offered.get(taskId) ?? []) {
@@ -209,13 +231,24 @@ export class CoordinatorView {
 // Helpers
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// An offer record as an answer: the decision, and for a ride accept its pickup time and price
+// What offerOf reads of an answer
+type OfferAnswer = {
+	decision: string;
+	declineReason?: string;
+	payload?: unknown;
+};
+
+// An offer record as an answer
 function offerOf(agent: string, record: unknown): TaskOffer | undefined {
 	const offer = hivemind.agent.offer.main.safeParse(record);
-	if (!offer.success) {
-		return undefined;
-	}
-	const { decision, declineReason, payload } = offer.value;
+	return offer.success ? answerOf(agent, offer.value) : undefined;
+}
+
+// An answer: the decision, and for a ride accept its pickup time and price
+function answerOf(
+	agent: string,
+	{ decision, declineReason, payload }: OfferAnswer,
+): TaskOffer {
 	if (decision !== "accept") {
 		return {
 			agent,

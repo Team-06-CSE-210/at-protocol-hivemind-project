@@ -212,6 +212,43 @@ test("the assignment makes one taxi assigned and frees the others that offered",
 	]);
 });
 
+// With a crowd, the demo's log leaves the offer intake out: a ride in choose mode still shows the
+// options ranked for its rider, an answer read as well is not shown twice
+test("the options a task state ranks become offers where the answers were not read", () => {
+	const { seenBy, observe } = watch();
+	const terms = (etaSeconds: number) => rideOffer(TASK, etaSeconds).payload;
+	observe(
+		seen(TAXI_TWO, OFFER, rideOffer(TASK, 300)),
+		seen(COORDINATOR, TASK_STATE, {
+			$type: TASK_STATE,
+			phase: "awaitingSelection",
+			options: [
+				{ optionId: "a", agent: TAXI_ONE, score: 900, terms: terms(120) },
+				{ optionId: "b", agent: TAXI_TWO, score: 500, terms: terms(300) },
+			],
+			updatedAt: AT,
+		}),
+	);
+	assert.deepEqual(
+		seenBy.task?.offers.map(({ agent, pickupEtaSeconds }) => [
+			agent,
+			pickupEtaSeconds,
+		]),
+		[
+			[TAXI_TWO, 300],
+			[TAXI_ONE, 120],
+		],
+	);
+
+	observe(assignment(TAXI_ONE), taskState("assigned"));
+	assert.deepEqual(seenBy.statuses, [
+		[TAXI_TWO, "offered"],
+		[TAXI_ONE, "offered"],
+		[TAXI_ONE, "assigned"],
+		[TAXI_TWO, "idle"],
+	]);
+});
+
 test("the assigned taxi's reports say what it does, and its last one frees it", () => {
 	const { seenBy, observe } = watch();
 	observe(
