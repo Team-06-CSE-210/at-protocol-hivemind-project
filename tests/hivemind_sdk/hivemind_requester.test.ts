@@ -139,7 +139,8 @@ const payload = rideRequest(taskIdFor("test")).payload;
 const timestamp = () => l.toDatetimeString(new Date());
 
 // The coordinator repeats a failed task-space write until it lands (ADR-007), so access can come
-// late; the handle keeps trying, at most once per maxRetryDelayMs (4 s)
+// late; the handle keeps trying, at most once per maxRetryDelayMs (4 s). Each tick ends one wait:
+// the one before the first try, then one per refusal
 test("keeps retrying task-space access until the coordinator grants it", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 
@@ -161,7 +162,7 @@ test("keeps retrying task-space access until the coordinator grants it", async (
 	const task: TaskHandle = await requester.request(payload);
 	t.after(() => task.close());
 
-	for (let attempt = 0; attempt < 12; attempt += 1) {
+	for (let attempt = 0; attempt < 13; attempt += 1) {
 		await setImmediate();
 		t.mock.timers.tick(DEFAULT_TASK_FOLLOWING_CONFIG.maxRetryDelayMs);
 	}
@@ -172,8 +173,8 @@ test("keeps retrying task-space access until the coordinator grants it", async (
 	assert.equal(stop.mock.callCount(), 1);
 });
 
-// Each try costs a delegation token and an authorization, so the waits double: 250 ms, 500 ms, 1 s,
-// 2 s, then 4 s each
+// Each try costs a delegation token and an authorization, so the first waits half a second and the
+// waits between tries double: 500 ms, 1 s, 2 s, then 4 s each
 test("waits longer between tries the longer access takes", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 
@@ -199,8 +200,8 @@ test("waits longer between tries the longer access takes", async (t) => {
 		await setImmediate();
 		tries.push(watches.mock.callCount());
 	}
-	// At 0, 0.25, 0.75, 1.75, 3.75, 7.75 and 11.75 s
-	assert.deepEqual(tries, [3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7]);
+	// At 0.5, 1, 2, 4, 8 and 12 s: none right after the request write
+	assert.deepEqual(tries, [2, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6]);
 	task.close();
 });
 
@@ -690,5 +691,6 @@ test("can cancel before the task space is available", async (t) => {
 	assert.deepEqual(deletes.mock.calls[0].arguments, [intake, collection, key]);
 	task.close();
 	await task.ready;
-	assert.equal(watches.mock.callCount(), 1);
+	// Cancelled before the first try, so it never asked for the task space
+	assert.equal(watches.mock.callCount(), 0);
 });
