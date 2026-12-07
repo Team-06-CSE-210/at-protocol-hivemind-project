@@ -155,6 +155,9 @@ export class TaxiBehavior implements AgentBehavior {
 	// when another begins, a ride starts or the taxi stops
 	private cruises = false;
 	private round = 0;
+	// The roads the taxi last drove, joined: its ride's last leg or its round. Once the rounds'
+	// budget is spent, a free taxi drives them to and fro again, without asking the route service
+	private lastRoads?: RoadRoute;
 	private stopped = false;
 	private readonly sleep: (milliseconds: number) => Promise<void>;
 	private readonly now: () => Date;
@@ -409,6 +412,7 @@ export class TaxiBehavior implements AgentBehavior {
 				eta: this.etaAfter(toDropoff),
 			});
 			await this.drive(toDropoff);
+			this.lastRoads = joinRoads([toDropoff]) ?? this.lastRoads;
 			await this.stand(this.simulation.alightingSeconds ?? 0);
 			await report({ status: "completed", position: this.currentPosition });
 		} catch (error) {
@@ -439,7 +443,8 @@ export class TaxiBehavior implements AgentBehavior {
 	// One round while free: ask the router for a way through two turning points and back, then
 	// drive it to and fro. Ends when a ride starts, another round begins or the taxi stops; a
 	// round the router cannot give leaves the taxi standing. A taxi outside its home area drives
-	// back in first
+	// back in first. Once the rounds' budget is spent, the taxi drives the roads it last drove to
+	// and fro instead, if they lie in its zones: no route request, and it keeps moving
 	private cruise(): void {
 		const { cruise, home } = this.simulation;
 		if (!this.cruises || cruise === undefined || this.busy || this.stopped) {
@@ -448,7 +453,7 @@ export class TaxiBehavior implements AgentBehavior {
 		const round = ++this.round;
 		const live = () => round === this.round && !this.busy && !this.stopped;
 		const drive = async () => {
-			const { radiusMeters, tickMs, speedFactor } = cruise.config;
+			const { radiusMeters, tickMs } = cruise.config;
 			// 1. Outside its zones (a ride ended there): back in first, at the roads' own speed.
 			//    Not a round, so not counted against the rounds' budget: a taxi never stays out
 			if (home !== undefined && !home.contains(this.position)) {
@@ -457,8 +462,16 @@ export class TaxiBehavior implements AgentBehavior {
 				}
 			}
 
-			// 2. A round through two turning points and back
+			// 2. A round through two turning points and back; without budget, the roads it last
+			//    drove, from their end, where the taxi stands
 			if (cruise.budget.roundsLeft <= 0) {
+				const roads = this.lastRoads;
+				if (
+					roads !== undefined &&
+					(home === undefined || inside(home, roads))
+				) {
+					await this.toAndFro(roads, durationOf(roads), false, live);
+				}
 				return;
 			}
 			cruise.budget.roundsLeft--;
@@ -480,48 +493,66 @@ export class TaxiBehavior implements AgentBehavior {
 			if (way === undefined) {
 				return;
 			}
-			const total = durationOf(way);
-			let at = 0;
-			let forward = true;
-			// Real milliseconds since the taxi last looked whether it is still in its zones
-			let sinceHomeCheck = 0;
-			while (live()) {
-				await this.sleep(tickMs);
-				if (!live()) {
-					return;
-				}
-				const step = ((tickMs * this.timeScale) / 1000) * speedFactor;
-				at += forward ? step : -step;
-				if (at >= total || at <= 0) {
-					at = Math.min(total, Math.max(0, at));
-					forward = !forward;
-				}
-				this.position = positionAt(way, at);
-				this.simulation.onMove?.(this.currentPosition);
-				// The roads of a round can bend out of the zones: every homeCheckMs, a taxi that left
-				// them starts a new round, which drives it back in first
-				sinceHomeCheck += tickMs;
-				const { homeCheckMs } = cruise.config;
-				if (
-					home !== undefined &&
-					homeCheckMs !== undefined &&
-					sinceHomeCheck >=
-						scaledIntervalMs(
-							homeCheckMs,
-							this.timeScale,
-							this.simulation.timeScale,
-						)
-				) {
-					sinceHomeCheck = 0;
-					if (!home.contains(this.position)) {
-						this.cruise();
-						return;
-					}
-				}
-			}
+			this.lastRoads = way;
+			await this.toAndFro(way, 0, true, live);
 		};
 		// The router never rejects; a round that fails otherwise only leaves the taxi standing
 		drive().catch(() => {});
+	}
+
+	// Drive a way to and fro at the cruise's speed, from `at` seconds along it, until a ride or
+	// another round takes over (live). Every homeCheckMs a taxi that the roads took out of its
+	// zones starts a new round, which drives it back in first
+	private async toAndFro(
+		way: RoadRoute,
+		start: number,
+		startForward: boolean,
+		live: () => boolean,
+	): Promise<void> {
+		const { cruise, home } = this.simulation;
+		if (cruise === undefined) {
+			return;
+		}
+		const { tickMs, speedFactor } = cruise.config;
+		const total = durationOf(way);
+		let at = start;
+		let forward = startForward;
+		// Real milliseconds since the taxi last looked whether it is still in its zones
+		let sinceHomeCheck = 0;
+		while (live()) {
+			await this.sleep(tickMs);
+			if (!live()) {
+				return;
+			}
+			const step = ((tickMs * this.timeScale) / 1000) * speedFactor;
+			at += forward ? step : -step;
+			if (at >= total || at <= 0) {
+				at = Math.min(total, Math.max(0, at));
+				forward = !forward;
+			}
+			this.position = positionAt(way, at);
+			this.simulation.onMove?.(this.currentPosition);
+			// The roads of a round can bend out of the zones: every homeCheckMs, a taxi that left
+			// them starts a new round, which drives it back in first
+			sinceHomeCheck += tickMs;
+			const { homeCheckMs } = cruise.config;
+			if (
+				home !== undefined &&
+				homeCheckMs !== undefined &&
+				sinceHomeCheck >=
+					scaledIntervalMs(
+						homeCheckMs,
+						this.timeScale,
+						this.simulation.timeScale,
+					)
+			) {
+				sinceHomeCheck = 0;
+				if (!home.contains(this.position)) {
+					this.cruise();
+					return;
+				}
+			}
+		}
 	}
 
 	// Drive from outside the home area to a point well inside it (HomeArea.wayBack): along the
@@ -697,4 +728,12 @@ export class TaxiBehavior implements AgentBehavior {
 			operationalStatus: this.busy ? "busy" : "available",
 		};
 	}
+}
+
+// Whether a way lies in the home area: its ends and three points between them
+function inside(home: HomeArea, way: RoadRoute): boolean {
+	const total = durationOf(way);
+	return [0, 0.25, 0.5, 0.75, 1].every((share) =>
+		home.contains(positionAt(way, total * share)),
+	);
 }

@@ -687,6 +687,57 @@ describe("taxi behavior: cruising in its zones", () => {
 		behavior.stop();
 	});
 
+	test("once the rounds are spent, a free taxi drives the roads it last drove again, without a request", async () => {
+		const home = new HomeArea([zone]);
+		let asked = 0;
+		// Each leg along the roads: straight here, with two points between its stops
+		const router: RoadRouter = {
+			route: async (stops) => {
+				asked++;
+				return stops.slice(1).map((end, index) => {
+					const start = stops[index];
+					const at = (share: number) => ({
+						latE7: Math.round(start.latE7 + (end.latE7 - start.latE7) * share),
+						lonE7: Math.round(start.lonE7 + (end.lonE7 - start.lonE7) * share),
+					});
+					return {
+						points: [start, at(1 / 3), at(2 / 3), end],
+						secondsAt: [0, 20, 40, 60],
+						metersAt: [0, 150, 300, 450],
+						onRoads: true,
+						startToRoadMeters: 0,
+						roadToEndMeters: 0,
+					};
+				});
+			},
+		};
+		const moves: GeoPoint[] = [];
+		const behavior = new TaxiBehavior(
+			{ ...downtownTaxi, start: LITTLE_ITALY },
+			instantSimulation({
+				home,
+				router,
+				cruise: { config: cruise, budget: { roundsLeft: 1 } },
+				onMove: (position) => moves.push(position),
+				// Steps that let the test run between them
+				sleep: () => new Promise((resolve) => setImmediate(resolve)),
+			}),
+		);
+
+		// The one round the budget allows, then another start with none left
+		behavior.startCruising();
+		await settle();
+		const afterRound = moves.length;
+		behavior.startCruising();
+		await settle();
+
+		assert.equal(asked, 1);
+		assert.ok(afterRound > 0);
+		assert.ok(moves.length > afterRound);
+		assert.ok(moves.every((move) => home.contains(move)));
+		behavior.stop();
+	});
+
 	test("near its zone's border, a taxi's round turns well inside the zone", async () => {
 		const home = new HomeArea([zone]);
 		const nearBorder = pointAt(LITTLE_ITALY, 1_900, 0);
