@@ -37,7 +37,7 @@ import {
 
 const COORDINATOR_PASSWORD = "coordinator-password";
 const DEMO_PASSWORD = "demo-password";
-// Fast polling keeps the test short; the coordinator's default is 2 s, the demo's 500 ms
+// Fast polling keeps the test short; the coordinator's default is 2 s, the demo's 1 s
 const POLL_INTERVAL_MS = 100;
 
 // A free port for the coordinator's XRPC server; its URL goes into the DID document first
