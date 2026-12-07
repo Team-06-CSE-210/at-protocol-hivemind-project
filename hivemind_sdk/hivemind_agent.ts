@@ -36,6 +36,7 @@ import {
 	moduleForPayload,
 	taskTypeOf,
 } from "../core/protocol/type_definition/task_types/task_index.js";
+import { AgentStatusReporter } from "./agent_status.js";
 import {
 	type AssignmentConfig,
 	DEFAULT_ASSIGNMENT_CONFIG,
@@ -352,6 +353,11 @@ export class AgentOfferRouter {
 				return;
 			}
 		}
+		// A pre-filtered dispatch is answered only by the agents it names (ADR-017); one not named
+		// leaves it, and answers if a wider search names it later
+		if (pending === undefined && !this.isNamed(dispatch)) {
+			return;
+		}
 		if (pending?.closed || pending?.sent) {
 			return;
 		}
@@ -452,6 +458,15 @@ export class AgentOfferRouter {
 		if (failure !== undefined) {
 			throw failure.error;
 		}
+	}
+
+	// Whether the dispatch lets this agent answer: it names no candidates, or names this agent
+	private isNamed(dispatch: Dispatch): boolean {
+		const { self } = this.dependencies;
+		return (
+			dispatch.candidates === undefined ||
+			(self !== undefined && dispatch.candidates.includes(self))
+		);
 	}
 
 	// Whether this dispatch asks this agent for a precise offer in place of its quick accept, and
@@ -664,6 +679,9 @@ export interface AgentAssignmentRunnerDependencies {
 	behavior: Pick<AgentBehavior, "onAssignment" | "onLost">;
 	// Decline the agent's other open tasks once it has won one, e.g. AgentOfferRouter.declineOthers
 	declineOthers(won: TaskId): Promise<void>;
+	// An assignment is about to be carried out, and it is over: the agent is busy in between, e.g.
+	// for AgentStatusReporter (ADR-017)
+	onBusy?(busy: boolean): void;
 	// Report what the runner could not do: an assignment it refused, a decline or progress write
 	// that failed, a task space it could not open, or a behavior that threw
 	onError(error: unknown, taskId: TaskId): void;
@@ -905,6 +923,7 @@ export class AgentAssignmentRunner {
 				return;
 			}
 			this.active = taskId;
+			this.dependencies.onBusy?.(true);
 			// The reporter of this run; it writes nothing once the run is over
 			const run = { over: false };
 			try {
@@ -932,6 +951,7 @@ export class AgentAssignmentRunner {
 			} finally {
 				run.over = true;
 				this.active = undefined;
+				this.dependencies.onBusy?.(false);
 			}
 		} finally {
 			this.checking.delete(taskId);
@@ -1038,6 +1058,8 @@ export interface HivemindAgentDependencies {
 export class HivemindAgent implements AgentClient {
 	private readonly router: AgentOfferRouter;
 	private readonly assignments: AgentAssignmentRunner;
+	// Reports the behavior's status, if it has one (ADR-017)
+	private readonly status?: AgentStatusReporter;
 
 	constructor(
 		private readonly options: AgentClientOptions,
@@ -1051,7 +1073,21 @@ export class HivemindAgent implements AgentClient {
 			trustedCoordinators,
 			onError,
 			now,
+			statusIntervalMs,
 		} = options;
+		if (behavior.status !== undefined) {
+			const status = behavior.status.bind(behavior);
+			this.status = new AgentStatusReporter({
+				gateway,
+				coordinator,
+				status,
+				...(statusIntervalMs === undefined
+					? {}
+					: { intervalMs: statusIntervalMs }),
+				onError: (error) => onError(error),
+				...(now === undefined ? {} : { now }),
+			});
+		}
 		this.assignments = new AgentAssignmentRunner(
 			{
 				gateway,
@@ -1060,6 +1096,10 @@ export class HivemindAgent implements AgentClient {
 				verifier: dependencies.verifier ?? networkVerifier(),
 				behavior,
 				declineOthers: (won) => this.router.declineOthers(won),
+				onBusy: (busy) =>
+					busy
+						? this.status?.assignmentStarted()
+						: this.status?.assignmentEnded(),
 				onError: (error) => onError(error),
 				now,
 				sleep: dependencies.sleep,
@@ -1097,7 +1137,8 @@ export class HivemindAgent implements AgentClient {
 	}
 
 	// Publish the profile, then follow the feeds it lists and answer their dispatches; a task the
-	// agent accepted is checked for an assignment once its collection ends
+	// agent accepted is checked for an assignment once its collection ends. Once the feeds are
+	// followed, the behavior's status is reported (ADR-017)
 	// -> rejects if a feed space cannot be followed, e.g. before the operator enrolled the agent;
 	//    the profile is published first either way, so enrollment can go ahead
 	async start(): Promise<void> {
@@ -1110,11 +1151,13 @@ export class HivemindAgent implements AgentClient {
 			await this.assignments.stop();
 			throw error;
 		}
+		this.status?.start();
 	}
 
-	// Stop following the feeds and task spaces and wait for answers already being written and for
-	// an assignment being carried out
+	// Stop reporting the status, following the feeds and task spaces, and wait for answers
+	// already being written and for an assignment being carried out
 	async stop(): Promise<void> {
+		await this.status?.stop();
 		await this.router.stop();
 		await this.assignments.stop();
 	}
