@@ -190,6 +190,31 @@ export function expectedCalls(
 	];
 }
 
+// The summaries of the onboarding calls, each operator's taxi by taxi: the runner sets up several
+// taxis at once (demo_network.ts), so their calls interleave; each taxi's own keep their order
+export function callsByTaxi(ride: ScenarioRide): string[] {
+	const names = ride.fleet.vehicles.map(({ displayName }) => displayName);
+	const taxiOf = (summary: string) =>
+		names.findIndex((name) => summary.includes(`${name} `));
+	const sorted: string[] = [];
+	let run: string[] = [];
+	const endRun = () => {
+		// A stable sort: a taxi's calls stay in the order it made them
+		sorted.push(...run.sort((a, b) => taxiOf(a) - taxiOf(b)));
+		run = [];
+	};
+	for (const { summary } of ride.calls) {
+		if (taxiOf(summary) === -1) {
+			endRun();
+			sorted.push(summary);
+		} else {
+			run.push(summary);
+		}
+	}
+	endRun();
+	return sorted;
+}
+
 // The feed spaces the task was dispatched into, by the dispatch records the observer saw
 export function dispatchesOf(ride: ScenarioRide): number {
 	return ride.log.filter(

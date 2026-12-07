@@ -49,6 +49,10 @@ const RIDER = "rider";
 // long"), so the in-memory network checks the same limit to catch a long name before a PDS does
 const MAX_ACCOUNT_LENGTH = 18;
 
+// Taxis set up at once: each takes a few calls to its PDS and the coordinator, so a large fleet
+// starts in a fraction of the time one after another would take
+const SETUP_CONCURRENCY = 8;
+
 // How often a taxi tries its feeds while the coordinator indexes the zones: on a PDS a zone's feed
 // space appears a moment after the declaration
 const FEED_ATTEMPTS = 40;
@@ -103,6 +107,8 @@ export interface DemoNetworkHooks {
 	): void;
 	// A call to the coordinator; records reach the protocol log instead
 	onCall(step: DemoCall): void;
+	// Another taxi follows its feeds: how many are ready, of how many
+	onTaxiReady?(ready: number, total: number): void;
 	// Failures in background work: the agents
 	onError(error: unknown): void;
 }
@@ -229,6 +235,10 @@ export async function startDemoNetwork(
 			throw failed.reason;
 		}
 	};
+	const totalTaxis = [...vehicles.values()].reduce(
+		(sum, operatorVehicles) => sum + operatorVehicles.length,
+		0,
+	);
 	try {
 		for (const operatorConfig of scenario.operators) {
 			const operatorFeeds = operatorConfig.feeds.map(
@@ -256,7 +266,8 @@ export async function startDemoNetwork(
 				status: operator.status,
 				feeds: operatorFeeds.map(({ uri }) => uri),
 			});
-			for (const vehicle of vehicles.get(operatorConfig.name) ?? []) {
+			// The operator's taxis, SETUP_CONCURRENCY at a time; each is ready once it follows its feeds
+			const setUpTaxi = async (vehicle: TaxiConfig) => {
 				const taxi = await connection.participant(
 					`${ACCOUNT_PREFIX}${vehicle.id}`,
 				);
@@ -338,8 +349,19 @@ export async function startDemoNetwork(
 					vehicle,
 					behavior,
 				});
-			}
+				hooks.onTaxiReady?.(taxis.length, totalTaxis);
+			};
+			await inBatches(
+				vehicles.get(operatorConfig.name) ?? [],
+				SETUP_CONCURRENCY,
+				setUpTaxi,
+			);
 		}
+		// In the fleet's order, however the setups interleaved
+		const order = new Map(fleet.vehicles.map(({ id }, index) => [id, index]));
+		taxis.sort(
+			(a, b) => (order.get(a.vehicle.id) ?? 0) - (order.get(b.vehicle.id) ?? 0),
+		);
 
 		// 3. The rider (step 7, item 4): registers; requests follow when the rider asks for a ride
 		const rider = await connection.participant(`${ACCOUNT_PREFIX}${RIDER}`);
@@ -522,5 +544,29 @@ async function startWhenFeedsOpen(
 			}
 			await sleep(retryMs);
 		}
+	}
+}
+
+// Run fn over the items, at most `concurrency` at a time; rejects with the first failure once the
+// running ones are done
+async function inBatches<Item>(
+	items: readonly Item[],
+	concurrency: number,
+	fn: (item: Item) => Promise<void>,
+): Promise<void> {
+	let next = 0;
+	const workers = Array.from(
+		{ length: Math.min(concurrency, items.length) },
+		async () => {
+			while (next < items.length) {
+				const item = items[next++];
+				await fn(item);
+			}
+		},
+	);
+	const results = await Promise.allSettled(workers);
+	const failed = results.find((result) => result.status === "rejected");
+	if (failed !== undefined) {
+		throw failed.reason;
 	}
 }

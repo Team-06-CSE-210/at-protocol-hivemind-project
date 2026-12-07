@@ -8,6 +8,7 @@ import {
 } from "../../../demo/autonomous_taxi/demo_network.js";
 import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
 import {
+	callsByTaxi,
 	dispatchesOf,
 	expectedCalls,
 	milestonesOf,
@@ -34,7 +35,7 @@ test("the scenario's ride completes through the coordinator and the SDK", async 
 
 	// Onboarding went through the coordinator's calls, with the payment stand-in
 	assert.deepEqual(
-		ride.calls.map(({ summary }) => summary),
+		callsByTaxi(ride),
 		expectedCalls(ride, { paymentFirst: true }),
 	);
 

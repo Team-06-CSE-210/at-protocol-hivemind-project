@@ -51,6 +51,9 @@ const MEMORY_COORDINATOR: Did = "did:plc:demo-coordinator";
 export const DEMO_PASSWORD_VARIABLE = "HIVEMIND_DEMO_PASSWORD";
 // An invite code for a PDS that requires one, if PDS_ADMIN_PASSWORD is not at hand
 export const DEMO_INVITE_CODE_VARIABLE = "HIVEMIND_DEMO_INVITE_CODE";
+// Uses of an invite code the runner makes with PDS_ADMIN_PASSWORD: the demo's accounts at its
+// default size, and a few more
+const INVITE_CODE_USES = 20;
 
 // The local PDS of start_local.ts serves handles under .test
 const LOCAL_HANDLE_DOMAIN = "test";
@@ -299,8 +302,22 @@ export async function connectToPds(
 		);
 	}
 
-	// 4. Accounts: logged in, or created with an invite code if the PDS wants one
-	let inviteCode: Promise<string | undefined> | undefined;
+	// 4. Accounts: logged in, or created with an invite code if the PDS wants one. A code made
+	//    here has INVITE_CODE_USES uses; a large demo (--taxis, --crowd) gets the next once they
+	//    are spent. Counted before the call, so accounts set up at once share a code correctly
+	let invite:
+		| { code: Promise<string | undefined>; usesLeft: number }
+		| undefined;
+	const inviteCode = () => {
+		if (invite === undefined || invite.usesLeft === 0) {
+			invite = {
+				code: inviteCodeFor(identity.pdsUrl, environment),
+				usesLeft: INVITE_CODE_USES,
+			};
+		}
+		invite.usesLeft--;
+		return invite.code;
+	};
 	const participant = async (name: string): Promise<Participant> => {
 		const handle = `${name}.${target.handleDomain}`;
 		const agent = new AtpAgent({ service: identity.pdsUrl });
@@ -310,13 +327,13 @@ export async function connectToPds(
 			if (!isUnknownAccount(error)) {
 				throw error;
 			}
-			inviteCode ??= inviteCodeFor(identity.pdsUrl, environment);
+			const code = inviteCode();
 			try {
 				await agent.createAccount({
 					handle,
 					email: `${name}@example.com`,
 					password,
-					inviteCode: await inviteCode,
+					inviteCode: await code,
 				});
 			} catch (createError) {
 				throw new DemoSetupError(
@@ -473,11 +490,11 @@ async function inviteCodeFor(
 	) {
 		return undefined;
 	}
-	// One code for all demo accounts: the fleet, the zone owner, the operator and the rider
+	// One code for the next INVITE_CODE_USES demo accounts
 	const [code] = await createInviteCodes(
 		pdsUrl,
 		DEFAULT_PDS_CONFIG,
-		{ codeCount: 1, useCount: 20 },
+		{ codeCount: 1, useCount: INVITE_CODE_USES },
 		environment,
 	);
 	return code;

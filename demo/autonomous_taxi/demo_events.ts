@@ -368,11 +368,16 @@ export type DemoEvent =
 			// Name of the route service, if any
 			routing?: string;
 			limits: CommandLimits;
+			// While the runner starts: how far it is; none once the demo runs
+			setup?: DemoSetup;
+			// The crowd of riders besides the page's, if there is one
+			crowd?: CrowdStats;
 	  }
 	| { type: "zone"; zone: Zone }
 	// An operator changed: its status after a payment, or its invoice after an assignment
 	| { type: "operator"; operator: Operator }
-	| { type: "taxiMoved"; did: string; position: GeoPoint }
+	// Taxis moved since the last such event, each to its latest position (DemoConfig.moveBatchMs)
+	| { type: "taxisMoved"; moves: TaxiMove[] }
 	| { type: "taxiStatus"; did: string; status: TaxiStatus }
 	// A taxi starts a leg of its ride (course), or the ride is over (none)
 	| { type: "taxiCourse"; did: string; course?: Course }
@@ -385,7 +390,35 @@ export type DemoEvent =
 	| { type: "coordinatorTask"; task: CoordinatorTask }
 	| { type: "step"; step: ProtocolStep }
 	// The time scale now, and a new one that waits for the next assignment round, if any
-	| { type: "timeScale"; timeScale: number; next?: NextTimeScale };
+	| { type: "timeScale"; timeScale: number; next?: NextTimeScale }
+	// The runner starts (setup), or now runs (none); a new snapshot with the scene follows
+	| { type: "setup"; setup?: DemoSetup }
+	| { type: "crowd"; crowd: CrowdStats };
+
+// One taxi's new position
+export interface TaxiMove {
+	did: string;
+	position: GeoPoint;
+}
+
+// How far the runner is while it starts: the taxis that follow their feeds, and the riders of the
+// crowd registered, of how many
+export interface DemoSetup {
+	taxisReady: number;
+	taxis: number;
+	ridersReady: number;
+	riders: number;
+}
+
+// The crowd of riders besides the page's (crowd.ts): how many, and how their rides went
+export interface CrowdStats {
+	riders: number;
+	requests: number;
+	assigned: number;
+	completed: number;
+	noOffers: number;
+	otherEnds: number;
+}
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Commands

@@ -15,7 +15,8 @@ import type { Did } from "../../core/protocol/interfaces/internal/types.js";
 import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import { DEFAULT_DEMO_CONFIG, type DemoConfig } from "./config/demo_config.js";
 import { CoordinatorView } from "./coordinator_view.js";
-import { runCommand } from "./demo_commands.js";
+import { Crowd } from "./crowd.js";
+import { type CommandContext, runCommand } from "./demo_commands.js";
 import {
 	type ConnectionHooks,
 	connectInMemory,
@@ -47,7 +48,13 @@ import {
 	routeServiceOf,
 	straightLineDistance,
 } from "./simulation/road_routes.js";
+import {
+	publicCoverages,
+	scaledFleet,
+	seededRandom,
+} from "./simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
+import { scaledIntervalMs } from "./simulation/time_scale.js";
 
 // D1 (#41): the taxi network, live on the demo page (D2, view/). The coordinator, the SDK clients
 // and TaxiBehavior run for real, on the in-memory network or on a PDS (demo_connection.ts): feed
@@ -84,6 +91,9 @@ const FLEET_FILE = "demo/autonomous_taxi/config/taxi_fleet.json";
 const SCENARIO_FILE = "demo/autonomous_taxi/config/scenario.json";
 // What the page shows for a place the address service knows no address near, or did not answer for
 const NO_ADDRESS = "No address found near this point";
+// The demo's size on a server, where the flags are fixed in docker-compose.yml: --taxis and --crowd
+const TAXIS_VARIABLE = "HIVEMIND_DEMO_TAXIS";
+const CROWD_VARIABLE = "HIVEMIND_DEMO_CROWD";
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Start
@@ -95,8 +105,28 @@ async function main(): Promise<void> {
 	const headless = process.argv.includes("--headless");
 	const logFile = argumentAfter("--log") ?? config.protocolLogFile;
 	const network = argumentAfter("--network") ?? "memory";
-	const fleet = readJson<TaxiFleetConfig>(FLEET_FILE);
-	const scenario = readJson<DemoScenario>(SCENARIO_FILE);
+	// The demo's size: taxis (the fleet's own, or as many copies of them) and a crowd of riders
+	// besides the page's (crowd.ts), by flag or else by environment (deploy/demo.env); neither in
+	// a headless run, which plays one ride
+	const taxiCount = headless
+		? undefined
+		: (numberAfter("--taxis") ?? numberFrom(TAXIS_VARIABLE));
+	const crowdRiders = headless
+		? 0
+		: (numberAfter("--crowd") ?? numberFrom(CROWD_VARIABLE) ?? 0);
+	const configured = {
+		fleet: readJson<TaxiFleetConfig>(FLEET_FILE),
+		scenario: readJson<DemoScenario>(SCENARIO_FILE),
+	};
+	const { fleet, scenario } =
+		taxiCount === undefined
+			? configured
+			: scaledFleet(
+					configured.fleet,
+					configured.scenario,
+					taxiCount,
+					seededRandom(1),
+				);
 	const startedAt = Date.now();
 	const { pickup, dropoff } = scenario.rider;
 	// What operators pay: the coordinator's default plan, which the in-memory coordinator and the
@@ -147,7 +177,12 @@ async function main(): Promise<void> {
 	const taxiStatuses = new Map<string, TaxiStatus>();
 	const coordinatorView = new CoordinatorView({
 		zoneOfSpace: (space) => zoneBySpace.get(space),
-		onTask: (task) => stream.send({ type: "coordinatorTask", task }),
+		// The crowd's tasks only count (crowd stats); the page shows its own rider's
+		onTask: (task) => {
+			if (!crowd?.owns(task.taskId)) {
+				stream.send({ type: "coordinatorTask", task });
+			}
+		},
 		// One more assignment on the invoice of the taxi's operator
 		onAssignment: (agent) => {
 			assignments.set(agent, (assignments.get(agent) ?? 0) + 1);
@@ -178,7 +213,8 @@ async function main(): Promise<void> {
 	// Every entry of the protocol log goes into the file as it is. On a PDS that ran rides before,
 	// the observer reads every space from the start, so it also reports earlier tasks, in no fixed
 	// order; those stay off the page and out of the count. A task is earlier if its first entry is
-	// a record written before this run started, or comes before this run's first request.
+	// a record written before this run started, or comes before this run's first request (the
+	// page's rider's, or the crowd's start).
 	// Entries without a task (accounts, feeds) describe what the rides run on and count.
 	let requested = false;
 	const seenTasks = new Set<string>();
@@ -218,12 +254,19 @@ async function main(): Promise<void> {
 				wake();
 			}
 		}
+		// The crowd's rides only count; the page follows its own rider's step by step
+		crowd?.observe(entry);
+		if (entry.taskId !== undefined && crowd?.owns(entry.taskId)) {
+			return;
+		}
 		const step = stepOf(entry, stepNames);
 		if (step !== undefined) {
 			show(step);
 		}
 	};
 	const reportError = (error: unknown) => console.error("Demo error:", error);
+	// The crowd of riders, once the taxis run
+	let crowd: Crowd | undefined;
 
 	// The route service the taxis and the rider's app share: one pace for all their requests
 	const routing = routeServiceOf(config.roadRouting, process.env);
@@ -246,6 +289,40 @@ async function main(): Promise<void> {
 			: `Routes: ${routing.service.name}`,
 	);
 
+	// 0. With the page: the stream listens while the runner starts, so the page shows how far it
+	//    is; commands wait until the demo runs (context, below)
+	const totalTaxis = fleet.vehicles.length;
+	let setup = {
+		taxisReady: 0,
+		taxis: totalTaxis,
+		ridersReady: 0,
+		riders: crowdRiders,
+	};
+	let context: CommandContext | undefined;
+	if (!headless) {
+		stream.send({ type: "setup", setup });
+		stream.listen(
+			() => {},
+			async (command) => {
+				if (context === undefined) {
+					throw new Error(
+						`The demo is still starting: ${setup.taxisReady} of ${setup.taxis} taxis are ready`,
+					);
+				}
+				await runCommand(command, context);
+			},
+		);
+		console.log(
+			`Starting: the page shows how far at http://localhost:${config.eventsPort}${config.eventsPath}`,
+		);
+	}
+	const progress = (change: Partial<typeof setup>) => {
+		setup = { ...setup, ...change };
+		if (!headless) {
+			stream.send({ type: "setup", setup });
+		}
+	};
+
 	// 1. The network: the coordinator (here, or its own process on a PDS) with the protocol
 	//    observer, then everyone else
 	const connection = await connect(network, config, {
@@ -261,9 +338,12 @@ async function main(): Promise<void> {
 			scenario,
 			names as Map<Did, string>,
 			{
-				onMove: (did, position: GeoPoint) =>
-					stream.send({ type: "taxiMoved", did, position }),
-				onCourse: (did, points, onRoads, legEnd) =>
+				onMove: (did, position: GeoPoint) => stream.moveTaxi(did, position),
+				onCourse: (did, points, onRoads, legEnd) => {
+					// Places on the roads for the crowd's rides
+					if (onRoads) {
+						crowd?.notePlaces(points);
+					}
 					stream.send({
 						type: "taxiCourse",
 						did,
@@ -279,9 +359,11 @@ async function main(): Promise<void> {
 											: {}),
 									},
 								}),
-					}),
+					});
+				},
 				onCall: showCall,
 				onError: reportError,
+				onTaxiReady: (ready) => progress({ taxisReady: ready }),
 			},
 			router,
 		);
@@ -333,6 +415,35 @@ async function main(): Promise<void> {
 		...(routing === undefined ? {} : { routing: routing.service.name }),
 	});
 
+	// The crowd: its riders register, then ask for rides in the public zones until the end
+	if (crowdRiders > 0) {
+		crowd = new Crowd(
+			{
+				riders: crowdRiders,
+				pauseMs: config.crowdPauseMs,
+				zones: publicCoverages(scenario),
+			},
+			{
+				onStats: (stats) => stream.send({ type: "crowd", crowd: stats }),
+				onError: reportError,
+			},
+			(intervalMs) =>
+				scaledIntervalMs(intervalMs, stream.timeScale, fleet.timeScale),
+		);
+		await crowd.setUp(connection, world.coordinator, (ready) =>
+			progress({ ridersReady: ready }),
+		);
+		// Its rides are this run's: from now on a new task is not an earlier one (isEarlier)
+		requested = true;
+		crowd.start();
+		console.log(`Crowd: ${crowdRiders} riders ask for rides`);
+	}
+	// The demo runs: every page gets the scene
+	if (!headless) {
+		stream.send({ type: "setup" });
+		stream.resendSnapshot();
+	}
+
 	// The address near the rider's pickup or dropoff, for the page: looked up now and whenever
 	// the page moves the place; dropped if the place has moved again meanwhile
 	const placeNamer = placeNamerOf(config.placeNames, process.env, reportError);
@@ -354,26 +465,34 @@ async function main(): Promise<void> {
 		}, reportError);
 	};
 	// 3. The rider's app, which the page or the headless run drives
-	const rider = new RiderApp(world, config, router, {
-		onRequesting: () => {
-			requested = true;
+	const rider = new RiderApp(
+		world,
+		config,
+		router,
+		{
+			onRequesting: () => {
+				requested = true;
+			},
+			onRide: (ride) => stream.send({ type: "ride", ride }),
+			onRefused: (reason) => {
+				console.log(`[rider app] ${reason}`);
+				stream.send({ type: "rideRefused", reason });
+			},
+			onWaiting: (waiting) => {
+				stream.send({
+					type: "riderWaiting",
+					...(waiting === undefined ? {} : { waiting }),
+				});
+			},
+			// Followed like a ride the page requested (context, below)
+			onRetry: (ended) => context?.onRide(ended),
+			onError: (error) =>
+				console.error("[rider app] Waiting for a taxi failed:", error),
 		},
-		onRide: (ride) => stream.send({ type: "ride", ride }),
-		onRefused: (reason) => {
-			console.log(`[rider app] ${reason}`);
-			stream.send({ type: "rideRefused", reason });
-		},
-		onWaiting: (waiting) => {
-			stream.send({
-				type: "riderWaiting",
-				...(waiting === undefined ? {} : { waiting }),
-			});
-		},
-		// Followed like a ride the page requested (context, below)
-		onRetry: (ended) => context.onRide(ended),
-		onError: (error) =>
-			console.error("[rider app] Waiting for a taxi failed:", error),
-	});
+		// Its waits last longer the faster the simulation runs
+		(intervalMs) =>
+			scaledIntervalMs(intervalMs, stream.timeScale, fleet.timeScale),
+	);
 
 	// Where the free taxi nearest to the pickup is, of those a request of the rider could reach:
 	// of an active operator on a feed the rider may post to, and within the distance the taxi
@@ -538,7 +657,7 @@ async function main(): Promise<void> {
 
 	// 4. With the page: rides on its command; changes that wait for the next round, by key
 	const scheduled = new Map<string, ReturnType<typeof setTimeout>>();
-	const context = {
+	context = {
 		world,
 		stream,
 		rider,
@@ -581,10 +700,6 @@ async function main(): Promise<void> {
 			);
 		},
 	};
-	stream.listen(
-		() => {},
-		(command) => runCommand(command, context),
-	);
 	console.log(
 		`Ready: run the demo page (view/) and request rides there, or follow the events with curl -N http://localhost:${config.eventsPort}${config.eventsPath}. Press Ctrl+C to stop.`,
 	);
@@ -657,6 +772,31 @@ async function connect(
 function argumentAfter(flag: string): string | undefined {
 	const index = process.argv.indexOf(flag);
 	return index === -1 ? undefined : process.argv[index + 1];
+}
+
+// A whole number of at least 0 after a command-line flag, if the flag is there
+function numberAfter(flag: string): number | undefined {
+	return wholeNumber(flag, argumentAfter(flag));
+}
+
+// A whole number of at least 0 in an environment variable, if it is set and not empty
+function numberFrom(variable: string): number | undefined {
+	const value = process.env[variable];
+	return value === "" ? undefined : wholeNumber(variable, value);
+}
+
+function wholeNumber(
+	name: string,
+	value: string | undefined,
+): number | undefined {
+	if (value === undefined) {
+		return undefined;
+	}
+	const number = Number(value);
+	if (value.trim() === "" || !Number.isInteger(number) || number < 0) {
+		throw new Error(`${name} takes a whole number, not ${value}`);
+	}
+	return number;
 }
 
 // Read a JSON file relative to the repository root, where npm run demo runs

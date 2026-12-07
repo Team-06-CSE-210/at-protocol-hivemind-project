@@ -24,6 +24,7 @@ import { DEFAULT_DEMO_CONFIG } from "../../demo/autonomous_taxi/config/demo_conf
 import { connectToPds } from "../../demo/autonomous_taxi/demo_connection.js";
 import { submitRequest } from "../../hivemind_sdk/hivemind_requester.js";
 import {
+	callsByTaxi,
 	expectedCalls,
 	milestonesOf,
 	runScenarioRide,
@@ -119,7 +120,7 @@ describe("one ride on the local network", () => {
 
 		// Onboarding: no payment service, so the operator is active at once (paymentRequired)
 		assert.deepEqual(
-			ride.calls.map(({ summary }) => summary),
+			callsByTaxi(ride),
 			expectedCalls(ride, { paymentFirst: false }),
 		);
 
