@@ -38,6 +38,14 @@
         "plate": { "type": "string", "maxLength": 32 },
         "seats": { "type": "integer", "minimum": 1 }
       }
+    },
+    "capacity": {
+      "type": "object",
+      "description": "What a vehicle can take on now (agent.status#capacity): its seats for passengers. The coordinator asks only vehicles with seats enough for a ride.",
+      "required": ["seats"],
+      "properties": {
+        "seats": { "type": "integer", "minimum": 1 }
+      }
     }
   }
 }

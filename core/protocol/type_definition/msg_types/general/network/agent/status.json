@@ -1,0 +1,34 @@
+{
+  "lexicon": 1,
+  "id": "com.hivemind-network.agent.status",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "An agent's state as the coordinator's pre-filter uses it (ADR-017): whether it can take a task, roughly where it is, and how much it can take on. Written into the coordinator's offer intake, which only the coordinator reads, and replaced at a fixed interval and whenever operationalStatus changes. An agent without one is asked only where too few agents with a known state fit a task.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["operationalStatus", "updatedAt"],
+        "properties": {
+          "operationalStatus": {
+            "type": "string",
+            "knownValues": ["available", "busy", "charging", "maintenance"],
+            "maxLength": 64,
+            "description": "Only an available agent is asked to answer a dispatch."
+          },
+          "position": {
+            "type": "ref",
+            "ref": "com.hivemind-network.defs#geoPoint",
+            "description": "Rounded to a grid of about 500 m; uncertaintyMeters says by how much."
+          },
+          "capacity": {
+            "type": "union",
+            "refs": [],
+            "description": "What the agent can take on, in a task type's terms, e.g. com.hivemind-network.mobility.ride#capacity."
+          },
+          "updatedAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}
