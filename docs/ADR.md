@@ -171,7 +171,7 @@ The task runner stored each step and then wrote to the spaces, but a failed spac
 
 ## ADR-008: An agent holds at most one active task
 
-Date: 2026-11-26. Status: proposed (PR #49).
+Date: 2026-11-26. Status: accepted (PR #49).
 
 ### Context
 
@@ -194,7 +194,7 @@ Each task was ranked and assigned on its own, and nothing compared an agent's ta
 
 ## ADR-009: An offer change is retried while it can still count
 
-Date: 2026-11-26. Status: proposed (PR #49).
+Date: 2026-11-26. Status: accepted (PR #49).
 
 ### Context
 
@@ -213,7 +213,7 @@ Before PR #49, an offer the coordinator failed to store was reported and lost un
 
 ## ADR-010: An assigned task fails when its agent does not start
 
-Date: 2026-11-30. Status: proposed (demo-sprint).
+Date: 2026-11-30. Status: accepted (PR #60).
 
 ### Context
 
@@ -236,7 +236,7 @@ An assigned task ended only when its agent wrote `completed` or `failed`. An age
 
 ## ADR-011: The demo deployment's coordinator is a did:plc on the Hivemind PDS
 
-Date: 2026-11-30. Status: proposed (demo-sprint).
+Date: 2026-11-30. Status: accepted (PR #60).
 
 ### Context
 

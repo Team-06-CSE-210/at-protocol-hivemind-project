@@ -68,6 +68,8 @@ function demo() {
 	const moved: string[] = [];
 	const statuses: [string, string][] = [];
 	let rides = 0;
+	// Whether the rider's app holds the places fixed
+	let locked = false;
 
 	const stream = new EventStream(DEFAULT_DEMO_CONFIG, PLACES, 10, {
 		currency: "USD",
@@ -102,6 +104,15 @@ function demo() {
 		},
 	} as unknown as DemoNetwork;
 	const rider = {
+		get placesLocked() {
+			return locked;
+		},
+		waitForTaxi: (places: RiderPlaces) => {
+			asked.push(`wait for a taxi from ${places.pickup.latE7}`);
+		},
+		stopWaiting: async () => {
+			asked.push("stop waiting");
+		},
 		request: async (request: RideRequest) => {
 			requests.push(request);
 			return { ended: Promise.resolve(undefined) };
@@ -133,6 +144,9 @@ function demo() {
 		moved,
 		statuses,
 		rides: () => rides,
+		lock: (value: boolean) => {
+			locked = value;
+		},
 		run: (command: unknown) => runCommand(command, context),
 	};
 }
@@ -204,6 +218,38 @@ test("a moved place loses its address and both roadside points, the other keeps 
 		dropoff: LITTLE_ITALY,
 	});
 	assert.deepEqual(moved, ["pickup", "dropoff"]);
+});
+
+test("the places stay where they are while the rider's app holds them fixed", async () => {
+	const { run, stream, moved, lock } = demo();
+
+	lock(true);
+	await assert.rejects(
+		run({ type: "setPickup", point: BALBOA_PARK }),
+		/stay where they are/,
+	);
+	await assert.rejects(
+		run({ type: "setDropoff", point: LITTLE_ITALY }),
+		/stay where they are/,
+	);
+	assert.deepEqual(stream.riderPlaces, PLACES);
+	assert.deepEqual(moved, []);
+
+	// Once the ride is over, or the rider stopped waiting
+	lock(false);
+	await run({ type: "setDropoff", point: LITTLE_ITALY });
+	assert.deepEqual(moved, ["dropoff"]);
+});
+
+test("waiting for a taxi starts from the rider's places, and stops when asked", async () => {
+	const { run, asked } = demo();
+
+	await run({ type: "waitForTaxi" });
+	await run({ type: "stopWaiting" });
+	assert.deepEqual(asked, [
+		`wait for a taxi from ${LITTLE_ITALY.latE7}`,
+		"stop waiting",
+	]);
 });
 
 test("a ride is requested from the rider's places, in the mode the page chose", async () => {

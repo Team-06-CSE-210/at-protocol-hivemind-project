@@ -34,7 +34,12 @@ import type {
 	TaxiStatus,
 	Zone,
 } from "../../demo/autonomous_taxi/demo_events";
-import { colorOf, type DemoState, rideUnderWay } from "../library/demo_state";
+import {
+	colorOf,
+	type DemoState,
+	placesLocked,
+	rideUnderWay,
+} from "../library/demo_state";
 import { E7, METERS_PER_DEGREE } from "../library/geo_points";
 import type { ViewConfig } from "../view_config";
 
@@ -210,6 +215,8 @@ function PlainMap({
 	// The layer all shapes are drawn on, kept at hand for ShapesInFlight
 	const shapes = useMemo(() => svg(), []);
 	const underWay = rideUnderWay(ride);
+	// The pins cannot be dragged while the places are fixed
+	const fixed = placesLocked(state);
 	const colors = dark ? NIGHT_COLORS : DAY_COLORS;
 	const suspended = new Set(
 		state.operators
@@ -389,14 +396,14 @@ function PlainMap({
 							point={places.pickup.pin}
 							icon={PICKUP_ICON}
 							label="Rider (pickup)"
-							draggable={!underWay}
+							draggable={!fixed}
 							onMove={onPickup}
 						/>
 						<DraggablePin
 							point={places.dropoff.pin}
 							icon={DROPOFF_ICON}
 							label="Destination"
-							draggable={!underWay}
+							draggable={!fixed}
 							onMove={onDropoff}
 						/>
 					</>
@@ -682,7 +689,9 @@ function Course({
 	}
 	const ahead = [
 		taxi.position,
-		...course.points.slice(nextPointOf(course.points, taxi.position)),
+		...course.points.slice(
+			nextPointOf(course.points, course.legEnd, taxi.position),
+		),
 	];
 	// Remounted when the kind changes: Leaflet reads a layer's attribution when it is added
 	return (
@@ -942,8 +951,14 @@ function areaOf(coverage: Coverage): number {
 }
 
 // Index of the first course point still ahead of the taxi: the end of the stretch it is on, the
-// stretch closest to it. Distances on a flat map scaled by the latitude, enough to compare.
-function nextPointOf(points: GeoPoint[], position: GeoPoint): number {
+// stretch of the current leg (up to legEnd) closest to it. Only that leg, as the next one may come
+// back along the same roads. Distances on a flat map scaled by the latitude, enough to compare.
+function nextPointOf(
+	points: GeoPoint[],
+	legEnd: number,
+	position: GeoPoint,
+): number {
+	const lastIndex = Math.min(Math.max(legEnd, 1), points.length - 1);
 	const scale = Math.cos((position.latE7 / E7) * (Math.PI / 180));
 	const flat = ({ latE7, lonE7 }: GeoPoint) => ({
 		x: lonE7 * scale,
@@ -952,7 +967,7 @@ function nextPointOf(points: GeoPoint[], position: GeoPoint): number {
 	const at = flat(position);
 	let closest = 1;
 	let closestDistance = Number.POSITIVE_INFINITY;
-	for (let index = 1; index < points.length; index++) {
+	for (let index = 1; index <= lastIndex; index++) {
 		const from = flat(points[index - 1]);
 		const to = flat(points[index]);
 		const dx = to.x - from.x;

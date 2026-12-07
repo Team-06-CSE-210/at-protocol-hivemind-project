@@ -52,7 +52,7 @@ export const MESSAGE_TYPES: MessageType[] = [
 			"Taxis that follow the zone (only allowlisted ones for a private zone)",
 		purpose: "Calls for offers. One per matched zone, deleted once assigned.",
 		privacy:
-			"Carries a coarsened pickup (about ±400 m) and no requester, so taxis can price the ride without learning who asked.",
+			"Carries a coarsened pickup and drop-off (about ±400 m) and no requester, so taxis can price the ride without learning who asked.",
 	},
 	{
 		name: "agent.offer",

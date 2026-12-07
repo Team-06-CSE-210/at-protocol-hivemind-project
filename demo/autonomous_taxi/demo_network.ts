@@ -14,7 +14,8 @@ import { HivemindAgent } from "../../hivemind_sdk/hivemind_agent.js";
 import { HivemindOrganization } from "../../hivemind_sdk/hivemind_organization.js";
 import { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
 import type { DemoConnection } from "./demo_connection.js";
-import type { ProtocolStep } from "./demo_events.js";
+import type { Coverage, ProtocolStep } from "./demo_events.js";
+import { HomeArea } from "./simulation/home_area.js";
 import type { RoadRouter } from "./simulation/road_routes.js";
 import {
 	TaxiBehavior,
@@ -22,7 +23,7 @@ import {
 	type TaxiFleetConfig,
 } from "./simulation/taxi_behavior.js";
 
-// The taxi demo's participants, onboarded in the order of README steps 8 to 10: the feed owners
+// The taxi demo's participants, onboarded in the order of README step 7 (items 2 to 4): the feed owners
 // and their zones, the operators and their taxis, the rider. Each has its own account and gateway
 // and uses the SDK, so the same steps run on the in-memory network and on a PDS;
 // demo_connection.ts provides either (AtprotoGateway, ADR-005). The zones overlap, so one request
@@ -92,7 +93,12 @@ export interface DemoNetworkHooks {
 	// A taxi moved (TaxiBehavior's onMove)
 	onMove(taxi: Did, position: GeoPoint): void;
 	// A taxi's way ahead changed (TaxiBehavior's onCourse); for the map only
-	onCourse?(taxi: Did, points: GeoPoint[], onRoads: boolean): void;
+	onCourse?(
+		taxi: Did,
+		points: GeoPoint[],
+		onRoads: boolean,
+		legEnd: number,
+	): void;
 	// A call to the coordinator; records reach the protocol log instead
 	onCall(step: DemoCall): void;
 	// Failures in background work: the agents
@@ -162,7 +168,7 @@ export async function startDemoNetwork(
 	checkAccountNames(fleet, scenario);
 	const vehicles = vehiclesByOperator(fleet, scenario);
 
-	// 1. The zones (step 8): each owner declares its feeds (K2); the coordinator indexes them from
+	// 1. The zones (step 7, item 2): each owner declares its feeds (K2); the coordinator indexes them from
 	//    the firehose and creates a feed space for each
 	const feeds: DemoFeed[] = [];
 	const owners = new Map<Did, HivemindOrganization>();
@@ -195,7 +201,7 @@ export async function startDemoNetwork(
 	const feedByRkey = new Map(feeds.map((feed) => [feed.rkey, feed]));
 	const feedByUri = new Map(feeds.map((feed) => [feed.uri, feed]));
 
-	// 2. The operators and their taxis (step 9): registration, then each taxi's profile, its
+	// 2. The operators and their taxis (step 7, item 3): registration, then each taxi's profile, its
 	//    enrollment, its place on private feeds, and its feeds. A taxi looks at the task space of a
 	//    task it accepted every retryMs, so the winner starts soon
 	const assignmentConfig: AssignmentConfig = {
@@ -226,6 +232,15 @@ export async function startDemoNetwork(
 			const operatorFeeds = operatorConfig.feeds.map(
 				(rkey) => feedByRkey.get(rkey) as DemoFeed,
 			);
+			// Where the operator's taxis cruise while free: its zones
+			const home =
+				operatorFeeds.length === 0
+					? undefined
+					: new HomeArea(
+							operatorFeeds.map(
+								({ declaration }) => declaration.coverage as Coverage,
+							),
+						);
 			const operator = await registerOperator(
 				connection,
 				operatorConfig,
@@ -254,10 +269,11 @@ export async function startDemoNetwork(
 					...(fleet.cruise === undefined
 						? {}
 						: { cruise: { config: fleet.cruise, budget: cruiseBudget } }),
+					...(home === undefined ? {} : { home }),
 					onMove: (position) => hooks.onMove(taxi.did, position),
 					router,
-					onCourse: (points, onRoads) =>
-						hooks.onCourse?.(taxi.did, points, onRoads),
+					onCourse: (points, onRoads, legEnd) =>
+						hooks.onCourse?.(taxi.did, points, onRoads, legEnd),
 				});
 				const agent = new HivemindAgent(
 					{
@@ -315,7 +331,7 @@ export async function startDemoNetwork(
 			}
 		}
 
-		// 3. The rider (step 10): registers; requests follow when the rider asks for a ride
+		// 3. The rider (step 7, item 4): registers; requests follow when the rider asks for a ride
 		const rider = await connection.participant(`${ACCOUNT_PREFIX}${RIDER}`);
 		names.set(rider.did, scenario.rider.displayName);
 		const client = new HivemindRequester({

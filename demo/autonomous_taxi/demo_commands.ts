@@ -13,8 +13,9 @@ import type { EventStream } from "./event_stream.js";
 import type { RiderApp } from "./rider_app.js";
 
 // The commands the demo page posts (demo_events.ts, DemoCommand): checked, then carried out on the
-// network as the participant who would do it. The rider requests, selects and cancels through
-// its app; a feed owner changes its zone's answer window or its private allowlist; the time
+// network as the participant who would do it. The rider requests, selects, cancels and waits for
+// a free taxi through its app, and cannot move its places while its app holds them fixed; a feed
+// owner changes its zone's answer window or its private allowlist; the time
 // scale changes how fast the taxis drive. What a command may ask for comes from
 // DemoConfig.commandLimits.
 // Used by: run_demo.ts
@@ -58,6 +59,12 @@ export async function runCommand(
 	switch (command.type) {
 		case "setPickup":
 		case "setDropoff": {
+			// Fixed from the request until the ride ends or the rider stops waiting for a taxi
+			if (rider.placesLocked) {
+				throw new Error(
+					"The pickup and destination stay where they are while a ride is requested, under way or waiting for a taxi",
+				);
+			}
 			// The place moves at once, without an address; the address follows when it is found
 			// (the roadside points go too: the road one place is reached by depends on the other)
 			const { pickup, dropoff, pickupAddress, dropoffAddress } =
@@ -97,6 +104,12 @@ export async function runCommand(
 			return;
 		case "cancelRide":
 			await rider.cancel(command.taskId);
+			return;
+		case "waitForTaxi":
+			rider.waitForTaxi(stream.riderPlaces);
+			return;
+		case "stopWaiting":
+			await rider.stopWaiting();
 			return;
 		case "setAnswerWindow": {
 			const zone = zoneOf(context, command.zoneUri);
@@ -193,6 +206,9 @@ function commandOf(posted: unknown, limits: CommandLimits): DemoCommand {
 			};
 		case "cancelRide":
 			return { type: "cancelRide", taskId: textOf(value.taskId, "taskId") };
+		case "waitForTaxi":
+		case "stopWaiting":
+			return { type: value.type };
 		case "setAnswerWindow":
 			return {
 				type: "setAnswerWindow",

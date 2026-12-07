@@ -32,6 +32,9 @@ export interface DemoConfig {
 	readonly maxTasksInSnapshot: number;
 	// Headless, choose mode: wait before the rider picks the best option, as a rider would look
 	readonly selectionDelayMs: number;
+	// A rider who waits for a free taxi (rider_app.ts, waitForTaxi): real milliseconds between
+	// the end of a request no taxi took and the next request
+	readonly waitRetryMs: number;
 	// Wait between a taxi's looks at the task space of a task it accepted (AssignmentConfig);
 	// short, so the winner starts soon on the in-memory network
 	readonly accessRetryMs: number;
@@ -86,6 +89,8 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	maxStepsInSnapshot: 500,
 	maxTasksInSnapshot: 50,
 	selectionDelayMs: 2_000,
+	// Long enough for taxis to finish rides or move, short enough that the rider sees it try
+	waitRetryMs: 10_000,
 	accessRetryMs: 250,
 	observerRetryMs: 10,
 	pdsPollIntervalMs: 500,

@@ -100,6 +100,12 @@ export default function MessagesTab({ state }: { state: DemoState }) {
 						simply refused.
 					</li>
 					<li>
+						<strong>PDS hosts.</strong> A space record sits on its author's own
+						PDS, outside the public repo, so it never reaches the firehose. It
+						is not end-to-end encrypted: whoever runs that PDS could read it, as
+						with any data a server keeps.
+					</li>
+					<li>
 						<strong>This page.</strong> It sees everything because the demo
 						reads every space with the coordinator's protocol observer. No
 						participant can.

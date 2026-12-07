@@ -82,6 +82,9 @@ export interface Course {
 	points: GeoPoint[];
 	// Along the roads, from the route service; false: straight lines
 	onRoads: boolean;
+	// Index in points where the current leg ends (the pickup, or the dropoff on the last leg):
+	// the map looks for the taxi on this leg only, as the next leg may pass the same roads
+	legEnd: number;
 	// Along the roads: the credit the route service's terms ask the map to show
 	attribution?: string;
 }
@@ -214,6 +217,18 @@ export interface Ride {
 	failureReason?: string;
 }
 
+// The rider waits for a free taxi: after a request no taxi took (noOffers), the rider's app
+// requests the same ride again until a taxi takes it or offers come to choose from, no zone
+// covers the pickup, or the rider stops waiting (rider_app.ts, waitForTaxi)
+export interface RiderWaiting {
+	// When the rider chose to wait (real time)
+	since: string;
+	// Requests made while waiting
+	tries: number;
+	// When the app requests again (real time); none while a request is out
+	nextTryAt?: string;
+}
+
 // One answer to a call for offers, as the coordinator received it in its offer intake
 export interface TaskOffer {
 	agent: string;
@@ -331,6 +346,8 @@ export type DemoEvent =
 			ride?: Ride;
 			// Why the rider's app did not request the latest ride, if it did not
 			refusal?: string;
+			// The rider waits for a free taxi
+			waiting?: RiderWaiting;
 			tasks: CoordinatorTask[];
 			steps: ProtocolStep[];
 			// Simulated seconds per real second
@@ -349,6 +366,8 @@ export type DemoEvent =
 	| { type: "riderPlaces"; places: RiderPlaces }
 	// The rider's app did not request the ride, and tells the rider why
 	| { type: "rideRefused"; reason: string }
+	// The rider waits for a free taxi (waiting), or no longer (none)
+	| { type: "riderWaiting"; waiting?: RiderWaiting }
 	| { type: "ride"; ride: Ride }
 	| { type: "coordinatorTask"; task: CoordinatorTask }
 	| { type: "step"; step: ProtocolStep }
@@ -366,6 +385,9 @@ export type DemoCommand =
 	| { type: "requestRide"; passengers: number; chooseFromBest: boolean }
 	| { type: "selectOption"; taskId: string; optionId: string }
 	| { type: "cancelRide"; taskId: string }
+	// No taxi took the last request: request it again until one does (RiderWaiting), or stop
+	| { type: "waitForTaxi" }
+	| { type: "stopWaiting" }
 	| { type: "setAnswerWindow"; zoneUri: string; answerWindowMs: number }
 	| { type: "setRiderAllowed"; zoneUri: string; allowed: boolean }
 	| { type: "setTimeScale"; timeScale: number }
