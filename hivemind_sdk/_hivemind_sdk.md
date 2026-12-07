@@ -114,9 +114,12 @@ Two-step offers (ADR-013): a behavior may answer `onDispatch` with a quick estim
 `quick`, for a ride in straight lines) and implement `onRefine`. When the coordinator updates the
 dispatch with a `refine` list that names the agent (`self`, the agent's DID), the router asks
 `onRefine` once and writes the precise offer under the same record key, until `refine.respondBy`.
-A refinement asked while the quick answer is still being written is answered once that is done. An
-agent that won another task meanwhile declines instead. A behavior without `onRefine` answers
-precisely in `onDispatch`; its offers carry no `precision` and it is never asked.
+A refinement asked while the quick answer is still being written is answered once that is done,
+also if the write is reported as failed in the end (the error is still reported). An agent that
+won another task meanwhile declines instead. A behavior without `onRefine` answers precisely in
+`onDispatch`; its offers carry no `precision` and it is never asked. A quick answer from it, or
+from a router without `self`, is refused like an invalid accept: reported through `onError`, not
+written.
 
 Once every dispatch of a task is deleted and no decision or write is running, the router forgets
 the task, so a long-running agent keeps state only for open dispatches (`trackedTasks` counts
@@ -131,7 +134,8 @@ through `onError` and writes nothing. Declines may carry a reason.
 
 A failed key generation or write is retried up to `maxWriteAttempts`, reusing the validated offer
 and any key already generated. Each retry rechecks closure and the latest deadline. After exhaustion
-the router reports `onError`; a later dispatch delivery can retry the retained offer. This retry
+the router reports `onError`; a later dispatch delivery can retry the retained offer, a precise
+one too, until `refine.respondBy` and without asking `onRefine` again. This retry
 state lasts for the router instance, not across process restarts. After a restart, a dispatch that
 is still open is answered again under a new key; the coordinator takes that as a new offer from the
 agent, which replaces its earlier one. `withdraw(taskId)` closes a pending decision immediately,

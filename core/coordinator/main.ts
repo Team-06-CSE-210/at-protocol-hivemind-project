@@ -159,6 +159,27 @@ const OPTIONAL_SETTINGS: Readonly<
 	Record<string, Readonly<Record<string, string>>>
 > = {
 	observer: { logFile: "string" },
+	tasks: { refinementBudgetsPerMinute: "object" },
+};
+
+// Settings whose values need more than the right type: what is wrong with a value, if anything
+const VALUE_CHECKS: Readonly<
+	Record<
+		string,
+		Readonly<Record<string, (value: unknown) => string | undefined>>
+	>
+> = {
+	tasks: {
+		// Budgets per task type NSID (TasksConfig.refinementBudgetsPerMinute)
+		refinementBudgetsPerMinute: (value) =>
+			!Array.isArray(value) &&
+			Object.values(value as object).every(
+				(budget) =>
+					typeof budget === "number" && Number.isFinite(budget) && budget >= 0,
+			)
+				? undefined
+				: "must map task type NSIDs to budgets of 0 or more",
+	},
 };
 
 // Names the protocol fixes for every coordinator (ADR-006): clients derive them from the DID, so
@@ -265,6 +286,12 @@ function withFileValues(
 			if (typeof value !== expected || value === null) {
 				throw new ConfigFileError(
 					`${fileName}: "${section}.${key}" must be a ${expected}`,
+				);
+			}
+			const problem = VALUE_CHECKS[section]?.[key]?.(value);
+			if (problem !== undefined) {
+				throw new ConfigFileError(
+					`${fileName}: "${section}.${key}" ${problem}`,
 				);
 			}
 		}

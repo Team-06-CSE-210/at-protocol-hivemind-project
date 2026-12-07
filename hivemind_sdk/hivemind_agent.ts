@@ -355,11 +355,17 @@ export class AgentOfferRouter {
 		if (pending?.closed || pending?.sent) {
 			return;
 		}
-		// An operator may still be deciding when the coordinator updates respondBy
+		// An operator may still be deciding when the coordinator updates respondBy. Once asked for
+		// a precise offer, the refinement's respondBy holds: a precise offer whose writes all
+		// failed is written again (the retained offer) until then
 		if (pending) {
-			pending.dispatch = { ...pending.dispatch, respondBy: dispatch.respondBy };
+			const refine = pending.refined === true ? dispatch.refine : undefined;
+			pending.dispatch = {
+				...pending.dispatch,
+				respondBy: refine?.respondBy ?? dispatch.respondBy,
+			};
 		}
-		if (pending?.busy || !this.isOpen(dispatch)) {
+		if (pending?.busy || !this.isOpen(pending?.dispatch ?? dispatch)) {
 			return;
 		}
 		if (!pending) {
@@ -367,6 +373,7 @@ export class AgentOfferRouter {
 			this.offers.set(dispatch.taskId, pending);
 		}
 		pending.busy = true;
+		let failure: { error: unknown } | undefined;
 		try {
 			if (!pending.offer) {
 				const answer = await this.dependencies.behavior.onDispatch(
@@ -384,6 +391,17 @@ export class AgentOfferRouter {
 					if (offer.payload === undefined) {
 						throw new Error(
 							"AgentOfferRouter: an accepted offer needs a payload",
+						);
+					}
+					// A quick offer is made precise only through onRefine, for an agent that knows its
+					// own DID; without them the coordinator would ask in vain and wait (ADR-013)
+					if (
+						offer.precision === "quick" &&
+						(this.dependencies.behavior.onRefine === undefined ||
+							this.dependencies.self === undefined)
+					) {
+						throw new Error(
+							"AgentOfferRouter: a quick offer needs onRefine and self; answer precisely without them",
 						);
 					}
 					// The coordinator checks accepted terms with the task type's module and drops
@@ -408,14 +426,31 @@ export class AgentOfferRouter {
 					: offer;
 			}
 			await this.writeOffer(pending);
+		} catch (error) {
+			failure = { error };
 		} finally {
 			pending.busy = false;
 			this.forgetIfClosed(dispatch.taskId);
 		}
-		// A refinement asked while the quick answer was being written: answer it now
+		// A refinement asked while the quick answer was being written: answer it now, also if the
+		// last write was reported as failed, as it reached the coordinator. The write's failure is
+		// still reported, after the refinement
 		const asked = pending.refineRequest;
 		if (asked !== undefined && this.askedToRefine(pending, asked)) {
-			await this.refine(pending, asked);
+			try {
+				await this.refine(pending, asked);
+			} catch (error) {
+				if (failure === undefined) {
+					throw error;
+				}
+				throw new AggregateError(
+					[failure.error, error],
+					"AgentOfferRouter: the quick offer's write and the refinement failed",
+				);
+			}
+		}
+		if (failure !== undefined) {
+			throw failure.error;
 		}
 	}
 
@@ -453,8 +488,10 @@ export class AgentOfferRouter {
 		}
 		pending.refined = true;
 		pending.busy = true;
-		// Writes are open until the refinement's respondBy now
+		// Writes are open until the refinement's respondBy now. The precise offer is not sent until
+		// its write succeeds, so a later delivery of the dispatch can write it again
 		pending.dispatch = { ...dispatch, respondBy: refine.respondBy };
+		pending.sent = false;
 		try {
 			// Called on the behavior, which may need its own state
 			const answer = await behavior.onRefine(structuredClone(dispatch));

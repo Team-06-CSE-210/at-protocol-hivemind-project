@@ -469,6 +469,51 @@ describe("task runner: auto mode", () => {
 			[TAXI_TWO],
 		);
 	});
+
+	test("an offer deleted while the end of collection is checked does not end it", async () => {
+		const harness = await seededHarness();
+		const taskId = taskIdFor("deletedatend");
+		harness.spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		harness.spaces.pushOffer(created(TAXI_TWO, "d1", decline(taskId)));
+		await settle(harness);
+
+		// Taxi one's offer is stored; hold the read of who else must answer until it is deleted
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reached = () => {};
+		const held = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const { publicIndex } = harness.stores;
+		const listAgentsServing = publicIndex.listAgentsServing.bind(publicIndex);
+		let holding = true;
+		publicIndex.listAgentsServing = async (uri) => {
+			if (holding) {
+				holding = false;
+				reached();
+				await gate;
+			}
+			return listAgentsServing(uri);
+		};
+		harness.spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
+		await held;
+		harness.spaces.pushOffer(
+			deleted(TAXI_ONE, "com.hivemind-network.agent.offer", "o1"),
+		);
+		release();
+		await settle(harness);
+
+		// The deletion withdrew the offer before collection could end on it
+		const task = await harness.stores.tasks.get(taskId);
+		assert.equal(task?.state.phase, "collecting");
+		assert.equal(harness.spaces.assignments.size, 0);
+		assert.deepEqual(
+			task?.offers.map(({ agent }) => agent),
+			[TAXI_TWO],
+		);
+	});
 });
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -24,7 +24,7 @@
           "refine": {
             "type": "ref",
             "ref": "#refinement",
-            "description": "Two-step offers (ADR-013): set once respondBy has passed, when the coordinator asks the agents of the best quick offers for precise ones."
+            "description": "Two-step offers (ADR-013): set when collection of quick offers ends (respondBy passed, or every eligible agent answered) and the coordinator asks the agents of the best quick offers for precise ones."
           },
           "createdAt": { "type": "string", "format": "datetime" }
         }

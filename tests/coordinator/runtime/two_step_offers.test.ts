@@ -66,8 +66,23 @@ async function seededHarness(
 ): Promise<Harness> {
 	const stores = createMemoryStores(COORDINATOR);
 	await seedParticipants(stores);
-	const spaces = new FakeSpaceService();
-	const clock = new ManualClock(START);
+	return restartedHarness(
+		stores,
+		new FakeSpaceService(),
+		new ManualClock(START),
+		profile,
+		config,
+	);
+}
+
+// A runner on stores, spaces and a clock that may hold an earlier runner's tasks
+async function restartedHarness(
+	stores: CoordinatorStores,
+	spaces: FakeSpaceService,
+	clock: ManualClock,
+	profile: RefinementProfile = PROFILE,
+	config: TasksConfig = NO_ROUNDS_TASKS_CONFIG,
+): Promise<Harness> {
 	const errors: unknown[] = [];
 	const ride: AnyTaskTypeModule = { ...rideTaskType, refinement: profile };
 	const runner = new TaskRunner(
@@ -178,19 +193,91 @@ describe("two-step offers", () => {
 		assert.deepEqual(harness.errors, []);
 	});
 
-	test("an agent not asked may still make its offer precise before respondBy", async (context) => {
+	test("once precise offers are asked for, an agent not asked cannot answer any more", async (context) => {
 		const harness = await seededHarness();
 		context.after(() => harness.runner.stop());
 		const taskId = await quickAnswers(harness, "refineown");
 
-		// Taxi two was not asked, but its own precise offer before respondBy is an offer like any
+		// Both answered early, so taxi one is asked before respondBy. Taxi two was not asked: its
+		// precise offer now comes too late, though respondBy has not passed (ADR-013)
 		harness.spaces.pushOffer(
 			created(TAXI_TWO, "two-refineown", offer(taskId, 10, "precise")),
 		);
 		await harness.runner.settled();
 		await advance(harness, PROFILE.refineWindowMs);
-		assert.equal(harness.spaces.assignments.get(taskId)?.agent, TAXI_TWO);
+		assert.equal(harness.spaces.assignments.get(taskId)?.agent, TAXI_ONE);
 		assert.deepEqual(harness.errors, []);
+	});
+
+	test("the quick offers' deadline queued behind the answer that starts the refinement does not end collection", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const taskId = taskIdFor("refinequeued");
+		harness.spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await harness.runner.settled();
+		harness.spaces.pushOffer(
+			created(TAXI_TWO, "two-refinequeued", offer(taskId, 90, "quick")),
+		);
+		await harness.runner.settled();
+
+		// Taxi one's quick offer, the last answer, is stored; while the runner reads who else must
+		// answer, respondBy passes and its deadline queues up behind
+		let open = () => {};
+		const opened = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		let arrive = () => {};
+		const reached = new Promise<void>((resolve) => {
+			arrive = resolve;
+		});
+		const { publicIndex } = harness.stores;
+		const listAgentsServing = publicIndex.listAgentsServing.bind(publicIndex);
+		let holding = true;
+		publicIndex.listAgentsServing = async (uri) => {
+			if (holding) {
+				holding = false;
+				arrive();
+				await opened;
+			}
+			return listAgentsServing(uri);
+		};
+		harness.spaces.pushOffer(
+			created(TAXI_ONE, "one-refinequeued", offer(taskId, 60, "quick")),
+		);
+		await reached;
+		harness.clock.advanceBy(30_000);
+		open();
+		await harness.runner.settled();
+
+		// The answer asked taxi one for a precise offer; the old deadline does not end that
+		assert.equal(harness.spaces.phaseOf(taskId), "collecting");
+		assert.deepEqual(refineOf(harness, taskId)?.agents, [TAXI_ONE]);
+		harness.spaces.pushOffer(
+			created(TAXI_ONE, "one-refinequeued", offer(taskId, 75, "precise")),
+		);
+		await harness.runner.settled();
+		const terms = harness.spaces.assignments.get(taskId)?.terms as unknown as {
+			pickupEtaSeconds: number;
+		};
+		assert.equal(terms.pickupEtaSeconds, 75);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("after a restart, the precise offers asked for before still count against the budget", async () => {
+		const profile = { ...PROFILE, budgetPerMinute: 1 };
+		const first = await seededHarness(profile);
+		const { stores, spaces, clock } = first;
+		const before = await quickAnswers(first, "refinebefore");
+		assert.deepEqual(refineOf(first, before)?.agents, [TAXI_ONE]);
+		await first.runner.stop();
+
+		// The same minute, a new process: the one precise offer the budget allows is spent
+		const second = await restartedHarness(stores, spaces, clock, profile);
+		const after = await quickAnswers(second, "refineafter");
+		assert.equal(refineOf(second, after), undefined);
+		assert.equal(spaces.assignments.get(after)?.agent, TAXI_ONE);
+		await second.runner.stop();
+		assert.deepEqual([...first.errors, ...second.errors], []);
 	});
 
 	test("with the budget spent, no one is asked and the quick offers decide", async (context) => {
@@ -220,6 +307,65 @@ describe("two-step offers", () => {
 
 		assert.equal(refineOf(harness, taskId), undefined);
 		assert.equal(harness.spaces.assignments.get(taskId)?.agent, TAXI_ONE);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("two tasks asked the same agent: the round serves the other with a free agent's quick offer", async (context) => {
+		const harness = await seededHarness(PROFILE, {
+			...NO_ROUNDS_TASKS_CONFIG,
+			assignmentIntervalMs: 10_000,
+		});
+		context.after(() => harness.runner.stop());
+		const first = await quickAnswers(harness, "fallbackfirst");
+		const second = await quickAnswers(harness, "fallbacksecond");
+		assert.deepEqual(refineOf(harness, first)?.agents, [TAXI_ONE]);
+		assert.deepEqual(refineOf(harness, second)?.agents, [TAXI_ONE]);
+		for (const [taskId, name] of [
+			[first, "fallbackfirst"],
+			[second, "fallbacksecond"],
+		] as const) {
+			harness.spaces.pushOffer(
+				created(TAXI_ONE, `one-${name}`, offer(taskId, 75, "precise")),
+			);
+		}
+		await harness.runner.settled();
+
+		// Taxi two's quick offers no longer count, but they are the fallback: both tasks are served
+		await advance(harness, 10_000);
+		const { assignments } = harness.spaces;
+		assert.deepEqual(
+			new Set([first, second].map((taskId) => assignments.get(taskId)?.agent)),
+			new Set([TAXI_ONE, TAXI_TWO]),
+		);
+		const byTaxiTwo = [first, second].find(
+			(taskId) => assignments.get(taskId)?.agent === TAXI_TWO,
+		) as TaskId;
+		const terms = assignments.get(byTaxiTwo)?.terms as unknown as {
+			pickupEtaSeconds: number;
+		};
+		assert.equal(terms.pickupEtaSeconds, 90);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("without rounds, a task whose asked agent was taken falls back on a free agent's quick offer", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const first = await quickAnswers(harness, "takenfirst");
+		const second = await quickAnswers(harness, "takensecond");
+		assert.deepEqual(refineOf(harness, second)?.agents, [TAXI_ONE]);
+
+		// Taxi one's precise offer wins the first task; for the second it is taken
+		harness.spaces.pushOffer(
+			created(TAXI_ONE, "one-takenfirst", offer(first, 75, "precise")),
+		);
+		await harness.runner.settled();
+		harness.spaces.pushOffer(
+			created(TAXI_ONE, "one-takensecond", offer(second, 75, "precise")),
+		);
+		await harness.runner.settled();
+		const { assignments } = harness.spaces;
+		assert.equal(assignments.get(first)?.agent, TAXI_ONE);
+		assert.equal(assignments.get(second)?.agent, TAXI_TWO);
 		assert.deepEqual(harness.errors, []);
 	});
 
@@ -276,6 +422,16 @@ describe("load monitor", () => {
 		clock.advanceBy(60_000);
 		assert.equal(monitor.askedInWindow(RIDE_TASK_TYPE), 0);
 		assert.equal(monitor.shortlistSize(RIDE_TASK_TYPE, profile, 1), 3);
+	});
+
+	test("a reserved shortlist counts at once, and what was not asked for goes back", () => {
+		const monitor = new LoadMonitor(new ManualClock(START));
+		const settle = monitor.reserve(RIDE_TASK_TYPE, 3);
+		assert.equal(monitor.askedInWindow(RIDE_TASK_TYPE), 3);
+		assert.equal(monitor.shortlistSize(RIDE_TASK_TYPE, profile, 1), 3);
+		assert.equal(monitor.shortlistSize(RIDE_TASK_TYPE, profile, 4), 1);
+		settle(1);
+		assert.equal(monitor.askedInWindow(RIDE_TASK_TYPE), 1);
 	});
 
 	test("a deployment's own budget replaces the task type's", () => {

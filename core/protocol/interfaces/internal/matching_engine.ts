@@ -31,9 +31,12 @@ export interface MatchingEngine {
 	): Promise<RankedOption[]>;
 
 	/**
-	 * One offer for as many of the round's tasks as possible, each agent at most once, and among
-	 * those the set that scores best over all tasks together.
+	 * One offer for as many of the round's tasks as possible, each agent at most once; among
+	 * those, the set with the fewest fallback candidates, and among those the set that scores
+	 * best over all tasks together.
 	 * -> the tasks share one task type, and so the criteria
+	 * -> a fallback candidate (ADR-013: a quick offer of an agent not asked for a precise one) is
+	 *    taken only where it lets the round serve one more task
 	 * -> values are compared over the whole round, unlike rank(): a task whose offers are all
 	 *    slow does not count its best one as fully as a task with a fast one
 	 * -> a task left out gets no assignment: its candidates' agents went to other tasks

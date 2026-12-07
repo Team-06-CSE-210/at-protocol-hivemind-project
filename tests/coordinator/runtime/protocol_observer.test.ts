@@ -359,10 +359,43 @@ test("flags a dispatch left open, a late offer and an invalid record", async (t)
 	);
 	await world.settle(GRACE_MS);
 
+	// The late answer is judged after the grace period, as a dispatch asking its author for a
+	// precise offer could still be on its way
 	assert.deepEqual(
 		world.anomalies().map(({ rule }) => rule),
-		["lateOffer", "invalidRecord", "dispatchLeftOpen"],
+		["invalidRecord", "lateOffer", "dispatchLeftOpen"],
 	);
+});
+
+test("a precise offer seen before the dispatch that asked for it is not late", async (t) => {
+	const world = await observedWorld();
+	t.after(() => world.observer.stop());
+	await world.spaces.setUpFeedSpace(DOWNTOWN_FEED);
+	await world
+		.gatewayOf(FEED_OWNER)
+		.putRecord(
+			hivemind.feed.declaration.$nsid,
+			"downtown",
+			feedDeclaration() as unknown as TypedObject,
+		);
+	await world.settle();
+	const taskId = taskIdFor("refinedfirst");
+	await openTask(world, taskId, 1_000);
+
+	// The offer intake syncs first: taxi one's precise offer, dated after respondBy, then the
+	// dispatch that asked it until 4 s
+	await answer(world, TAXI_ONE, taskId, new Date(START.getTime() + 2_000));
+	await world.settle();
+	await world.spaces.writeDispatch(DOWNTOWN_FEED, {
+		...dispatchFor(taskId, 1_000),
+		refine: {
+			agents: [TAXI_ONE],
+			respondBy: l.toDatetimeString(new Date(START.getTime() + 4_000)),
+		},
+	});
+	await world.settle(GRACE_MS);
+
+	assert.deepEqual(world.anomalies(), []);
 });
 
 test("a precise offer asked for after respondBy is not late until the refinement's respondBy", async (t) => {

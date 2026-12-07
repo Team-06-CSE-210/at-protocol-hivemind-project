@@ -65,6 +65,10 @@
           "type": "array",
           "items": { "type": "ref", "ref": "#featureValue" },
           "maxLength": 32
+        },
+        "fallback": {
+          "type": "boolean",
+          "description": "A quick offer of an agent not asked for a precise one (ADR-013): taken only where it lets the round serve more tasks."
         }
       }
     },
