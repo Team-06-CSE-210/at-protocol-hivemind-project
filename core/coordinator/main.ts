@@ -18,6 +18,10 @@ import {
 	PdsSpaceAuthority,
 } from "../protocol/communication/network/at_gateway_pds.js";
 import { identityResolverFor } from "../protocol/communication/network/identity_resolver.js";
+import {
+	SpaceNotificationReceiver,
+	SpaceSync,
+} from "../protocol/communication/network/space_sync.js";
 import type {
 	AtprotoGateway,
 	SpaceAuthority,
@@ -29,7 +33,10 @@ import type { MatchingEngine } from "../protocol/interfaces/internal/matching_en
 import type { ProtocolLogEntry } from "../protocol/interfaces/internal/protocol_log.js";
 import type { RequestRouter } from "../protocol/interfaces/internal/request_router.js";
 import type { SpaceService } from "../protocol/interfaces/internal/space_service.js";
-import type { CoordinatorStores } from "../protocol/interfaces/internal/stores.js";
+import type {
+	CoordinatorStores,
+	RevisionStore,
+} from "../protocol/interfaces/internal/stores.js";
 import type { Did } from "../protocol/interfaces/internal/types.js";
 import {
 	ATTESTATION_KEY_FRAGMENT,
@@ -159,6 +166,7 @@ const OPTIONAL_SETTINGS: Readonly<
 	Record<string, Readonly<Record<string, string>>>
 > = {
 	observer: { logFile: "string" },
+	runtime: { spaceNotifyUrl: "string" },
 	tasks: { refinementBudgetsPerMinute: "object" },
 };
 
@@ -169,6 +177,14 @@ const VALUE_CHECKS: Readonly<
 		Readonly<Record<string, (value: unknown) => string | undefined>>
 	>
 > = {
+	runtime: {
+		followSpaces: (value) =>
+			value === "push" || value === "poll"
+				? undefined
+				: 'must be "push" or "poll"',
+		spaceNotifyUrl: (value) =>
+			URL.canParse(value as string) ? undefined : "must be a URL",
+	},
 	tasks: {
 		// Budgets per task type NSID (TasksConfig.refinementBudgetsPerMinute)
 		refinementBudgetsPerMinute: (value) =>
@@ -493,56 +509,84 @@ export async function startNetworkCoordinator(
 		throw new UnpublishedIdentityError(coordinator, problems);
 	}
 
-	// 3. Storage and network access
+	// 3. Storage and network access. Pushed space changes reach the XRPC server, which therefore
+	//    listens before the coordinator follows any space; its API is attached once it runs
 	const stores = openSqliteStores(data, coordinator);
+	const notifications = new SpaceNotificationReceiver();
+	const syncFor = (revisionStore?: RevisionStore): SpaceSync | undefined =>
+		runtime.followSpaces === "push"
+			? new SpaceSync({
+					endpoint: runtime.spaceNotifyUrl ?? identity.serviceUrl,
+					notifications,
+					...(revisionStore === undefined ? {} : { revisionStore }),
+					resyncIntervalMs: runtime.spaceResyncIntervalMs,
+					onError: (error) => console.error(error),
+				})
+			: undefined;
+	const sync = syncFor(stores.revisions);
 	const gateway = new PdsGateway({
 		agent,
 		didResolver,
 		firehoseService: runtime.firehoseUrl,
 		revisionStore: stores.revisions,
+		...(sync === undefined ? {} : { sync }),
 		pollIntervalMs: runtime.spacePollIntervalMs,
 		onError: (error) => console.error(error),
 	});
 	const authority = new PdsSpaceAuthority(agent);
-
-	// 4. The services, the coordinator and its XRPC server
-	const services = await selectServices({ coordinator, gateway, authority });
-	const running = await startCoordinator(
-		{ coordinator, gateway, stores, services, signer, clock: systemClock },
-		configs,
-	);
-	// A server that cannot listen (port in use) stops what already runs
 	let server: RunningXrpcServer;
 	try {
 		server = await startXrpcServer({
-			api: running.api,
 			coordinator,
 			serviceFragment: identity.serviceFragment,
 			resolveSigningKey: (did, forceRefresh) =>
 				didResolver.did.resolveAtprotoKey(did, forceRefresh),
 			clock: systemClock,
 			port: runtime.xrpcPort,
+			spaceNotifications: notifications,
 		});
 	} catch (error) {
-		await running.stop();
+		sync?.stop();
 		stores.close();
 		throw error;
 	}
-	console.log(`Coordinator ${coordinator} listening on port ${server.port}`);
 
-	// 5. The protocol log, if configured: the observer gets a gateway without a revision store,
-	//    so it reads every space from the start, and the feeds the index knows already
+	// 4. The services and the coordinator; a coordinator that cannot start stops the server
+	const services = await selectServices({ coordinator, gateway, authority });
+	let running: RunningCoordinator;
+	try {
+		running = await startCoordinator(
+			{ coordinator, gateway, stores, services, signer, clock: systemClock },
+			configs,
+		);
+	} catch (error) {
+		sync?.stop();
+		await server.close();
+		stores.close();
+		throw error;
+	}
+	server.attach(running.api);
+	console.log(
+		`Coordinator ${coordinator} listening on port ${server.port}; spaces followed by ${runtime.followSpaces}`,
+	);
+
+	// 5. The protocol log, if configured: the observer gets a gateway (and with push, a sync)
+	//    without a revision store, so it reads every space from the start, and the feeds the index
+	//    knows already
 	const { logFile } = configs.observer;
 	let observer: ProtocolObserver | undefined;
+	let observerSync: SpaceSync | undefined;
 	let protocolLog: ReturnType<typeof openProtocolLogFile> | undefined;
 	if (logFile !== undefined) {
 		protocolLog = openProtocolLogFile(logFile);
+		observerSync = syncFor();
 		observer = new ProtocolObserver(
 			{
 				gateway: new PdsGateway({
 					agent,
 					didResolver,
 					firehoseService: runtime.firehoseUrl,
+					...(observerSync === undefined ? {} : { sync: observerSync }),
 					pollIntervalMs: runtime.spacePollIntervalMs,
 					onError: (error) => console.error(error),
 				}),
@@ -563,6 +607,8 @@ export async function startNetworkCoordinator(
 		// Every part is stopped even if one fails; the failures are reported together afterwards
 		stop: async () => {
 			observer?.stop();
+			observerSync?.stop();
+			sync?.stop();
 			const failures: unknown[] = [];
 			for (const stopPart of [
 				async () => protocolLog?.close(),
