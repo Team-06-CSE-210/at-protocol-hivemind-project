@@ -13,6 +13,7 @@ import {
 	stopsFarFromRoad,
 	straightLineDistance,
 	straightRoute,
+	withStops,
 } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 
 // The taxis' routes on their own: OSRM answers come from a fake fetch, nothing goes online.
@@ -103,6 +104,42 @@ describe("road routes: OSRM", () => {
 		assert.equal(toPickup.secondsAt.length, toPickup.points.length);
 	});
 
+	test("counts the turns the leg's duration holds, spread over its stretches", async () => {
+		// Stretches of 100 and 120 s, but 264 s for the leg: 44 s of turns, 20 % on every stretch.
+		// The second leg's duration adds nothing, so its stretches stay as they are
+		const [first, second] = OSRM_ANSWER.routes[0].legs;
+		const answer = {
+			...OSRM_ANSWER,
+			routes: [
+				{
+					...OSRM_ANSWER.routes[0],
+					legs: [
+						{ ...first, duration: 264 },
+						{ ...second, duration: 500 },
+					],
+				},
+			],
+		};
+		const { fetchRoute } = fakeFetch(answer);
+		const legs = await new OsrmRoadRouter(CONFIG, { fetchRoute }).route([
+			TAXI,
+			PICKUP,
+			DROPOFF,
+		]);
+
+		assert.ok(Array.isArray(legs));
+		const [toPickup, toDropoff] = legs;
+		// The road's stretches: from the point onto the road (index 1) to the last road point
+		const onRoad = (leg: (typeof legs)[number]) =>
+			leg.secondsAt[leg.secondsAt.length - 2] - leg.secondsAt[1];
+		assert.ok(Math.abs(onRoad(toPickup) - 264) < 1e-9);
+		assert.ok(Math.abs(onRoad(toDropoff) - 500) < 1e-9);
+		// The first stretch takes its share of the turns: 100 s of 220, times 264
+		assert.ok(
+			Math.abs(toPickup.secondsAt[2] - toPickup.secondsAt[1] - 120) < 1e-9,
+		);
+	});
+
 	test("answers nothing, and says why, when the service fails, errs or is out of reach", async () => {
 		const stops = [TAXI, PICKUP];
 		const offline = (async () => {
@@ -168,6 +205,50 @@ describe("road routes: OSRM", () => {
 		assert.equal(sentAt.length, 3);
 		assert.ok(sentAt[1] - sentAt[0] >= 45, `${sentAt[1] - sentAt[0]} ms`);
 		assert.ok(sentAt[2] - sentAt[1] >= 45, `${sentAt[2] - sentAt[1]} ms`);
+	});
+
+	test("never sends a request called off before its turn, and keeps the pace without it", async () => {
+		const { urls, fetchRoute } = fakeFetch(OSRM_ANSWER);
+		const errors: unknown[] = [];
+		const router = new OsrmRoadRouter(
+			{ ...CONFIG, minIntervalMs: 100 },
+			{ fetchRoute, onError: (error) => errors.push(error) },
+		);
+		const first = router.route([TAXI, PICKUP, DROPOFF]);
+		const callOff = new AbortController();
+		const calledOff = router.route([PICKUP, TAXI, DROPOFF], callOff.signal);
+		callOff.abort();
+		const started = Date.now();
+		await first;
+		const third = router.route([TAXI, PICKUP, DROPOFF]);
+
+		assert.equal(await calledOff, undefined);
+		assert.ok(Array.isArray(await third));
+		// The called-off request was never sent, and is not an error
+		assert.equal(urls.length, 2);
+		assert.ok(!urls.some((url) => url.includes("32.748;-117.197,")));
+		assert.equal(errors.length, 0);
+		// The third waited one interval after the first, not two
+		assert.ok(Date.now() - started < 190, `${Date.now() - started} ms`);
+	});
+
+	test("gives up a request in flight when it is called off, without an error", async () => {
+		const errors: unknown[] = [];
+		const fetchRoute = ((_input: string | URL | Request, init?: RequestInit) =>
+			new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () =>
+					reject(init.signal?.reason),
+				);
+			})) as typeof fetch;
+		const router = new OsrmRoadRouter(CONFIG, {
+			fetchRoute,
+			onError: (error) => errors.push(error),
+		});
+		const callOff = new AbortController();
+		const answer = router.route([TAXI, PICKUP], callOff.signal);
+		setTimeout(() => callOff.abort(), 10);
+		assert.equal(await answer, undefined);
+		assert.equal(errors.length, 0);
 	});
 
 	test("waits minIntervalMs between two requests", async () => {
@@ -247,6 +328,17 @@ describe("road routes: driving a leg", () => {
 });
 
 describe("road routes: stops off the road", () => {
+	test("times the way to and from the road at the fallback speed when the leg has no road", () => {
+		// Both stops snapped onto the same road point: no road stretch to average over
+		const roadPoint: GeoPoint = { latE7: 327500000, lonE7: -1171800000 };
+		const leg = withStops(PICKUP, DROPOFF, [roadPoint], [], [], 10);
+		const offRoadMeters =
+			straightLineDistance(PICKUP, roadPoint) +
+			straightLineDistance(roadPoint, DROPOFF);
+		assert.ok(durationOf(leg) > 0);
+		assert.ok(Math.abs(durationOf(leg) - offRoadMeters / 10) < 1e-6);
+	});
+
 	test("a leg knows how far its stops lie from the road the service found", async () => {
 		const { fetchRoute } = fakeFetch(OSRM_ANSWER);
 		const legs = await new OsrmRoadRouter(CONFIG, { fetchRoute }).route([

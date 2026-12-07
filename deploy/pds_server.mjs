@@ -5,6 +5,38 @@ import { envToCfg, envToSecrets, PDS, readEnv } from "@atproto/pds";
 
 const env = readEnv();
 const pds = await PDS.create(envToCfg(env), envToSecrets(env));
+
+// Caddy asks here before it gets a certificate on demand (Caddyfile): yes for the PDS itself and
+// for the handles of its accounts, no for anything else. The published PDS images serve this
+// route; @atproto/pds of this alpha does not, so without it no handle would get a certificate
+pds.app.get("/tls-check", async (request, response) => {
+	try {
+		const { domain } = request.query;
+		if (typeof domain !== "string" || domain === "") {
+			return response
+				.status(400)
+				.json({ error: "InvalidRequest", message: "domain is missing" });
+		}
+		if (domain === pds.ctx.cfg.service.hostname) {
+			return response.json({ success: true });
+		}
+		const isHandleDomain = pds.ctx.cfg.identity.serviceHandleDomains.some(
+			(suffix) => domain.endsWith(suffix),
+		);
+		const account = isHandleDomain
+			? await pds.ctx.accountManager.getAccount(domain)
+			: null;
+		if (!account) {
+			return response
+				.status(404)
+				.json({ error: "NotFound", message: "not a handle on this PDS" });
+		}
+		return response.json({ did: account.did, handle: account.handle });
+	} catch {
+		return response.status(500).json({ error: "InternalServerError" });
+	}
+});
+
 await pds.start();
 console.log(`PDS listening on port ${env.port}`);
 

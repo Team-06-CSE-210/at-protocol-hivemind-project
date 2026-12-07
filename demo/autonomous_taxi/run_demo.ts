@@ -257,7 +257,7 @@ async function main(): Promise<void> {
 			{
 				onMove: (did, position: GeoPoint) =>
 					stream.send({ type: "taxiMoved", did, position }),
-				onCourse: (did, points, onRoads) =>
+				onCourse: (did, points, onRoads, legEnd) =>
 					stream.send({
 						type: "taxiCourse",
 						did,
@@ -267,6 +267,7 @@ async function main(): Promise<void> {
 									course: {
 										points,
 										onRoads,
+										legEnd,
 										...(onRoads && routing !== undefined
 											? { attribution: routing.service.attribution }
 											: {}),

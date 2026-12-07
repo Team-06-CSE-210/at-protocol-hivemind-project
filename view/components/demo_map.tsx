@@ -682,7 +682,9 @@ function Course({
 	}
 	const ahead = [
 		taxi.position,
-		...course.points.slice(nextPointOf(course.points, taxi.position)),
+		...course.points.slice(
+			nextPointOf(course.points, course.legEnd, taxi.position),
+		),
 	];
 	// Remounted when the kind changes: Leaflet reads a layer's attribution when it is added
 	return (
@@ -942,8 +944,14 @@ function areaOf(coverage: Coverage): number {
 }
 
 // Index of the first course point still ahead of the taxi: the end of the stretch it is on, the
-// stretch closest to it. Distances on a flat map scaled by the latitude, enough to compare.
-function nextPointOf(points: GeoPoint[], position: GeoPoint): number {
+// stretch of the current leg (up to legEnd) closest to it. Only that leg, as the next one may come
+// back along the same roads. Distances on a flat map scaled by the latitude, enough to compare.
+function nextPointOf(
+	points: GeoPoint[],
+	legEnd: number,
+	position: GeoPoint,
+): number {
+	const lastIndex = Math.min(Math.max(legEnd, 1), points.length - 1);
 	const scale = Math.cos((position.latE7 / E7) * (Math.PI / 180));
 	const flat = ({ latE7, lonE7 }: GeoPoint) => ({
 		x: lonE7 * scale,
@@ -952,7 +960,7 @@ function nextPointOf(points: GeoPoint[], position: GeoPoint): number {
 	const at = flat(position);
 	let closest = 1;
 	let closestDistance = Number.POSITIVE_INFINITY;
-	for (let index = 1; index < points.length; index++) {
+	for (let index = 1; index <= lastIndex; index++) {
 		const from = flat(points[index - 1]);
 		const to = flat(points[index]);
 		const dx = to.x - from.x;

@@ -82,6 +82,9 @@ export interface Course {
 	points: GeoPoint[];
 	// Along the roads, from the route service; false: straight lines
 	onRoads: boolean;
+	// Index in points where the current leg ends (the pickup, or the dropoff on the last leg):
+	// the map looks for the taxi on this leg only, as the next leg may pass the same roads
+	legEnd: number;
 	// Along the roads: the credit the route service's terms ask the map to show
 	attribution?: string;
 }
