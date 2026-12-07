@@ -31,6 +31,14 @@ import type {
 	TypedObject,
 } from "../../interfaces/internal/types.js";
 import { authorityOf } from "../../protocol_config/space_definition.js";
+import type {
+	NotifyTarget,
+	SpaceReader,
+	SpaceSync,
+	SpaceWriter,
+	SyncAuthorization,
+	WriterSync,
+} from "./space_sync.js";
 
 // Real gateway: talks to PDSes running the Spaces public beta pinned in package.json (@atproto/pds
 // 0.6.4, @atproto/space 0.1.0; ADR-015). One instance per account.
@@ -42,6 +50,10 @@ import { authorityOf } from "../../protocol_config/space_definition.js";
 // 4. first sync of a writer: its whole repo, verified (com.atproto.space.getRepo)
 // 5. afterwards: its new operations, MAC-checked      (com.atproto.space.listRepoOps)
 // Every request after step 2 is signed with the P-256 key the credential is bound to.
+//
+// When step 5 runs: with a SpaceSync (PdsGatewayOptions.sync), when the space host notifies a
+// change (ADR-016), and the read is shared with the other accounts of the process that follow the
+// space; without one, every pollIntervalMs (the fallback where the space host cannot reach us).
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Constants
@@ -71,9 +83,13 @@ export interface PdsGatewayOptions {
 	didResolver: IdResolver;
 	// WebSocket URL of a relay or PDS, for watchPublic, e.g. wss://bsky.network
 	firehoseService?: string;
-	// Lets a watch resume after a restart; without one every watch replays the whole space
+	// Lets a watch resume after a restart; without one every watch replays the whole space.
+	// Not used with sync, which has its own
 	revisionStore?: RevisionStore;
-	// How often followed spaces are checked for new writes
+	// Follow spaces by push: the process's shared SpaceSync, whose endpoint the space hosts can
+	// reach. Without one, followed spaces are polled
+	sync?: SpaceSync;
+	// Without sync: how often followed spaces are checked for new writes
 	pollIntervalMs?: number;
 	// Errors that happen in the background, after watchSpace has already returned
 	onError?: (error: unknown) => void;
@@ -96,16 +112,11 @@ interface OpEntry {
 	value?: unknown;
 }
 
-interface WriterSync {
-	revision: string;
-	changes: RecordChange[];
-}
-
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Atproto Gateway
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-export class PdsGateway implements AtprotoGateway {
+export class PdsGateway implements AtprotoGateway, SpaceReader {
 	readonly did: Did;
 
 	private readonly agent: Agent;
@@ -215,14 +226,18 @@ export class PdsGateway implements AtprotoGateway {
 		space: SpaceRef,
 		onChange: (change: RecordChange) => void,
 	): Promise<() => void> {
-		// Progress of this watch per writer
+		if (this.options.sync !== undefined) {
+			return this.options.sync.follow(this, space, onChange);
+		}
+
+		// Without push: progress of this watch per writer
 		const syncedRevisions = new Map<Did, string>();
 		let stopped = false;
 		let roundRunning = false;
 
 		// One round: ask the space host who writes, then fetch what changed per writer
 		const syncRound = async () => {
-			for (const writer of await this.listWriters(space)) {
+			for (const writer of await this.listSpaceWriters(space)) {
 				if (stopped) {
 					return;
 				}
@@ -241,8 +256,8 @@ export class PdsGateway implements AtprotoGateway {
 				// First sync of this writer: whole repo; afterwards: only new operations
 				const sync =
 					lastRevision === undefined
-						? await this.readWholeRepo(space, writer.repo)
-						: await this.readOpsSince(space, writer.repo, lastRevision);
+						? await this.readSpaceRepo(space, writer.repo)
+						: await this.readSpaceOps(space, writer.repo, lastRevision);
 				for (const change of sync.changes) {
 					if (!stopped) {
 						onChange(change);
@@ -289,8 +304,25 @@ export class PdsGateway implements AtprotoGateway {
 		return stop;
 	}
 
+	// * * * * * * * * * * * * * * * * * *
+	// Space Interaction: reading (SpaceReader, for SpaceSync)
+	// * * * * * * * * * * * * * * * * * *
+
+	// A fresh credential from the space host, which checks the account's access; with a target,
+	// also registered for notifications of the space's changes
+	async authorizeSync(
+		space: SpaceRef,
+		target?: NotifyTarget,
+	): Promise<SyncAuthorization> {
+		const { expiresAtMs, spaceRev } = await this.requestCredential(
+			space,
+			target,
+		);
+		return { expiresAtMs, ...(spaceRev === undefined ? {} : { spaceRev }) };
+	}
+
 	// The writer set, from the space host (the authority's PDS); paginated
-	private async listWriters(space: SpaceRef): Promise<WriterEntry[]> {
+	async listSpaceWriters(space: SpaceRef): Promise<SpaceWriter[]> {
 		const writers: WriterEntry[] = [];
 		let cursor: string | undefined;
 		do {
@@ -312,10 +344,7 @@ export class PdsGateway implements AtprotoGateway {
 
 	// A writer's whole repo as a STAR archive, checked against the commit's MAC and set hash.
 	// Used for the first sync, because the ops log may have been shortened by the host.
-	private async readWholeRepo(
-		space: SpaceRef,
-		writer: Did,
-	): Promise<WriterSync> {
+	async readSpaceRepo(space: SpaceRef, writer: Did): Promise<WriterSync> {
 		const encapsulation = await encapsulate(
 			(await this.kemKeyOf(writer)) as `did:key:${string}`,
 		);
@@ -351,7 +380,7 @@ export class PdsGateway implements AtprotoGateway {
 	// A writer's operations since a revision. Every page carries the writer's current commit;
 	// the last page's is checked by MAC. Not yet checked: that the operations add up to the
 	// commit's set hash (LtHash).
-	private async readOpsSince(
+	async readSpaceOps(
 		space: SpaceRef,
 		writer: Did,
 		since: string,
@@ -496,6 +525,7 @@ export class PdsGateway implements AtprotoGateway {
 	// Credentials and signed requests
 	// * * * * * * * * * * * * * * * * * *
 
+	// A credential for reading the space: the cached one while it is valid for another minute
 	private async credentialFor(space: SpaceRef): Promise<string> {
 		const cached = this.credentials.get(space);
 		if (
@@ -504,7 +534,14 @@ export class PdsGateway implements AtprotoGateway {
 		) {
 			return cached.token;
 		}
+		return (await this.requestCredential(space)).token;
+	}
 
+	// Ask for a credential, and with notify, register that target for notifications
+	private async requestCredential(
+		space: SpaceRef,
+		notify?: NotifyTarget,
+	): Promise<{ token: string; expiresAtMs: number; spaceRev?: string }> {
 		// 1. The account's own PDS vouches that this app acts for the account
 		let delegationToken: string;
 		try {
@@ -516,7 +553,8 @@ export class PdsGateway implements AtprotoGateway {
 			throw asAccessDenied(xrpcErrorName(error)) ?? error;
 		}
 
-		// 2. The space host (the authority's PDS) decides, and binds the credential to our P-256 key
+		// 2. The space host (the authority's PDS) decides, and binds the credential to our P-256 key.
+		//    A target is called back (confirmRegistration) before it is registered
 		const authorityPds = await this.pdsOf(authorityOf(space));
 		const response = await fetch(
 			`${authorityPds}/xrpc/com.atproto.space.authorizeSpaceSync`,
@@ -527,11 +565,13 @@ export class PdsGateway implements AtprotoGateway {
 					space,
 					credentialKey: (await this.credentialKey).did(),
 					delegationToken,
+					...(notify === undefined ? {} : { notify }),
 				}),
 			},
 		);
 		const body = (await response.json()) as {
 			credential?: string;
+			spaceRev?: string;
 			error?: string;
 			message?: string;
 		};
@@ -541,11 +581,15 @@ export class PdsGateway implements AtprotoGateway {
 				new Error(`authorizeSpaceSync failed: ${body.error} ${body.message}`)
 			);
 		}
-		this.credentials.set(space, {
+		const credential = {
 			token: body.credential,
 			expiresAtMs: jwtExpiryMs(body.credential),
-		});
-		return body.credential;
+		};
+		this.credentials.set(space, credential);
+		return {
+			...credential,
+			...(body.spaceRev === undefined ? {} : { spaceRev: body.spaceRev }),
+		};
 	}
 
 	// GET on the PDS of `audience`: the authority for the space host, the writer for its repo.

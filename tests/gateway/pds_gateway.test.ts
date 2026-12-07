@@ -5,18 +5,51 @@ import {
 	PdsSpaceAuthority,
 } from "../../core/protocol/communication/network/at_gateway_pds.js";
 import { identityResolverFor } from "../../core/protocol/communication/network/identity_resolver.js";
-import { runGatewayContract } from "./gateway_contract.js";
+import { startSpaceNotificationServer } from "../../core/protocol/communication/network/space_notification_server.js";
+import {
+	SpaceNotificationReceiver,
+	SpaceSync,
+} from "../../core/protocol/communication/network/space_sync.js";
+import { type GatewayWorld, runGatewayContract } from "./gateway_contract.js";
 
 // The same contract against a real PDS and PLC directory, started in this process by
-// @atproto/dev-env (both on the frozen Spaces public beta). Takes about half a minute.
+// @atproto/dev-env (both on the frozen Spaces public beta), once with polling and once with push
+// (ADR-016): the three accounts share one SpaceSync, as the accounts of one process do. The PDS
+// runs in dev mode, so it calls the notification endpoint on localhost. About half a minute each.
 
 // Polling fast keeps the test short; the default is 2 s
 const POLL_INTERVAL_MS = 100;
 
-runGatewayContract("PDS (frozen Spaces public beta)", async () => {
+runGatewayContract("PDS (frozen Spaces public beta), polling", () =>
+	pdsWorld("poll"),
+);
+runGatewayContract("PDS (frozen Spaces public beta), push", () =>
+	pdsWorld("push"),
+);
+
+async function pdsWorld(follow: "poll" | "push"): Promise<GatewayWorld> {
 	const network = await TestNetworkNoAppView.create({});
 	const didResolver = identityResolverFor(network.plc.url);
 	const backgroundErrors: unknown[] = [];
+	const onError = (error: unknown) => {
+		backgroundErrors.push(error);
+		console.error("Background error:", error);
+	};
+
+	// Push: one notification endpoint and one SpaceSync for the three accounts
+	const notifications = new SpaceNotificationReceiver();
+	const server =
+		follow === "push"
+			? await startSpaceNotificationServer(notifications, 0)
+			: undefined;
+	const sync =
+		server === undefined
+			? undefined
+			: new SpaceSync({
+					endpoint: `http://localhost:${server.port}`,
+					notifications,
+					onError,
+				});
 
 	// Each account logs in with a password, as the demo's accounts do
 	async function login(name: string): Promise<AtpAgent> {
@@ -34,11 +67,9 @@ runGatewayContract("PDS (frozen Spaces public beta)", async () => {
 			didResolver,
 			// The PDS serves its own firehose (com.atproto.sync.subscribeRepos)
 			firehoseService: network.pds.url.replace(/^http/, "ws"),
+			...(sync === undefined ? {} : { sync }),
 			pollIntervalMs: POLL_INTERVAL_MS,
-			onError: (error) => {
-				backgroundErrors.push(error);
-				console.error("Background error:", error);
-			},
+			onError,
 		});
 	}
 
@@ -50,14 +81,19 @@ runGatewayContract("PDS (frozen Spaces public beta)", async () => {
 		},
 		rider: gatewayFor(await login("rider")),
 		taxi: gatewayFor(await login("taxi")),
-		// A few poll rounds
+		// A few poll rounds, or a notification and its read
 		settle: () =>
 			new Promise((resolve) => setTimeout(resolve, 4 * POLL_INTERVAL_MS)),
 		close: async () => {
+			sync?.stop();
+			await server?.close();
 			await network.close();
 			if (backgroundErrors.length > 0) {
-				throw new AggregateError(backgroundErrors, "Errors while polling");
+				throw new AggregateError(
+					backgroundErrors,
+					`Errors while following spaces by ${follow}`,
+				);
 			}
 		},
 	};
-});
+}
