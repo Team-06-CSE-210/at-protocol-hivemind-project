@@ -15,7 +15,7 @@
 | `tests/` | tests, in folders named after what they test; `tests/e2e/` runs one ride on a real PDS (see `tests/_tests.md`) |
 | `scripts/` | build and test scripts and the coordinator's identity tools (see `scripts/_scripts.md`) |
 | `deploy/` | the demo deployment: Docker Compose, HTTPS, the deployment's config (see `deploy/_deploy.md`) |
-| `docs/` | decisions (`ADR.md`), conventions, the style sheet, glossary |
+| `docs/` | decisions (`ADR.md`), conventions, the style sheet, glossary, the load test (`Load_Test.md`) and the business case (`Business_Case.md`) |
 
 Every code folder in this table has an overview doc named `_<folder>.md` that also describes its subfolders; `core/protocol/` is described in `core/_core.md`. Imports point toward `core/`, never out of it; only `core/coordinator/main.ts` imports from `services/`.
 
