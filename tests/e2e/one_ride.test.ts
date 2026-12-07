@@ -33,11 +33,13 @@ import {
 // PLC directory (@atproto/dev-env, frozen Spaces public beta) with every real part: the coordinator as
 // main.js runs it (startNetworkCoordinator: its services, the XRPC server the PDS asks, the
 // identity check), and the demo's participants with the SDK clients and TaxiBehavior through
-// PdsGateway, onboarded as npm run demo -- --network local does. About half a minute.
+// PdsGateway, onboarded as npm run demo -- --network local does. Both follow their spaces by push
+// (ADR-016), as on the local network. About half a minute.
 
 const COORDINATOR_PASSWORD = "coordinator-password";
 const DEMO_PASSWORD = "demo-password";
-// Fast polling keeps the test short; the coordinator's default is 2 s, the demo's 1 s
+// Fast polling keeps the test short where something still polls: the stranger's gateway, and the
+// waits between tries; the coordinator's default is 2 s, the demo's 1 s
 const POLL_INTERVAL_MS = 100;
 
 // A free port for the coordinator's XRPC server; its URL goes into the DID document first
@@ -95,9 +97,14 @@ describe("one ride on the local network", () => {
 			t,
 			(hooks) =>
 				connectToPds(
-					{ configs, handleDomain: "test" },
+					{
+						configs,
+						handleDomain: "test",
+						spaceNotifyUrl: "http://localhost:{port}",
+					},
 					{
 						...DEFAULT_DEMO_CONFIG,
+						spaceNotifyPort: 0,
 						pdsPollIntervalMs: POLL_INTERVAL_MS,
 						networkRetryMs: POLL_INTERVAL_MS,
 					},

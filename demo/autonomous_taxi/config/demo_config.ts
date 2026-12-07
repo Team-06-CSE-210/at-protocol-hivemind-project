@@ -41,19 +41,27 @@ export interface DemoConfig {
 	// new time scale takes effect at the next round, so the offers of one round all count in the
 	// same simulated seconds
 	readonly assignmentIntervalMs: number;
-	// Wait between a taxi's looks at the task space of a task it accepted (AssignmentConfig);
-	// short, so the winner starts soon on the in-memory network
+	// In memory: wait before a taxi tries again a task space it could not reach
+	// (AssignmentConfig); a refusal is final (ADR-016)
 	readonly accessRetryMs: number;
 	// Wait between the protocol observer's attempts to follow a task space the coordinator has
 	// not created yet; short, so the observer's timings stay close on the in-memory network
 	readonly observerRetryMs: number;
-	// On a PDS (--network): how often the participants and the observer check the spaces they
+	// On a PDS (--network), with push (ADR-016): port of the endpoint the PDS notifies of changes
+	// in the spaces the demo's accounts follow (0: any free one). On a deployment the runner is
+	// told the URL the PDS reaches it at (run_demo.ts --space-notify-url); the local PDS reaches
+	// localhost
+	readonly spaceNotifyPort: number;
+	// With push: every this many ms each followed space is listed again, in case a notification
+	// was lost
+	readonly spaceResyncIntervalMs: number;
+	// On a PDS without push: how often the participants and the observer check the spaces they
 	// follow for new records (PdsGateway polls; the coordinator has its own interval). Every
 	// participant polls every space it follows, so the PDS's load grows with the fleet: at 500 ms
 	// the 17 accounts of the current scenario kept the demo PDS at full CPU
 	readonly pdsPollIntervalMs: number;
 	// On a PDS: wait between attempts at a space that refuses for now (a feed space being
-	// created, a task space before the assignment), for taxis and observer alike
+	// created) or could not be reached, for taxis and observer alike
 	readonly networkRetryMs: number;
 	// The observer reads the spaces on its own schedule, so its log can trail the rider; the
 	// ride's report waits this long at most for the observer to log the ride's end
@@ -103,6 +111,8 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	assignmentIntervalMs: 10_000,
 	accessRetryMs: 250,
 	observerRetryMs: 10,
+	spaceNotifyPort: 8_788,
+	spaceResyncIntervalMs: 60_000,
 	pdsPollIntervalMs: 1_000,
 	networkRetryMs: 500,
 	observedEndWaitMs: 10_000,

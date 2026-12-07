@@ -57,11 +57,16 @@ import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 // the coordinator sees (coordinator_view.ts).
 //
 // Run from the repository root:
-//   npm run demo -- [--network memory|local|<config file>] [--headless] [--log <file>]
+//   npm run demo -- [--network memory|local|<config file>] [--space-notify-url <url>] [--headless]
+//                   [--log <file>]
 // --network: memory (the default) runs everything in this process. local uses the PDS of
 // start_local.ts and the coordinator started with --local; a config file (the deployment's, as
 // main.js --config takes it) uses that PDS and coordinator. On a PDS the demo accounts log in with
 // HIVEMIND_DEMO_PASSWORD, and the protocol log needs the coordinator's password (README).
+// --space-notify-url: on a deployment, the public URL at which its PDS reaches this runner's
+// notification endpoint (DemoConfig.spaceNotifyPort), so the demo's accounts follow their spaces
+// by push (ADR-016); the server's runner gets it from docker-compose.yml. Without it they poll. On
+// the local network they always use push, at localhost.
 // The page requests the rides, one at a time, and changes the zones and the time scale through
 // commands (demo_commands.ts). With --headless the scenario's ride starts at once, and the process
 // ends with it: exit code 0 if the ride completed without anomalies.
@@ -637,10 +642,15 @@ async function connect(
 		return connectInMemory(config, hooks);
 	}
 	const target = await pdsTargetOf(network);
+	const spaceNotifyUrl = argumentAfter("--space-notify-url");
 	console.log(
 		`On ${target.configs.identity.pdsUrl}, coordinator ${target.configs.identity.accountIdentifier}`,
 	);
-	return connectToPds(target, config, hooks);
+	return connectToPds(
+		spaceNotifyUrl === undefined ? target : { ...target, spaceNotifyUrl },
+		config,
+		hooks,
+	);
 }
 
 // The value after a command-line flag, if the flag is there
