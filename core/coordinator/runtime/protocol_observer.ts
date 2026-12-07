@@ -99,6 +99,9 @@ interface ObservedTask {
 	assignedAgent?: Did;
 	openDispatches: Set<SpaceRef>;
 	milestones: Set<TaskMilestone>;
+	// Whether the dispatches are checked to be gone: once the task left collecting and, in choose
+	// mode, awaitingSelection (ADR-016)
+	dispatchCheckArmed?: boolean;
 	stopWatch?: () => void;
 }
 
@@ -427,7 +430,8 @@ export class ProtocolObserver {
 		}
 		task.assignedAgent ??= state.assignedAgent;
 
-		// Leaving collecting: the coordinator closes the dispatches when it publishes the phase
+		// Leaving collecting; the coordinator closes the dispatches when it publishes the phase, or
+		// in choose mode once the requester selected
 		if (state.phase !== "collecting") {
 			this.collectionEnded(task, state.phase);
 		}
@@ -476,17 +480,21 @@ export class ProtocolObserver {
 		}
 	}
 
-	// The task stopped collecting: once, a step, and its dispatches must be gone after the grace period
+	// The task stopped collecting: once, a step. Its dispatches must be gone after the grace period,
+	// except while the requester selects
 	private collectionEnded(task: ObservedTask, phase: string): void {
-		if (task.milestones.has("collected")) {
+		if (!task.milestones.has("collected")) {
+			this.milestone(task, "collected", phase);
+		}
+		if (phase === "awaitingSelection" || task.dispatchCheckArmed) {
 			return;
 		}
-		this.milestone(task, "collected", phase);
+		task.dispatchCheckArmed = true;
 		this.after(this.config.crossSpaceGraceMs, () => {
 			if (task.openDispatches.size > 0) {
 				this.anomaly(
 					"dispatchLeftOpen",
-					`${task.openDispatches.size} dispatch(es) still open ${this.config.crossSpaceGraceMs} ms after the task left collecting`,
+					`${task.openDispatches.size} dispatch(es) still open ${this.config.crossSpaceGraceMs} ms after the task was ${phase}`,
 					{ taskId: task.taskId },
 				);
 			}

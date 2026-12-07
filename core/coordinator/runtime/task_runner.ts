@@ -636,10 +636,11 @@ export class TaskRunner {
 		) {
 			return;
 		}
-		// The dispatches are closed when the next phase is published. The collection deadline stays
-		// armed until that phase is stored (commit re-arms or releases the timer): if storing fails
-		// after collection ended early, the deadline still ends it, and an offer that is tried again
-		// after respondBy cannot. If the deadline fires meanwhile, it finds the task moved on
+		// The dispatches are closed when a later phase is published (in choose mode, once the
+		// requester selected: publish). The collection deadline stays armed until the next phase is
+		// stored (commit re-arms or releases the timer): if storing fails after collection ended
+		// early, the deadline still ends it, and an offer that is tried again after respondBy
+		// cannot. If the deadline fires meanwhile, it finds the task moved on
 		// Two-step offers: the agents of the best quick offers are asked for precise ones first;
 		// their deadline (or their answers) end collection then
 		if (await this.refineIfNeeded(task)) {
@@ -1443,16 +1444,7 @@ export class TaskRunner {
 		// 1. The task space, with the requester as member
 		await spaces.createTaskSpace(taskId, task.requester);
 
-		// 2. The calls for offers: open while collecting, closed in every later phase
-		if (state.phase === "collecting") {
-			await this.writeDispatches(task);
-		} else {
-			for (const feed of task.matchedFeeds) {
-				await spaces.closeDispatch(feed, taskId);
-			}
-		}
-
-		// 3. An assignment: billed once per task, in the month it was issued; the winner joins the
+		// 2. An assignment: billed once per task, in the month it was issued; the winner joins the
 		//    task space while the task is assigned
 		if (assignment !== undefined) {
 			await billing.recordAssignment(
@@ -1462,6 +1454,17 @@ export class TaskRunner {
 			);
 			if (state.phase === "assigned") {
 				await spaces.assign(taskId, assignment);
+			}
+		}
+
+		// 3. The calls for offers: open while collecting and while the requester selects, closed
+		//    in every later phase. They close after the winner joined, because an agent looks at
+		//    the task space once: it won if the space opens, and lost if it is refused (ADR-016)
+		if (state.phase === "collecting") {
+			await this.writeDispatches(task);
+		} else if (state.phase !== "awaitingSelection") {
+			for (const feed of task.matchedFeeds) {
+				await spaces.closeDispatch(feed, taskId);
 			}
 		}
 
