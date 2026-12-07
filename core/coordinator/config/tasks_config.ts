@@ -22,6 +22,29 @@ export interface TasksConfig {
 	// Two-step offers (ADR-013): precise offers the agents of a task type can afford per minute, by
 	// task type NSID, where a deployment's differ from the task type's own (RefinementProfile)
 	readonly refinementBudgetsPerMinute?: Readonly<Record<string, number>>;
+	// With assignment rounds, the answer window lasts at least this many intervals, so the agents
+	// asked always have longer than the wait for the next round. A request's maxWaitMs still caps it
+	readonly minAnswerWindowRounds: number;
+	// Pre-filtered dispatch (ADR-017): a dispatch names the agents that may answer, those that fit
+	// the task best by their agent.status (TaskTypeModule.candidateScore). The first batch names
+	// candidatesPerTask of them, or a task type's own number (candidatesPerTaskType, by NSID)
+	readonly candidatesPerTask: number;
+	readonly candidatesPerTaskType?: Readonly<Record<string, number>>;
+	// While none of the agents asked takes the task, the next batch asks searchGrowthFactor times as
+	// many, up to searchBatches batches; then the task ends in noOffers. A request with widestSearch
+	// starts at the last batch
+	readonly searchBatches: number;
+	readonly searchGrowthFactor: number;
+	// The load the agents' answers put on the network: the coordinator names at most
+	// candidateBudgetPerMinute agents per minute and task type (candidateBudgetsPerMinute, by NSID,
+	// where they differ). Past it the batches shrink, but never below minCandidatesPerTask (times
+	// the growth of later batches)
+	readonly candidateBudgetPerMinute: number;
+	readonly candidateBudgetsPerMinute?: Readonly<Record<string, number>>;
+	readonly minCandidatesPerTask: number;
+	// An agent.status older than this counts as unknown: agents report at a fixed interval and
+	// whenever they become busy or available again
+	readonly statusMaxAgeMs: number;
 	// Delay before writes that failed (space writes, billing, storing an offer change) are tried
 	// again; it doubles with every failed attempt, up to maxRetryDelayMs
 	readonly firstRetryDelayMs: number;
@@ -35,6 +58,14 @@ export const DEFAULT_TASKS_CONFIG: TasksConfig = {
 	selectionWindowMs: 60_000,
 	startWindowMs: 60_000,
 	assignmentIntervalMs: 10_000,
+	minAnswerWindowRounds: 1.5,
+	candidatesPerTask: 20,
+	searchBatches: 3,
+	searchGrowthFactor: 2,
+	// 20 answers a second: at the 20 agents of a first batch, a new task every second
+	candidateBudgetPerMinute: 1_200,
+	minCandidatesPerTask: 10,
+	statusMaxAgeMs: 600_000,
 	firstRetryDelayMs: 1_000,
 	maxRetryDelayMs: 60_000,
 };

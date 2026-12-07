@@ -220,8 +220,8 @@ describe("two-step offers", () => {
 		);
 		await harness.runner.settled();
 
-		// Taxi one's quick offer, the last answer, is stored; while the runner reads who else must
-		// answer, respondBy passes and its deadline queues up behind
+		// Taxi one's quick offer, the last answer, is stored; before the runner checks whether
+		// everyone asked has answered, respondBy passes and its deadline queues up behind
 		let open = () => {};
 		const opened = new Promise<void>((resolve) => {
 			open = resolve;
@@ -230,16 +230,16 @@ describe("two-step offers", () => {
 		const reached = new Promise<void>((resolve) => {
 			arrive = resolve;
 		});
-		const { publicIndex } = harness.stores;
-		const listAgentsServing = publicIndex.listAgentsServing.bind(publicIndex);
+		const { tasks } = harness.stores;
+		const put = tasks.put.bind(tasks);
 		let holding = true;
-		publicIndex.listAgentsServing = async (uri) => {
-			if (holding) {
+		tasks.put = async (task) => {
+			await put(task);
+			if (holding && task.offers.some(({ agent }) => agent === TAXI_ONE)) {
 				holding = false;
 				arrive();
 				await opened;
 			}
-			return listAgentsServing(uri);
 		};
 		harness.spaces.pushOffer(
 			created(TAXI_ONE, "one-refinequeued", offer(taskId, 60, "quick")),

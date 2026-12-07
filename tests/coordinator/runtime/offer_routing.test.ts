@@ -53,6 +53,8 @@ test("routes a feed dispatch through the offer inbox into the coordinator, then 
 		gateway: world.taxi,
 		coordinator: COORDINATOR,
 		feeds: [DOWNTOWN_FEED],
+		// The coordinator's dispatch names the agents that may answer (ADR-017)
+		self: world.taxi.did,
 		behavior: {
 			onDispatch: async (dispatch) => {
 				const { payload } = rideOffer(dispatch.taskId, 180);

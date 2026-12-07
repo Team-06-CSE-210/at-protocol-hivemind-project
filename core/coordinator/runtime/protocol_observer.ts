@@ -57,6 +57,7 @@ const DISPATCH = hivemind.coordinator.dispatch.$nsid;
 const TASK_STATE = hivemind.coordinator.taskState.$nsid;
 const ASSIGNMENT = hivemind.coordinator.assignment.$nsid;
 const PROGRESS = hivemind.agent.progress.$nsid;
+const STATUS = hivemind.agent.status.$nsid;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Observer
@@ -244,9 +245,11 @@ export class ProtocolObserver {
 	// Records
 	// * * * * * * * * * * * * * * * * * *
 
-	// Log a change, check it against the rules, and update what is known about its task
+	// Log a change, check it against the rules, and update what is known about its task. Agent
+	// statuses are left out: every agent replaces its own at a fixed interval, they belong to no
+	// task, and the log would be mostly them (ADR-017)
 	private receive(change: RecordChange): void {
-		if (this.stopped) {
+		if (this.stopped || change.collection === STATUS) {
 			return;
 		}
 		const { action, author, collection, rkey, record, space } = change;
