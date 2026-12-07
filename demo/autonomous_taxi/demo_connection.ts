@@ -81,12 +81,18 @@ export interface DemoConnection {
 	// Wait between two looks at a space that refuses for now (a feed space being created, a task
 	// space before the assignment)
 	retryMs: number;
+	// The coordinator's assignment rounds (ADR-012): its tasks.assignmentIntervalMs; 0 without
+	// rounds. In memory the demo's own, on a PDS the deployment config's
+	assignmentIntervalMs: number;
 	// Wait until the coordinator has indexed a declared feed, as far as this side can see it;
 	// rejects with a DemoSetupError once that takes longer than the observer tries a space
 	whenFeedIndexed(feed: AtUri): Promise<void>;
 	// Record an operator's payment, where there is a stand-in for the payment service; a
 	// coordinator on a PDS takes operators without payment (BillingConfig.paymentRequired)
 	recordPayment?(operator: Did): Promise<void>;
+	// Report a failed payment of an operator's subscription, with the same stand-in: the
+	// coordinator suspends the operator, and with it its agents, until a payment is recorded
+	failPayment?(operator: Did): Promise<void>;
 	// Stop what this side runs: the in-memory coordinator, the observer
 	stop(): Promise<void>;
 }
@@ -108,6 +114,10 @@ export async function connectInMemory(
 		{ onError: hooks.onError, onProtocolLog: hooks.onProtocolLog },
 		{
 			...DEFAULT_COORDINATOR_CONFIGS,
+			tasks: {
+				...DEFAULT_COORDINATOR_CONFIGS.tasks,
+				assignmentIntervalMs: config.assignmentIntervalMs,
+			},
 			observer: {
 				...DEFAULT_COORDINATOR_CONFIGS.observer,
 				includeRecords: true,
@@ -145,6 +155,7 @@ export async function connectInMemory(
 		}),
 		observing: true,
 		retryMs: config.accessRetryMs,
+		assignmentIntervalMs: config.assignmentIntervalMs,
 		// Firehose deliveries arrive on a later turn of the event loop; then the observer follows
 		// the feed space, so a ride started right away is observed from its first dispatch
 		whenFeedIndexed: async (feed) => {
@@ -159,6 +170,12 @@ export async function connectInMemory(
 			await coordinator.running.billing.applyPaymentEvent(
 				operator,
 				"paymentSucceeded",
+			);
+		},
+		failPayment: async (operator) => {
+			await coordinator.running.billing.applyPaymentEvent(
+				operator,
+				"paymentFailed",
 			);
 		},
 		stop: () => coordinator.stop(),
@@ -305,6 +322,7 @@ export async function connectToPds(
 		}),
 		observing: observer !== undefined,
 		retryMs: config.networkRetryMs,
+		assignmentIntervalMs: target.configs.tasks.assignmentIntervalMs,
 		// Only the observer can see the feed space; without it the taxis try their feeds again.
 		// The observer follows a feed once it sees the declaration on the firehose, which it might
 		// miss, so the wait is bounded like the observer's own tries at a space

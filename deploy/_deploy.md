@@ -12,7 +12,7 @@ How to run Hivemind on a server with a domain, so the taxi demo runs on a real n
 | `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
 | `.env.example` | Host names and the certificate contact, for `docker compose`. Not secret. |
 | `coordinator.env.example` | The coordinator's two secrets, empty. |
-| `demo.env.example` | The demo runner's three secrets, empty. |
+| `demo.env.example` | The demo runner's three secrets, and the optional Mapbox token, empty. |
 | `hivemind.example.json` | The deployment's config: the coordinator's (`main.js --config`) and the demo's (`demo.handleDomain`). Not secret. |
 
 The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `coordinator.env`, `demo.env`, `demo-access.txt`, `hivemind.json`), `data/` and `backup/` stay out of git (`.gitignore`).
@@ -178,7 +178,7 @@ The demo runner checks the protocol with the coordinator's account, so it runs h
 docker compose stop demo
 ```
 
-1. Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD`, `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`). The demo password is your choice on a PDS where the demo accounts do not exist yet; once a run created them, every run logs in to them and needs that same password. The hosted runner of step 11 uses the same file.
+1. Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD`, `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`). The demo password is your choice on a PDS where the demo accounts do not exist yet; once a run created them, every run logs in to them and needs that same password. `MAPBOX_ACCESS_TOKEN` is optional: with a Mapbox account's public token the taxis follow Mapbox's routes with live traffic, without one FOSSGIS's public OSRM. The hosted runner of step 11 uses the same file.
 2. One ride, without the map. Exit code 0 means it completed and the protocol log shows no broken rule; 2 means it completed, but the protocol was not checked (the log did not show the ride's end in time); 1 means anything else:
    ```
    docker compose run --rm demo node dist/demo/autonomous_taxi/run_demo.js --network /config/hivemind.json --headless

@@ -89,6 +89,11 @@ export const rideTaskType: TaskTypeModule<RideRequest, RideOffer> = {
 		return [request.pickup];
 	},
 
+	// A feed that covers whole rides (a campus) takes only those that also end inside it
+	servicePoints(request: RideRequest): GeoPoint[] {
+		return [request.pickup, request.dropoff];
+	},
+
 	coarsen(request: RideRequest): RideRequest {
 		return {
 			...request,
@@ -116,5 +121,15 @@ export const rideTaskType: TaskTypeModule<RideRequest, RideOffer> = {
 		const pickupMinutes = Math.max(1, Math.round(offer.pickupEtaSeconds / 60));
 		const price = formatMoney(offer.price.amountMinor, offer.price.currency);
 		return `Pickup in ${pickupMinutes} min · ${price}`;
+	},
+
+	// Taxis estimate in straight lines first; the best three per ride ask a route service. Mapbox's
+	// Directions API allows 300 requests a minute (https://docs.mapbox.com/api/navigation/directions/);
+	// 200 leaves room for the requests riders' apps and assigned taxis make
+	refinement: {
+		unit: "road route request",
+		budgetPerMinute: 200,
+		maxShortlist: 3,
+		refineWindowMs: 3_000,
 	},
 };

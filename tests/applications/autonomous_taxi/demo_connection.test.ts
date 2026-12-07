@@ -72,3 +72,31 @@ test("on a PDS the demo needs its accounts' password", async () => {
 		/HIVEMIND_DEMO_PASSWORD/,
 	);
 });
+
+test("on a PDS the demo's speed changes follow the deployment's round interval", async () => {
+	const connection = await connectToPds(
+		{
+			configs: {
+				...LOCAL_COORDINATOR_CONFIGS,
+				identity: {
+					...LOCAL_COORDINATOR_CONFIGS.identity,
+					accountIdentifier: "did:plc:somecoordinator",
+				},
+				tasks: {
+					...LOCAL_COORDINATOR_CONFIGS.tasks,
+					assignmentIntervalMs: 15_000,
+				},
+			},
+			handleDomain: "test",
+		},
+		DEFAULT_DEMO_CONFIG,
+		{ onProtocolLog: () => {}, onError: () => {}, onNote: () => {} },
+		{ HIVEMIND_DEMO_PASSWORD: "demo-password" },
+	);
+	try {
+		assert.equal(connection.assignmentIntervalMs, 15_000);
+		assert.notEqual(DEFAULT_DEMO_CONFIG.assignmentIntervalMs, 15_000);
+	} finally {
+		await connection.stop();
+	}
+});

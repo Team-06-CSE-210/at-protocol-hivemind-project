@@ -1,7 +1,14 @@
-import type { RankCandidate, RankedOption, ScoringCriterion } from "./types.js";
+import type {
+	RankCandidate,
+	RankedOption,
+	RoundAssignment,
+	RoundTask,
+	ScoringCriterion,
+} from "./types.js";
 
 /**
- * Ranks the accepted offers of one task.
+ * Ranks the accepted offers of one task, and in an assignment round (ADR-012) picks one offer for
+ * as many of the round's tasks as possible.
  *
  * Runs in-process in TypeScript for now. If it moves to its own service (possibly Java), this
  * interface gets an internal.hivemind.* XRPC lexicon with the same input and output types, and
@@ -22,4 +29,21 @@ export interface MatchingEngine {
 		criteria: ScoringCriterion[],
 		candidates: RankCandidate[],
 	): Promise<RankedOption[]>;
+
+	/**
+	 * One offer for as many of the round's tasks as possible, each agent at most once; among
+	 * those, the set with the fewest fallback candidates, and among those the set that scores
+	 * best over all tasks together.
+	 * -> the tasks share one task type, and so the criteria
+	 * -> a fallback candidate (ADR-013: a quick offer of an agent not asked for a precise one) is
+	 *    taken only where it lets the round serve one more task
+	 * -> values are compared over the whole round, unlike rank(): a task whose offers are all
+	 *    slow does not count its best one as fully as a task with a fast one
+	 * -> a task left out gets no assignment: its candidates' agents went to other tasks
+	 * -> rejects like rank() for criteria or candidates it cannot score
+	 */
+	assignRound(
+		criteria: ScoringCriterion[],
+		tasks: RoundTask[],
+	): Promise<RoundAssignment[]>;
 }

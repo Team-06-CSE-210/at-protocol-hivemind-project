@@ -33,6 +33,7 @@ import {
 	fakeMatching,
 	fakeRouter,
 	fakeSigner,
+	NO_ROUNDS_TASKS_CONFIG,
 	OPERATOR,
 	RIDER,
 	registration,
@@ -81,7 +82,7 @@ async function startHarness(
 				reportError?.(error);
 			},
 		},
-		DEFAULT_TASKS_CONFIG,
+		NO_ROUNDS_TASKS_CONFIG,
 	);
 	await runner.start();
 	return { stores, spaces, clock, runner, errors };
@@ -179,6 +180,7 @@ describe("task runner: weighted ranking", () => {
 
 	test("a ranking that throws ends the task as failed instead of leaving it collecting", async (context) => {
 		const failingMatching: MatchingEngine = {
+			...fakeMatching,
 			rank: async () => {
 				throw new RankingInputError(
 					"Scoring criteria must have positive total weight",
@@ -208,6 +210,7 @@ describe("task runner: weighted ranking", () => {
 		const rankingError = new RankingInputError("Invalid scoring criteria");
 		const reportingError = new Error("Could not report ranking error");
 		const failingMatching: MatchingEngine = {
+			...fakeMatching,
 			rank: async () => {
 				throw rankingError;
 			},
@@ -238,6 +241,7 @@ describe("task runner: weighted ranking", () => {
 		const rankingError = new RankingInputError("Invalid scoring criteria");
 		const storageError = new Error("database offline");
 		const failingMatching: MatchingEngine = {
+			...fakeMatching,
 			rank: async () => {
 				throw rankingError;
 			},
@@ -460,6 +464,51 @@ describe("task runner: auto mode", () => {
 		// Only taxi two has answered, so the task still waits for respondBy
 		const task = await harness.stores.tasks.get(taskId);
 		assert.equal(task?.state.phase, "collecting");
+		assert.deepEqual(
+			task?.offers.map(({ agent }) => agent),
+			[TAXI_TWO],
+		);
+	});
+
+	test("an offer deleted while the end of collection is checked does not end it", async () => {
+		const harness = await seededHarness();
+		const taskId = taskIdFor("deletedatend");
+		harness.spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		harness.spaces.pushOffer(created(TAXI_TWO, "d1", decline(taskId)));
+		await settle(harness);
+
+		// Taxi one's offer is stored; hold the read of who else must answer until it is deleted
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reached = () => {};
+		const held = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const { publicIndex } = harness.stores;
+		const listAgentsServing = publicIndex.listAgentsServing.bind(publicIndex);
+		let holding = true;
+		publicIndex.listAgentsServing = async (uri) => {
+			if (holding) {
+				holding = false;
+				reached();
+				await gate;
+			}
+			return listAgentsServing(uri);
+		};
+		harness.spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
+		await held;
+		harness.spaces.pushOffer(
+			deleted(TAXI_ONE, "com.hivemind-network.agent.offer", "o1"),
+		);
+		release();
+		await settle(harness);
+
+		// The deletion withdrew the offer before collection could end on it
+		const task = await harness.stores.tasks.get(taskId);
+		assert.equal(task?.state.phase, "collecting");
+		assert.equal(harness.spaces.assignments.size, 0);
 		assert.deepEqual(
 			task?.offers.map(({ agent }) => agent),
 			[TAXI_TWO],

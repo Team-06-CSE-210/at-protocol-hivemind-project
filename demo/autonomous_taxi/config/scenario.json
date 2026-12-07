@@ -1,21 +1,104 @@
 {
-	"zone": {
-		"rkey": "central-san-diego",
-		"declaration": {
-			"displayName": "Central San Diego",
-			"coverage": {
-				"$type": "com.hivemind-network.defs#geoCircle",
-				"center": { "latE7": 327500000, "lonE7": -1171800000 },
-				"radiusMeters": 6000
-			},
-			"taskTypes": ["com.hivemind-network.mobility.ride"],
-			"access": "public",
-			"answerWindowMs": 10000
+	"feedOwners": [
+		{
+			"name": "zone-owner",
+			"displayName": "San Diego Mobility Council",
+			"feeds": [
+				{
+					"rkey": "downtown",
+					"declaration": {
+						"displayName": "Downtown San Diego",
+						"coverage": {
+							"$type": "com.hivemind-network.defs#geoCircle",
+							"center": { "latE7": 327157000, "lonE7": -1171611000 },
+							"radiusMeters": 4500
+						},
+						"taskTypes": ["com.hivemind-network.mobility.ride"],
+						"access": "public",
+						"answerWindowMs": 6000
+					}
+				},
+				{
+					"rkey": "central-san-diego",
+					"declaration": {
+						"displayName": "Central San Diego",
+						"coverage": {
+							"$type": "com.hivemind-network.defs#geoCircle",
+							"center": { "latE7": 327500000, "lonE7": -1171800000 },
+							"radiusMeters": 6000
+						},
+						"taskTypes": ["com.hivemind-network.mobility.ride"],
+						"access": "public",
+						"answerWindowMs": 10000
+					}
+				},
+				{
+					"rkey": "san-diego-county",
+					"declaration": {
+						"displayName": "San Diego County",
+						"coverage": {
+							"$type": "com.hivemind-network.defs#geoPolygon",
+							"points": [
+								{ "latE7": 335050000, "lonE7": -1176000000 },
+								{ "latE7": 334300000, "lonE7": -1160800000 },
+								{ "latE7": 326200000, "lonE7": -1161000000 },
+								{ "latE7": 325340000, "lonE7": -1171240000 },
+								{ "latE7": 326700000, "lonE7": -1172600000 },
+								{ "latE7": 332000000, "lonE7": -1174400000 }
+							]
+						},
+						"taskTypes": ["com.hivemind-network.mobility.ride"],
+						"access": "public",
+						"answerWindowMs": 8000
+					}
+				}
+			]
+		},
+		{
+			"name": "campus-owner",
+			"displayName": "UCSD Campus Services",
+			"feeds": [
+				{
+					"rkey": "ucsd-campus",
+					"declaration": {
+						"displayName": "UCSD Campus (private)",
+						"coverage": {
+							"$type": "com.hivemind-network.defs#geoCircle",
+							"center": { "latE7": 328801000, "lonE7": -1172340000 },
+							"radiusMeters": 2500
+						},
+						"taskTypes": ["com.hivemind-network.mobility.ride"],
+						"access": "private",
+						"coversWholeTask": true,
+						"answerWindowMs": 5000
+					}
+				}
+			]
 		}
-	},
-	"operator": {
-		"displayName": "Hivemind Robotaxi Co."
-	},
+	],
+	"operators": [
+		{
+			"name": "operator",
+			"displayName": "Hivemind Robotaxi Co.",
+			"color": "#F2B705",
+			"feeds": ["downtown", "central-san-diego"],
+			"vehicles": ["hivemind-1", "hivemind-2", "hivemind-3", "hivemind-4"]
+		},
+		{
+			"name": "op-pacific",
+			"displayName": "Pacific Robotaxi",
+			"color": "#166534",
+			"feeds": ["san-diego-county"],
+			"vehicles": ["pacific-1", "pacific-2", "pacific-3", "pacific-4", "pacific-5"]
+		},
+		{
+			"name": "op-triton",
+			"displayName": "Triton Shuttle",
+			"color": "#B4540A",
+			"feeds": ["ucsd-campus"],
+			"vehicles": ["triton-1", "triton-2"]
+		}
+	],
 	"rider": {
 		"displayName": "Rider",
 		"pickup": { "latE7": 327480000, "lonE7": -1171640000 },

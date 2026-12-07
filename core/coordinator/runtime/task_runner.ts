@@ -21,6 +21,8 @@ import type {
 	OfferOption,
 	RankedOption,
 	RequesterRequest,
+	RoundTask,
+	ScoringCriterion,
 	TaskId,
 	TaskState,
 	TypedObject,
@@ -41,6 +43,7 @@ import {
 import {
 	canChangePhase,
 	everyEligibleAgentAnswered,
+	nextRoundAt,
 	phaseAfterCollection,
 	respondBy,
 	retryDelayMs,
@@ -48,6 +51,7 @@ import {
 } from "../library/task_rules.js";
 import { agentMayReadFeed, requesterMayPostIntoFeed } from "./access_checks.js";
 import type { BillingRuntime } from "./billing.js";
+import { LoadMonitor } from "./load_monitor.js";
 
 // Runs every task through its lifecycle (core/protocol/interfaces/external/task_lifecycle.md):
 // reads requests and offers from the intakes, routes, dispatches, ranks, assigns and follows the
@@ -55,7 +59,11 @@ import type { BillingRuntime } from "./billing.js";
 // service's business.
 //
 // Each task's steps run one after another (a queue per task), so an offer and the deadline that
-// closes its task never interleave. Changes to one intake record are queued by record too, so a
+// closes its task never interleave. With assignment rounds (ADR-012), a task whose collection has
+// ended waits for the next round, which assigns all such tasks at once; the round runs in a queue
+// of its own and changes each task in that task's queue. With two-step offers (ADR-013), the end
+// of collecting quick offers first asks the agents of the best few for precise ones, as many as
+// the load monitor allows. Changes to one intake record are queued by record too, so a
 // request deleted right after it was written still finds its task.
 //
 // Every state change is stored first, marked as not yet published, and then published: the space
@@ -106,6 +114,25 @@ interface PendingOfferChange extends PendingRetry {
 
 type StoredOffer = TaskRecord["offers"][number];
 
+// What collection gave a task: its accepted offers ranked best first, and what ranking needs again
+interface RankedCollection {
+	module: AnyTaskTypeModule;
+	criteria: ScoringCriterion[];
+	// The offers that count (countingOffers)
+	ranked: RankedOption[];
+	// The fallback offers (fallbackOffers), ranked among themselves
+	fallback: RankedOption[];
+	offerByOption: Map<string, StoredOffer>;
+	parsedOfferByOption: Map<string, unknown>;
+}
+
+// The queue the assignment rounds run in, apart from every task's
+const ROUND_QUEUE = "assignment round";
+
+// Agents one dispatch may ask for precise offers: the maxLength of refinement.agents in the
+// dispatch lexicon (coordinator/dispatch.json)
+const MAX_REFINE_AGENTS = 100;
+
 // Record names from the generated lexicon code
 const REQUEST_COLLECTION = hivemind.requester.request.$nsid;
 const OFFER_COLLECTION = hivemind.agent.offer.$nsid;
@@ -134,6 +161,11 @@ export class TaskRunner {
 	// Queues by task ID, and by "author collection rkey" for intake records
 	private readonly queues = new Map<string, Promise<void>>();
 	private readonly stopIntakes: Array<() => void> = [];
+	// The timer of the next assignment round (ADR-012)
+	private cancelRound?: () => void;
+	// How many precise offers two-step offers asked for lately (ADR-013); start() rebuilds it from
+	// the stored tasks
+	private loadMonitor: LoadMonitor;
 	private stopped = false;
 
 	constructor(
@@ -142,6 +174,7 @@ export class TaskRunner {
 	) {
 		this.modules = dependencies.modules ?? taskTypeModules;
 		this.onError = dependencies.onError ?? ((error) => console.error(error));
+		this.loadMonitor = this.newLoadMonitor();
 	}
 
 	// * * * * * * * * * * * * * * * * * *
@@ -152,7 +185,8 @@ export class TaskRunner {
 		const { stores, spaces } = this.dependencies;
 
 		// 1. Resume tasks with work left first, so intake records already handled find their task.
-		//    Agents that hold an assigned task count as occupied before anything is assigned.
+		//    Agents that hold an assigned task count as occupied before anything is assigned, and
+		//    the precise offers asked for before the start count against the budget.
 		//    A task that fails to resume is tried again on its own; the others go on
 		const openTasks = await stores.tasks.listOpen();
 		for (const task of openTasks) {
@@ -161,6 +195,7 @@ export class TaskRunner {
 				this.activeTaskOfAgent.set(assignedAgent, task.taskId);
 			}
 		}
+		this.loadMonitor = this.newLoadMonitor(openTasks);
 		for (const task of openTasks) {
 			await this.enqueue(task.taskId, () => this.resume(task.taskId));
 		}
@@ -182,11 +217,17 @@ export class TaskRunner {
 			await this.stop();
 			throw error;
 		}
+
+		// 3. Assignment rounds, if configured; the first assigns what collected while this process
+		//    was down
+		this.scheduleRound();
 	}
 
 	// Stops following spaces and drops timers; stored tasks resume on the next start()
 	async stop(): Promise<void> {
 		this.stopped = true;
+		this.cancelRound?.();
+		this.cancelRound = undefined;
 		for (const stopIntake of this.stopIntakes.splice(0)) {
 			stopIntake();
 		}
@@ -453,7 +494,8 @@ export class TaskRunner {
 			}
 		}
 
-		// 3. Route: task type and geometry, then private-feed allowlists
+		// 3. Route: task type and geometry (for a feed that covers whole tasks, every place of the
+		//    task: ADR-014), then private-feed allowlists
 		const routedFeeds =
 			module === undefined
 				? []
@@ -461,6 +503,7 @@ export class TaskRunner {
 						module.taskType,
 						module.routingPoints(parsedRequest),
 						await stores.publicIndex.listFeeds(),
+						module.servicePoints(parsedRequest),
 					);
 		const matchedFeeds = [];
 		for (const feed of routedFeeds) {
@@ -507,14 +550,12 @@ export class TaskRunner {
 		const { stores, clock } = this.dependencies;
 		const { agent, offer } = received;
 
-		// 1. Only while collecting and before respondBy
+		// 1. Only while collecting and before respondBy; once precise offers are asked for, only from
+		//    the agents asked, before the refinement's respondBy (ADR-013)
 		const task = await stores.tasks.get(taskId);
-		if (task?.state.phase !== "collecting") {
-			return;
-		}
 		if (
-			task.state.respondBy !== undefined &&
-			clock.now() >= new Date(task.state.respondBy)
+			task?.state.phase !== "collecting" ||
+			!mayAnswer(task, agent, clock.now())
 		) {
 			return;
 		}
@@ -529,11 +570,7 @@ export class TaskRunner {
 			return;
 		}
 		// Eligibility checks can await a store; do not write if the window ended during them
-		if (
-			this.stopped ||
-			(task.state.respondBy !== undefined &&
-				clock.now() >= new Date(task.state.respondBy))
-		) {
+		if (this.stopped || !mayAnswer(task, agent, clock.now())) {
 			return;
 		}
 		// A later answer, or the record's deletion, may arrive while eligibility checks await storage
@@ -551,16 +588,22 @@ export class TaskRunner {
 		];
 		await stores.tasks.put(task);
 
-		// 5. Collection ends early once every eligible agent has answered. A change of this record
-		//    that arrived meanwhile is queued behind this one and may withdraw the offer, so wait for it
-		const answeredAgents = new Set(task.offers.map((stored) => stored.agent));
-		const eligibleAgents = await this.eligibleAgents(task);
+		// 5. Collection ends early once every agent still to answer has: every eligible agent, or
+		//    while precise offers are asked for, every agent asked. A change of this record that
+		//    arrived meanwhile, also while the eligible agents are read, is queued behind this one
+		//    and may withdraw the offer, so wait for it. With assignment rounds the next round sees
+		//    it (collectionEnded); only the refinement starts here
 		if (
-			this.isCurrentOfferChange(pending) &&
-			everyEligibleAgentAnswered(eligibleAgents, answeredAgents)
+			!(await this.answersComplete(task)) ||
+			!this.isCurrentOfferChange(pending)
 		) {
-			await this.endCollection(taskId);
+			return;
 		}
+		if (this.roundsRun()) {
+			await this.refineIfNeeded(task);
+			return;
+		}
+		await this.endCollection(taskId);
 	}
 
 	private async withdrawOffer(
@@ -579,109 +622,531 @@ export class TaskRunner {
 		await stores.tasks.put(task);
 	}
 
-	// respondBy passed, or every eligible agent answered
-	private async endCollection(taskId: TaskId): Promise<void> {
-		const { stores, matching, clock } = this.dependencies;
-		const task = await stores.tasks.get(taskId);
-		if (task?.state.phase !== "collecting") {
+	// respondBy passed, or every eligible agent answered: without assignment rounds, the task is
+	// assigned (auto mode) or its options offered (choose mode) right away. armedFor: the deadline
+	// that called, which must still be the one that ends collection
+	private async endCollection(
+		taskId: TaskId,
+		armedFor?: string,
+	): Promise<void> {
+		const task = await this.dependencies.stores.tasks.get(taskId);
+		if (
+			task?.state.phase !== "collecting" ||
+			(armedFor !== undefined && collectionDeadline(task) !== armedFor)
+		) {
 			return;
 		}
 		// The dispatches are closed when the next phase is published. The collection deadline stays
 		// armed until that phase is stored (commit re-arms or releases the timer): if storing fails
 		// after collection ended early, the deadline still ends it, and an offer that is tried again
 		// after respondBy cannot. If the deadline fires meanwhile, it finds the task moved on
+		// Two-step offers: the agents of the best quick offers are asked for precise ones first;
+		// their deadline (or their answers) end collection then
+		if (await this.refineIfNeeded(task)) {
+			return;
+		}
+		const collected = await this.rankCollection(task);
+		if (collected === undefined) {
+			return;
+		}
+		if (task.request.selectionMode === "choose") {
+			await this.offerOptions(task, collected);
+			return;
+		}
+		// Auto mode: the best option from an agent that is still free wins; a fallback offer only
+		// once no offer that counts is left
+		await this.assign(task, rankedOffers(collected));
+	}
 
-		// 1. Rank the accepted offers; option IDs follow their order of arrival
+	// Rank the accepted offers that count (countingOffers), and apart from them the fallback
+	// offers (fallbackOffers); option IDs follow their order of arrival, those that count first.
+	// Rejects with what the ranking rejects with
+	private async rankAccepted(task: TaskRecord): Promise<RankedCollection> {
+		const { matching } = this.dependencies;
 		const module = this.moduleOf(task);
-		const accepted = task.offers.filter(
-			({ offer }) => offer.decision === "accept",
-		);
+		const counting = countingOffers(task);
+		const accepted = [...counting, ...fallbackOffers(task)];
 		const request = this.requestOf(task);
 		const candidates = accepted.map((stored, index) => ({
 			optionId: optionIdFor(index),
 			payload: module.parseOffer(offerPayload(stored), request),
 		}));
-		const parsedOfferByOption = new Map(
-			candidates.map(({ optionId, payload }) => [optionId, payload]),
-		);
 		const criteria = selectCriteria(
 			task.matchedFeeds.map(() => undefined),
 			module.defaultCriteria,
 		);
+		const rank = async (part: typeof candidates) =>
+			part.length === 0
+				? []
+				: await matching.rank(criteria, toRankCandidates(part, module));
+		return {
+			module,
+			criteria,
+			ranked: await rank(candidates.slice(0, counting.length)),
+			fallback: await rank(candidates.slice(counting.length)),
+			offerByOption: new Map(
+				accepted.map((stored, index) => [optionIdFor(index), stored]),
+			),
+			parsedOfferByOption: new Map(
+				candidates.map(({ optionId, payload }) => [optionId, payload]),
+			),
+		};
+	}
+
+	// The ranked collection a task's end goes on with. Without an accepted offer the task ends in
+	// noOffers, with offers that cannot be ranked in failed; undefined then
+	private async rankCollection(
+		task: TaskRecord,
+	): Promise<RankedCollection | undefined> {
 		// A ranking that throws (invalid criteria or feature values) ends the task as failed. It would
 		// throw again on every retry of the deadline, so the task would otherwise never end.
-		let ranked: RankedOption[] = [];
-		if (candidates.length > 0) {
+		let collected: RankedCollection;
+		try {
+			collected = await this.rankAccepted(task);
+		} catch (error) {
+			// Store the end phase before calling the error reporter, which may throw. The ranking
+			// error is reported even if storing fails; that error then reaches onError on its own
 			try {
-				ranked = await matching.rank(
-					criteria,
-					toRankCandidates(candidates, module),
-				);
-			} catch (error) {
-				// Store the end phase before calling the error reporter, which may throw. The ranking
-				// error is reported even if storing fails; that error then reaches onError on its own
-				try {
-					await this.finish(task, "failed", "offersNotRankable");
-				} finally {
-					this.onError(error);
-				}
-				return;
+				await this.finish(task, "failed", "offersNotRankable");
+			} finally {
+				this.onError(error);
 			}
+			return undefined;
 		}
-		const now = clock.now();
-		const phase = phaseAfterCollection(
-			task.request.selectionMode,
-			ranked.length,
-		);
 
-		// 2. Nothing to choose from
-		if (phase === "noOffers") {
+		// Nothing to choose from, not even a fallback
+		if (
+			phaseAfterCollection(
+				task.request.selectionMode,
+				collected.ranked.length + collected.fallback.length,
+			) === "noOffers"
+		) {
 			await this.finish(task, "noOffers");
-			return;
+			return undefined;
 		}
+		return collected;
+	}
 
-		// 3. Auto mode: the best option from an agent that is still free wins
-		const offerByOption = new Map(
-			accepted.map((stored, index) => [optionIdFor(index), stored]),
-		);
-		if (phase === "assigned") {
-			await this.assign(
-				task,
-				ranked.flatMap(({ optionId }) => offerByOption.get(optionId) ?? []),
-			);
-			return;
-		}
-
-		// 4. Choose mode: the requester picks before selectBy, among agents that are still free and
-		//    may still read one of the task's feeds; assign() checks both again after the selection
+	// Choose mode: the requester picks before selectBy, among agents that are still free and may
+	// still read one of the task's feeds; assign() checks both again after the selection. The
+	// fallback offers are the options only where none of the offers that count is left
+	private async offerOptions(
+		task: TaskRecord,
+		collected: RankedCollection,
+	): Promise<void> {
+		const { taskId } = task;
+		const { module, offerByOption, parsedOfferByOption } = collected;
 		const options: OfferOption[] = [];
-		for (const { optionId, score } of ranked) {
-			const stored = offerByOption.get(optionId);
-			if (
-				stored === undefined ||
-				this.isOccupied(stored.agent, taskId) ||
-				!(await this.isEligibleForTask(task, stored.agent))
-			) {
-				continue;
+		for (const tier of [collected.ranked, collected.fallback]) {
+			if (options.length > 0) {
+				break;
 			}
-			options.push({
-				optionId,
-				agent: stored.agent,
-				score,
-				headline: module.headline(parsedOfferByOption.get(optionId)),
-				terms: offerPayload(stored),
-			});
+			for (const { optionId, score } of tier) {
+				const stored = offerByOption.get(optionId);
+				if (
+					stored === undefined ||
+					this.isOccupied(stored.agent, taskId) ||
+					!(await this.isEligibleForTask(task, stored.agent))
+				) {
+					continue;
+				}
+				options.push({
+					optionId,
+					agent: stored.agent,
+					score,
+					headline: module.headline(parsedOfferByOption.get(optionId)),
+					terms: offerPayload(stored),
+				});
+			}
 		}
 		if (options.length === 0) {
 			await this.finish(task, "noOffers");
 			return;
 		}
+		const now = this.dependencies.clock.now();
 		task.state = {
 			...taskState("awaitingSelection", now),
 			options,
 			selectBy: l.toDatetimeString(selectBy(now, this.config)),
 		};
 		await this.commit(task);
+	}
+
+	// * * * * * * * * * * * * * * * * * *
+	// Two-step offers (ADR-013)
+	// * * * * * * * * * * * * * * * * * *
+
+	// Once the quick offers are in: ask the agents of the best ones for precise offers, as many as
+	// the load monitor allows. True if the task now waits for them. Asked once per task; with no
+	// budget left the decision is kept as asking no one, and the quick offers decide
+	private async refineIfNeeded(task: TaskRecord): Promise<boolean> {
+		const { stores, clock } = this.dependencies;
+		if (task.refinement !== undefined || task.state.phase !== "collecting") {
+			return false;
+		}
+		const module = this.moduleOf(task);
+		const profile = module.refinement;
+		const quickAgents = new Set(
+			task.offers
+				.filter(
+					({ offer }) =>
+						offer.decision === "accept" && offer.precision === "quick",
+				)
+				.map(({ agent }) => agent),
+		);
+		if (profile === undefined || quickAgents.size === 0) {
+			return false;
+		}
+
+		// 1. Every accepted offer ranked. Offers the ranking cannot score are left to the end of
+		//    collection, which ends the task as failed
+		let collected: RankedCollection;
+		try {
+			collected = await this.rankAccepted(task);
+		} catch {
+			return false;
+		}
+
+		// 2. The best quick offers, from agents still free and eligible, as many as the budget
+		//    allows. The shortlist is sized and reserved in one step, so a task of the same type
+		//    that sizes its own while this one checks eligibility sees the budget spent; what is
+		//    not used goes back. A dispatch names at most MAX_REFINE_AGENTS
+		const waiting = await this.tasksAwaitingRefinement(module.taskType);
+		const size = Math.min(
+			MAX_REFINE_AGENTS,
+			this.loadMonitor.shortlistSize(module.taskType, profile, waiting),
+		);
+		const settle = this.loadMonitor.reserve(module.taskType, size);
+		const agents: Did[] = [];
+		try {
+			for (const { agent } of rankedOffers(collected)) {
+				if (agents.length >= size) {
+					break;
+				}
+				if (
+					quickAgents.has(agent) &&
+					!this.isOccupied(agent, task.taskId) &&
+					(await this.isEligibleForTask(task, agent))
+				) {
+					agents.push(agent);
+				}
+			}
+		} catch (error) {
+			settle(0);
+			throw error;
+		}
+		settle(agents.length);
+
+		// 3. Asked: the dispatches name them, and they answer until the refinement's respondBy.
+		//    No one asked: kept quietly, nothing for the spaces to show
+		const now = clock.now();
+		task.refinement = {
+			agents,
+			respondBy: l.toDatetimeString(
+				new Date(now.getTime() + profile.refineWindowMs),
+			),
+		};
+		if (agents.length === 0) {
+			await stores.tasks.put(task);
+			return false;
+		}
+		await this.commit(task);
+		return true;
+	}
+
+	// A load monitor that counts the precise offers the open tasks asked for in the last minute:
+	// after a restart those still count against the budget. A task knows whom it asked, and when
+	// (its refinement's respondBy less the window). Tasks that ended since are not open and go
+	// uncounted; most tasks that asked are assigned, and still open, a minute later
+	private newLoadMonitor(openTasks: TaskRecord[] = []): LoadMonitor {
+		const monitor = new LoadMonitor(
+			this.dependencies.clock,
+			this.config.refinementBudgetsPerMinute,
+		);
+		for (const { request, refinement } of openTasks) {
+			const taskType = taskTypeOf(request.payload);
+			const profile = this.modules.get(taskType)?.refinement;
+			if (profile !== undefined && refinement !== undefined) {
+				monitor.record(
+					taskType,
+					refinement.agents.length,
+					new Date(Date.parse(refinement.respondBy) - profile.refineWindowMs),
+				);
+			}
+		}
+		return monitor;
+	}
+
+	// The quick offers' deadline passed with rounds: start the refinement; the round ends collection
+	private async startRefinement(taskId: TaskId): Promise<void> {
+		const task = await this.dependencies.stores.tasks.get(taskId);
+		if (task !== undefined) {
+			await this.refineIfNeeded(task);
+		}
+	}
+
+	// Tasks of the task type that collect and wait for the refinement decision: the demand the
+	// load monitor shares its budget between
+	private async tasksAwaitingRefinement(taskType: Nsid): Promise<number> {
+		const open = await this.dependencies.stores.tasks.listOpen();
+		return open.filter(
+			(task) =>
+				task.state.phase === "collecting" &&
+				task.refinement === undefined &&
+				taskTypeOf(task.request.payload) === taskType,
+		).length;
+	}
+
+	// Every agent still to answer has: the agents asked for precise offers while they are asked,
+	// else every eligible agent
+	private async answersComplete(task: TaskRecord): Promise<boolean> {
+		if (isRefining(task)) {
+			return preciseAnswersComplete(task);
+		}
+		return everyEligibleAgentAnswered(
+			await this.eligibleAgents(task),
+			new Set(task.offers.map(({ agent }) => agent)),
+		);
+	}
+
+	// * * * * * * * * * * * * * * * * * *
+	// Assignment rounds (ADR-012)
+	// * * * * * * * * * * * * * * * * * *
+
+	// Whether tasks wait for assignment rounds
+	private roundsRun(): boolean {
+		return this.config.assignmentIntervalMs > 0;
+	}
+
+	// The next round at the next multiple of assignmentIntervalMs since 1970, so whoever knows the
+	// interval knows when rounds run. Rounds never overlap: they share one queue
+	private scheduleRound(): void {
+		if (this.stopped || !this.roundsRun()) {
+			return;
+		}
+		const { clock } = this.dependencies;
+		this.cancelRound = clock.setTimer(
+			nextRoundAt(clock.now(), this.config.assignmentIntervalMs),
+			() => {
+				this.cancelRound = undefined;
+				this.scheduleRound();
+				this.enqueue(ROUND_QUEUE, () => this.runRound()).catch(this.onError);
+			},
+		);
+	}
+
+	// One round: every task whose collection has ended is assigned at once. Auto mode first, all
+	// together: one offer per task, each agent once, best over the round (MatchingEngine.assignRound).
+	// Then choose mode: the options leave out the agents auto mode just took. Each task changes in
+	// its own queue, so offers and cancellations never interleave with the round
+	private async runRound(): Promise<void> {
+		const { stores, clock } = this.dependencies;
+		if (this.stopped) {
+			return;
+		}
+
+		// 1. The tasks whose collection has ended, ranked each in its own queue; one without an
+		//    accepted offer ends in noOffers there, one whose offers cannot be ranked in failed.
+		//    In its queue each is checked again (ended): an answer withdrawn meanwhile can reopen
+		//    it until its deadline, and the next round sees it then
+		const now = clock.now();
+		const ready: TaskRecord[] = [];
+		for (const task of await stores.tasks.listOpen()) {
+			if (await this.collectionEnded(task, now)) {
+				ready.push(task);
+			}
+		}
+		const collectedByTask = new Map<TaskId, RankedCollection>();
+		await Promise.all(
+			ready.map(({ taskId }) =>
+				this.enqueue(taskId, async () => {
+					const task = await this.ended(taskId);
+					if (task === undefined || (await this.refineIfNeeded(task))) {
+						return;
+					}
+					const collected = await this.rankCollection(task);
+					if (collected !== undefined) {
+						collectedByTask.set(taskId, collected);
+					}
+				}),
+			),
+		);
+
+		// 2. Auto mode: the round's plan, then each task assigned in its own queue, its planned offer
+		//    first. One whose plan fell through (the agent took a selection meanwhile) takes the next
+		//    of its offers no other task of the round was planned for
+		const autoTasks = ready.filter(
+			({ taskId, request }) =>
+				collectedByTask.has(taskId) && request.selectionMode !== "choose",
+		);
+		const plan = await this.planRound(autoTasks, collectedByTask);
+		await Promise.all(
+			autoTasks.map(({ taskId }) =>
+				this.enqueue(taskId, async () => {
+					const task = await this.ended(taskId);
+					if (task === undefined) {
+						return;
+					}
+					// The task's current offer of each planned agent, as an offer may have changed
+					const candidates = (plan.get(taskId) ?? []).flatMap(
+						({ agent }) =>
+							task.offers.find(
+								(stored) =>
+									stored.agent === agent && stored.offer.decision === "accept",
+							) ?? [],
+					);
+					await this.assign(task, candidates);
+				}),
+			),
+		);
+
+		// 3. Choose mode: options from the agents still free, ranked again from the task's current
+		//    offers, so each option shows the terms a selection of it assigns
+		await Promise.all(
+			ready
+				.filter(
+					({ taskId, request }) =>
+						collectedByTask.has(taskId) && request.selectionMode === "choose",
+				)
+				.map(({ taskId }) =>
+					this.enqueue(taskId, async () => {
+						const task = await this.ended(taskId);
+						const collected =
+							task === undefined ? undefined : await this.rankCollection(task);
+						if (task === undefined || collected === undefined) {
+							return;
+						}
+						await this.offerOptions(task, collected);
+					}),
+				),
+		);
+	}
+
+	// A task's stored record if it still collects and its collection has still ended, for a step
+	// of the round in the task's queue
+	private async ended(taskId: TaskId): Promise<TaskRecord | undefined> {
+		const task = await this.dependencies.stores.tasks.get(taskId);
+		return task !== undefined &&
+			(await this.collectionEnded(task, this.dependencies.clock.now()))
+			? task
+			: undefined;
+	}
+
+	// A collecting task's collection has ended: respondBy passed, or every eligible agent answered;
+	// while precise offers are asked for, the refinement's respondBy passed or every agent asked
+	// answered. A task whose quick offers ended without a refinement decision counts as ended: the
+	// round asks for the precise offers then (refineIfNeeded)
+	private async collectionEnded(task: TaskRecord, now: Date): Promise<boolean> {
+		if (task.state.phase !== "collecting") {
+			return false;
+		}
+		const deadline = collectionDeadline(task);
+		if (deadline === undefined || now >= new Date(deadline)) {
+			return true;
+		}
+		return this.answersComplete(task);
+	}
+
+	// The round's plan for the auto-mode tasks: per task, the offers to try in order. Its planned
+	// offer first, then its other offers in its own ranked order (those that count, then its
+	// fallback offers), skipping those whose agent the round planned for another task. Only offers
+	// of agents still free and still eligible take part. Tasks of one task type are matched
+	// together, with the task type's default criteria; a fallback offer is planned only where it
+	// lets the round serve one more task. A matching that fails is reported, and those tasks take
+	// their offers in ranked order instead
+	private async planRound(
+		tasks: TaskRecord[],
+		collectedByTask: Map<TaskId, RankedCollection>,
+	): Promise<Map<TaskId, StoredOffer[]>> {
+		const { matching } = this.dependencies;
+
+		// 1. Each task's offers that can still win, in its ranked order
+		const usable = new Map<TaskId, StoredOffer[]>();
+		for (const task of tasks) {
+			const collected = collectedByTask.get(task.taskId) as RankedCollection;
+			const offers: StoredOffer[] = [];
+			for (const stored of rankedOffers(collected)) {
+				if (
+					!this.isOccupied(stored.agent, task.taskId) &&
+					(await this.isEligibleForTask(task, stored.agent))
+				) {
+					offers.push(stored);
+				}
+			}
+			usable.set(task.taskId, offers);
+		}
+
+		// 2. One matching per task type
+		const plannedAgent = new Map<TaskId, Did>();
+		const byTaskType = new Map<Nsid, TaskRecord[]>();
+		for (const task of tasks) {
+			const { taskType } = (
+				collectedByTask.get(task.taskId) as RankedCollection
+			).module;
+			byTaskType.set(taskType, [...(byTaskType.get(taskType) ?? []), task]);
+		}
+		for (const sameType of byTaskType.values()) {
+			const { module } = collectedByTask.get(
+				sameType[0].taskId,
+			) as RankedCollection;
+			const roundTasks: RoundTask[] = sameType.map(({ taskId }) => {
+				const collected = collectedByTask.get(taskId) as RankedCollection;
+				const optionOf = new Map(
+					[...collected.offerByOption].map(([optionId, stored]) => [
+						stored,
+						optionId,
+					]),
+				);
+				const fallbacks = new Set(
+					collected.fallback.map(({ optionId }) => optionId),
+				);
+				return {
+					taskId,
+					candidates: (usable.get(taskId) ?? []).map((stored) => {
+						const optionId = optionOf.get(stored) as string;
+						return {
+							optionId,
+							agent: stored.agent,
+							values: module.featureValues(
+								collected.parsedOfferByOption.get(optionId),
+							),
+							...(fallbacks.has(optionId) ? { fallback: true } : {}),
+						};
+					}),
+				};
+			});
+			try {
+				const assignments = await matching.assignRound(
+					[...module.defaultCriteria],
+					roundTasks,
+				);
+				for (const { taskId, optionId } of assignments) {
+					const stored = collectedByTask
+						.get(taskId)
+						?.offerByOption.get(optionId);
+					if (stored !== undefined) {
+						plannedAgent.set(taskId, stored.agent);
+					}
+				}
+			} catch (error) {
+				this.onError(error);
+			}
+		}
+
+		// 3. The order each task tries its offers in
+		const plannedAgents = new Set(plannedAgent.values());
+		const plan = new Map<TaskId, StoredOffer[]>();
+		for (const { taskId } of tasks) {
+			const offers = usable.get(taskId) ?? [];
+			const own = plannedAgent.get(taskId);
+			plan.set(taskId, [
+				...offers.filter(({ agent }) => agent === own),
+				...offers.filter(
+					({ agent }) => agent !== own && !plannedAgents.has(agent),
+				),
+			]);
+		}
+		return plan;
 	}
 
 	// * * * * * * * * * * * * * * * * * *
@@ -1035,6 +1500,7 @@ export class TaskRunner {
 	private async writeDispatches(task: TaskRecord): Promise<void> {
 		const { spaces, clock } = this.dependencies;
 		const module = this.moduleOf(task);
+		const { refinement } = task;
 		const dispatch = {
 			$type: "com.hivemind-network.coordinator.dispatch" as const,
 			taskId: task.taskId,
@@ -1042,6 +1508,15 @@ export class TaskRunner {
 				module.coarsen(this.requestOf(task)) as TypedObject,
 			),
 			respondBy: task.state.respondBy ?? l.toDatetimeString(clock.now()),
+			// Two-step offers: who is asked for a precise offer, and until when (ADR-013)
+			...(refinement !== undefined && refinement.agents.length > 0
+				? {
+						refine: {
+							agents: refinement.agents,
+							respondBy: refinement.respondBy,
+						},
+					}
+				: {}),
 			createdAt: task.state.updatedAt,
 		};
 		for (const feed of task.matchedFeeds) {
@@ -1082,18 +1557,28 @@ export class TaskRunner {
 		if (this.stopped) {
 			return;
 		}
-		const {
-			phase,
-			respondBy: collectionDeadline,
-			selectBy: selectionDeadline,
-		} = task.state;
+		const { phase, selectBy: selectionDeadline } = task.state;
 		this.cancelTimer(task.taskId);
 		const { taskId } = task;
-		if (phase === "collecting" && collectionDeadline !== undefined) {
-			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
-				new Date(collectionDeadline),
-				() => this.runDeadline(taskId, () => this.endCollection(taskId)),
-			);
+		// Collecting: the quick offers' respondBy, then (asked for precise offers, ADR-013) the
+		// refinement's. Without rounds the deadline ends collection; with rounds the round does
+		// (runRound), and the quick offers' deadline only starts the refinement. The deadline ends
+		// collection only if it still does when its turn in the queue comes: an answer queued ahead
+		// of it may have started the refinement meanwhile
+		const deadline =
+			phase === "collecting" ? collectionDeadline(task) : undefined;
+		if (deadline !== undefined) {
+			const change = !this.roundsRun()
+				? () => this.endCollection(taskId, deadline)
+				: isRefining(task)
+					? undefined
+					: () => this.startRefinement(taskId);
+			if (change !== undefined) {
+				this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
+					new Date(deadline),
+					() => this.runDeadline(taskId, change),
+				);
+			}
 		}
 		if (phase === "awaitingSelection" && selectionDeadline !== undefined) {
 			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
@@ -1244,6 +1729,73 @@ export class TaskRunner {
 	private requestOf(task: TaskRecord): unknown {
 		return this.moduleOf(task).parseRequest(task.request.payload);
 	}
+}
+
+// Two-step offers (ADR-013): precise offers are asked for and the task waits for them
+function isRefining(task: TaskRecord): boolean {
+	return (task.refinement?.agents.length ?? 0) > 0;
+}
+
+// The deadline that ends collection now: respondBy, or while precise offers are asked for the
+// refinement's respondBy
+function collectionDeadline(task: TaskRecord): string | undefined {
+	return isRefining(task) ? task.refinement?.respondBy : task.state.respondBy;
+}
+
+// Whether an agent's answer still counts: before respondBy; once precise offers are asked for,
+// only the agents asked may answer, before the refinement's respondBy, even if the quick offers
+// ended early (ADR-013). Answers that came before stay
+function mayAnswer(task: TaskRecord, agent: Did, now: Date): boolean {
+	if (isRefining(task) && task.refinement?.agents.includes(agent) !== true) {
+		return false;
+	}
+	const deadline = collectionDeadline(task);
+	return deadline === undefined || now < new Date(deadline);
+}
+
+// The accepted offers that count: all of them, or once precise offers were asked for, those of
+// the agents asked and the precise ones of the others; quick offers of agents not asked drop out
+function countingOffers(task: TaskRecord): StoredOffer[] {
+	const asked = task.refinement?.agents ?? [];
+	return task.offers.filter(
+		({ agent, offer }) =>
+			offer.decision === "accept" &&
+			(asked.length === 0 ||
+				asked.includes(agent) ||
+				offer.precision !== "quick"),
+	);
+}
+
+// The quick offers that dropped out (ADR-013): the fallback where none of the offers that count
+// can serve the task, because their agents are taken or went to other tasks of the round
+function fallbackOffers(task: TaskRecord): StoredOffer[] {
+	const asked = task.refinement?.agents ?? [];
+	return task.offers.filter(
+		({ agent, offer }) =>
+			offer.decision === "accept" &&
+			asked.length > 0 &&
+			!asked.includes(agent) &&
+			offer.precision === "quick",
+	);
+}
+
+// Every agent asked for a precise offer answered: with a precise offer, or a decline
+function preciseAnswersComplete(task: TaskRecord): boolean {
+	return (task.refinement?.agents ?? []).every((agent) => {
+		const answer = task.offers.find((stored) => stored.agent === agent)?.offer;
+		return (
+			answer !== undefined &&
+			(answer.decision === "decline" || answer.precision !== "quick")
+		);
+	});
+}
+
+// The accepted offers of a ranked collection, best first: those that count, then the fallback
+// offers
+function rankedOffers(collected: RankedCollection): StoredOffer[] {
+	return [...collected.ranked, ...collected.fallback].flatMap(
+		({ optionId }) => collected.offerByOption.get(optionId) ?? [],
+	);
 }
 
 // A task state without options or deadlines; callers add what the phase needs

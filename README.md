@@ -112,13 +112,13 @@ npm run demo -- --network local
 
 The demo runner plays everyone but the coordinator, each with an account of its own on the local PDS (`demo/autonomous_taxi/_autonomous_taxi.md`):
 
-1. **Accounts.** It logs in as `demo-zone-owner.test`, `demo-operator.test`, one account per vehicle in `demo/autonomous_taxi/config/taxi_fleet.json` (`demo-taxi-1.test` …) and `demo-rider.test`, all with `HIVEMIND_DEMO_PASSWORD`; the first run on a PDS creates them.
-2. **The zone.** The zone owner declares the zone as a feed (`HivemindOrganization.declareFeed`). The coordinator indexes it from the firehose and creates its feed space.
-3. **The fleet.** The operator registers (`registerAsOperator`, active at once). Each vehicle publishes its agent profile naming the operator and the zone (`HivemindAgent.publishProfile`), the operator enrolls it (`enrollAgent`), and the agent follows the zone's feed with a `TaxiBehavior` (`HivemindAgent.start`).
-4. **The rider.** The rider registers as requester and waits for the ride to start.
+1. **Accounts.** It logs in as the feed owners (`demo-zone-owner.test`, `demo-campus-owner.test`), the operators (`demo-operator.test` …), one account per vehicle in `demo/autonomous_taxi/config/taxi_fleet.json` (`demo-hivemind-1.test` …) and `demo-rider.test`, all with `HIVEMIND_DEMO_PASSWORD`; the first run on a PDS creates them.
+2. **The zones.** The feed owners declare their zones as feeds (`HivemindOrganization.declareFeed`): three public ones that overlap, and a private campus zone. The coordinator indexes them from the firehose and creates their feed spaces.
+3. **The fleets.** Each operator registers (`registerAsOperator`, active at once). Each vehicle publishes its agent profile naming its operator and zones (`HivemindAgent.publishProfile`), its operator enrolls it (`enrollAgent`), the owner of a private zone allows it there (`setFeedMember`), and the agent follows its zones' feeds with a `TaxiBehavior` (`HivemindAgent.start`).
+4. **The rider.** The rider registers as requester and waits for the page to request a ride.
 5. **The protocol log.** With the coordinator's password from `.env`, an observer reads every space as the coordinator does and shows each step.
 
-Add `--headless` to run the ride at once without the map: the process ends with the ride, exit code 0 if it completed and the protocol log shows no broken rule, 2 if it completed but the protocol could not be checked (no coordinator password in `.env`).
+Add `--headless` to run the scenario's ride at once without the page: the process ends with the ride, exit code 0 if it completed and the protocol log shows no broken rule, 2 if it completed but the protocol could not be checked (no coordinator password in `.env`).
 
 ### 8. Open the map (terminal 4)
 
@@ -126,7 +126,7 @@ Add `--headless` to run the ride at once without the map: the process ends with 
 cd view && npm ci && npm run dev
 ```
 
-Open http://localhost:3000. The ride starts when the map connects (`view/_view.md`).
+Open http://localhost:3000 and request a ride in the Ride tab (`view/_view.md`).
 
 ### 9. Watch the ride
 
@@ -136,7 +136,7 @@ Open http://localhost:3000. The ride starts when the map connects (`view/_view.m
 4. The coordinator ranks the offers and assigns the best one from a taxi that holds no other task (ADR-008), signed with the attestation key.
 5. The winning taxi learns it won when the task space lets it in, checks the signature against `#hivemind_attestation`, declines its other open tasks, drives to the pickup and the dropoff, and reports each step; `completed` ends the task. A taxi that reports nothing within a minute of its assignment loses it again (ADR-010).
 
-The rider follows all of this through the task handle that `request()` returned: `onState` (collecting, then the ranked options in choose mode, assigned, completed), `onAssignment` and `onProgress`; in choose mode it picks an option with `select` (`hivemind_sdk/_hivemind_sdk.md`, Requests and task handles). The map shows the zones, the moving taxis, the ride as the rider's app sees it and every protocol step.
+The rider follows all of this through the task handle that `request()` returned: `onState` (collecting, then the ranked options in choose mode, assigned, completed), `onAssignment` and `onProgress`; in choose mode it picks an option with `select` (`hivemind_sdk/_hivemind_sdk.md`, Requests and task handles). The page shows the zones and which of them each request went to, the moving taxis, the ride as the rider's app sees it, what only the coordinator sees, the message types, and every protocol step.
 
 ### 10. Stop
 
@@ -147,13 +147,13 @@ Press Ctrl+C in each terminal, starting with the map and the demo, then the coor
 | Part | State |
 | --- | --- |
 | payment service (`services/payment_service/`) | not built: in memory the demo records the operator's payment directly; on a PDS the coordinator runs with `billing.paymentRequired: false` |
-| rider app input | the request comes from `demo/autonomous_taxi/config/scenario.json`; the map shows the rider's app but takes no input |
+| rider app | a simulated rider (`demo/autonomous_taxi/rider_app.ts`) that the page drives: pickup, destination, request, choice and cancel; headless, the ride comes from `demo/autonomous_taxi/config/scenario.json` |
 | feed owners' scoring weights | not built: feed declarations cannot carry weights yet, so every task is ranked with its task type's default criteria (`core/coordinator/library/scoring.ts`) |
 | operator admission | with `billing.paymentRequired: false` (the local PDS and the demo deployment), anyone who can reach the coordinator registers as an active operator and enrolls agents; payment is the only gate the design has |
 
 ## Keys and passwords
 
-The coordinator has two secrets, both read from environment variables only (`core/coordinator/config/environment_config.ts`). The demo adds two of its own:
+The coordinator has two secrets, both read from environment variables only (`core/coordinator/config/environment_config.ts`). The demo adds three of its own:
 
 | Variable | What it is |
 | --- | --- |
@@ -161,6 +161,7 @@ The coordinator has two secrets, both read from environment variables only (`cor
 | `HIVEMIND_ATTESTATION_KEY` | private P-256 key (hex) that signs assignments; its public half is published in the coordinator's DID document |
 | `HIVEMIND_DEMO_PASSWORD` | password of the demo's accounts on a PDS (`--network`) |
 | `HIVEMIND_DEMO_INVITE_CODE` | only for a PDS that requires invite codes: one code with enough uses for every demo account (`deploy/_deploy.md`, step 9) |
+| `MAPBOX_ACCESS_TOKEN` | optional: a Mapbox account's public token; the demo's taxis then take their routes from Mapbox, with live traffic, instead of the public OSRM service (`demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads) |
 
 Locally:
 

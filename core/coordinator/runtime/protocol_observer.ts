@@ -92,6 +92,8 @@ interface ObservedTask {
 	requestedAt?: number;
 	requester?: Did;
 	respondBy?: number;
+	// Two-step offers (ADR-013): the agents asked for precise offers, and until when they may answer
+	refine?: { agents: Set<Did>; respondBy: number };
 	endPhase?: string;
 	endWrittenAt?: number;
 	assignedAgent?: Did;
@@ -366,21 +368,44 @@ export class ProtocolObserver {
 		this.retryNow(taskSpaceRef(this.dependencies.coordinator, task.taskId));
 		task.openDispatches.add(space);
 		task.respondBy = Date.parse(dispatch.respondBy);
+		if (dispatch.refine !== undefined) {
+			task.refine = {
+				agents: new Set(dispatch.refine.agents),
+				respondBy: Date.parse(dispatch.refine.respondBy),
+			};
+		}
 		this.milestone(task, "dispatched");
 	}
 
-	// An answer: the first one counts as a step; one written at or after respondBy is late
+	// An answer: the first one counts as a step; one written at or after respondBy is late,
+	// unless the agent was asked for a precise offer and answered before the refinement's
+	// respondBy. The dispatch that asks comes through a feed space, which syncs apart from the
+	// offer intake: an answer late by respondBy from an agent not known to be asked is judged
+	// again after the grace period
 	private offer(task: ObservedTask, agent: Did, writtenAt: string | undefined) {
 		this.milestone(task, "firstAnswer");
 		const answeredAt =
 			writtenAt === undefined ? this.nowMs() : Date.parse(writtenAt);
-		if (task.respondBy !== undefined && answeredAt >= task.respondBy) {
-			this.anomaly(
-				"lateOffer",
-				`answer ${answeredAt - task.respondBy} ms after respondBy; the coordinator ignores it`,
-				{ author: agent, taskId: task.taskId },
-			);
+		const judge = () => {
+			const deadline =
+				task.refine?.agents.has(agent) === true
+					? task.refine.respondBy
+					: task.respondBy;
+			if (deadline !== undefined && answeredAt >= deadline) {
+				this.anomaly(
+					"lateOffer",
+					`answer ${answeredAt - deadline} ms after respondBy; the coordinator ignores it`,
+					{ author: agent, taskId: task.taskId },
+				);
+			}
+		};
+		const lateByRespondBy =
+			task.respondBy !== undefined && answeredAt >= task.respondBy;
+		if (lateByRespondBy && task.refine?.agents.has(agent) !== true) {
+			this.after(this.config.crossSpaceGraceMs, judge);
+			return;
 		}
+		judge();
 	}
 
 	// The task's phase. An end phase is final: only the same phase may be written again.

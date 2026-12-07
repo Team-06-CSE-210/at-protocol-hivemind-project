@@ -103,6 +103,14 @@ describe("ride task type", () => {
 		assert.equal(coarse.passengers, 2);
 	});
 
+	test("a ride's service points are its pickup and its drop-off", () => {
+		const request = rideTaskType.parseRequest(validRequest);
+		assert.deepEqual(rideTaskType.servicePoints(request), [
+			request.pickup,
+			request.dropoff,
+		]);
+	});
+
 	test("features are the ETA, the price in minor units and the trip time", () => {
 		const request = rideTaskType.parseRequest(validRequest);
 		const offer = rideTaskType.parseOffer(validOffer, request);

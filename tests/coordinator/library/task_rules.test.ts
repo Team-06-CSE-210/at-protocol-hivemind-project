@@ -5,6 +5,7 @@ import {
 	canChangePhase,
 	clampAnswerWindow,
 	everyEligibleAgentAnswered,
+	nextRoundAt,
 	phaseAfterCollection,
 	respondBy,
 	selectBy,
@@ -75,5 +76,13 @@ describe("task rules: deadlines", () => {
 
 	test("selectBy is the ranking time plus the selection window", () => {
 		assert.deepEqual(selectBy(START, config), after(config.selectionWindowMs));
+	});
+
+	test("assignment rounds run at the multiples of the interval since 1970", () => {
+		// START is a multiple of 10 s: its round is the next one, not START itself
+		assert.deepEqual(nextRoundAt(START, 10_000), after(10_000));
+		assert.deepEqual(nextRoundAt(after(3_250), 10_000), after(10_000));
+		assert.deepEqual(nextRoundAt(after(9_999), 10_000), after(10_000));
+		assert.deepEqual(nextRoundAt(after(10_000), 10_000), after(20_000));
 	});
 });

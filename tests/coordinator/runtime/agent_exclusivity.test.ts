@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { DEFAULT_BILLING_CONFIG } from "../../../core/coordinator/config/billing_config.js";
-import { DEFAULT_TASKS_CONFIG } from "../../../core/coordinator/config/tasks_config.js";
 import { createMemoryStores } from "../../../core/coordinator/data/memory_stores.js";
 import { ManualClock } from "../../../core/coordinator/library/clock.js";
 import { BillingRuntime } from "../../../core/coordinator/runtime/billing.js";
@@ -20,6 +19,7 @@ import {
 	fakeMatching,
 	fakeRouter,
 	fakeSigner,
+	NO_ROUNDS_TASKS_CONFIG,
 	RIDER,
 	rideOffer,
 	rideRequest,
@@ -60,7 +60,7 @@ async function startRunner(
 			clock,
 			onError: (error) => errors.push(error),
 		},
-		DEFAULT_TASKS_CONFIG,
+		NO_ROUNDS_TASKS_CONFIG,
 	);
 	await runner.start();
 	return { stores, spaces, clock, runner, errors };

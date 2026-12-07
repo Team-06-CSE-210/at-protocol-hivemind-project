@@ -3,7 +3,6 @@ import { type TestContext, test } from "node:test";
 import { TID } from "@atproto/common-web";
 import { l } from "@atproto/lex";
 import { DEFAULT_BILLING_CONFIG } from "../../../core/coordinator/config/billing_config.js";
-import { DEFAULT_TASKS_CONFIG } from "../../../core/coordinator/config/tasks_config.js";
 import { BillingRuntime } from "../../../core/coordinator/runtime/billing.js";
 import { TaskRunner } from "../../../core/coordinator/runtime/task_runner.js";
 import { LocalSimGateway } from "../../../core/protocol/communication/in_memory/at_gateway_localsim.js";
@@ -24,6 +23,7 @@ import {
 	fakeMatching,
 	fakeRouter,
 	fakeSigner,
+	NO_ROUNDS_TASKS_CONFIG,
 	RIDER,
 	rideOffer,
 	rideRequest,
@@ -65,7 +65,7 @@ async function followingHarness(t: TestContext) {
 				errors.push(error);
 			},
 		},
-		DEFAULT_TASKS_CONFIG,
+		NO_ROUNDS_TASKS_CONFIG,
 	);
 	t.after(() => runner.stop());
 	await runner.start();

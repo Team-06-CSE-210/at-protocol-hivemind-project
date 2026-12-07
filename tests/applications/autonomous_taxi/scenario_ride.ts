@@ -13,8 +13,8 @@ import type {
 	ConnectionHooks,
 	DemoConnection,
 } from "../../../demo/autonomous_taxi/demo_connection.js";
-import type { ProtocolStep } from "../../../demo/autonomous_taxi/demo_events.js";
 import {
+	type DemoCall,
 	type DemoNetwork,
 	type DemoScenario,
 	startDemoNetwork,
@@ -42,7 +42,7 @@ export interface ScenarioRide {
 	scenario: DemoScenario;
 	fleet: TaxiFleetConfig;
 	// The calls the participants made while they were set up, in order
-	calls: Array<Omit<ProtocolStep, "at" | "kind">>;
+	calls: DemoCall[];
 	// The protocol log, and every background failure
 	log: ProtocolLogEntry[];
 	errors: unknown[];
@@ -150,6 +150,55 @@ export async function runScenarioRide(
 		completed,
 		progress,
 	};
+}
+
+// The calls onboarding makes, in order: per operator its registration (twice where it pays first),
+// then per taxi its enrollment and its place on the operator's private feeds; the rider last
+export function expectedCalls(
+	ride: ScenarioRide,
+	options: { paymentFirst: boolean },
+): string[] {
+	const vehicles = new Map(
+		ride.fleet.vehicles.map((vehicle) => [vehicle.id, vehicle]),
+	);
+	const feeds = new Map(
+		ride.scenario.feedOwners.flatMap(({ feeds }) =>
+			feeds.map(({ rkey, declaration }) => [rkey, declaration]),
+		),
+	);
+	const registration = options.paymentFirst
+		? [
+				"registered as operator: pendingPayment",
+				"registered again after its payment: active",
+			]
+		: ["registered as operator: active"];
+	return [
+		...ride.scenario.operators.flatMap((operator) => [
+			...registration,
+			...operator.vehicles.flatMap((id) => {
+				const name = vehicles.get(id)?.displayName;
+				const privateFeeds = operator.feeds.flatMap((rkey) => {
+					const declaration = feeds.get(rkey);
+					return declaration?.access === "private"
+						? [`allowed ${name} on ${declaration.displayName}`]
+						: [];
+				});
+				return [`enrolled ${name} as its agent`, ...privateFeeds];
+			}),
+		]),
+		"registered as requester: active",
+	];
+}
+
+// The feed spaces the task was dispatched into, by the dispatch records the observer saw
+export function dispatchesOf(ride: ScenarioRide): number {
+	return ride.log.filter(
+		(entry) =>
+			entry.type === "record" &&
+			entry.taskId === ride.taskId &&
+			entry.place === "feed" &&
+			entry.action === "create",
+	).length;
 }
 
 // The task's timings in the protocol log, in order

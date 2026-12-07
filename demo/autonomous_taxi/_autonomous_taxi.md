@@ -1,41 +1,97 @@
 # Autonomous taxi demo
 
-One ride end to end (D1, #41), shown on the map in `view/` (D2, #21). `npm run demo` sets up a zone, a taxi operator with three taxis, and a rider, then the rider requests a ride and a taxi drives it. The coordinator (with the services `main()` uses), the SDK clients and `TaxiBehavior` are the real ones. They talk through `AtprotoGateway`, so the same steps run on the in-memory network and on a PDS: the local one of `npm run pds:local`, or a deployed one (`deploy/_deploy.md`). The coordinator's protocol observer logs everything written on the protocol.
+The taxi network end to end (D1, #41), shown on the demo page in `view/` (D2, #21). `npm run demo` sets up feed owners with overlapping zones, three taxi operators with their taxis, and a rider; the page then requests rides, one at a time, and shows every step on the protocol. The coordinator (with the services `main()` uses), the SDK clients and `TaxiBehavior` are the real ones. They talk through `AtprotoGateway`, so the same steps run on the in-memory network and on a PDS: the local one of `npm run pds:local`, or a deployed one (`deploy/_deploy.md`). The coordinator's protocol observer logs everything written on the protocol.
 
 | File | What it is |
 | --- | --- |
-| `run_demo.ts` | Entry point (`npm run demo`): sets up the network, serves the event stream, requests the ride and follows it through the rider's task handle, shows the protocol log |
+| `run_demo.ts` | Entry point (`npm run demo`): sets up the network and the event stream, shows the protocol log, runs the rides the page asks for (or, headless, the scenario's ride) |
 | `demo_connection.ts` | Where the participants act (`--network`): in memory, with `startInMemoryCoordinator` and its protocol observer in this process; or on a PDS, where the demo accounts log in (or are created) and an observer reads as the coordinator if its password is at hand |
-| `demo_network.ts` | The participants and their onboarding in the order of README step 7 (items 2 to 4), the same on either network: the zone (declared with `declareFeed`), the operator and its taxis (each a `HivemindAgent` that verifies its assignments against the coordinator's attestation key), the rider |
-| `protocol_steps.ts` | The coordinator's protocol log in words, for the map and the terminal |
-| `demo_events.ts` | The event format between the runner and the map (type-only) |
-| `config/scenario.json` | The zone (a feed declaration), the operator, and the rider's pickup, dropoff, passengers and selection mode |
-| `config/taxi_fleet.json` | The vehicles and the simulation speed (`timeScale`) |
-| `config/demo_config.ts` | `DemoConfig`: port and path of the event stream, snapshot size, waits and poll intervals in memory and on a PDS, protocol log file |
-| `simulation/taxi_behavior.ts` | `TaxiBehavior`: how a simulated taxi answers dispatches and drives a ride |
+| `demo_network.ts` | The participants and their onboarding in the order of README step 7 (items 2 to 4), the same on either network: the feed owners and their zones (declared with `declareFeed`), the operators and their taxis (each a `HivemindAgent` that verifies its assignments against the coordinator's attestation key; on a private zone the owner allows it with `setFeedMember`), the rider |
+| `rider_app.ts` | `RiderApp`: the rider's app, one ride at a time; checks that the stops lie near a road (one check per pair of places, also for the roadside points the page shows), requests the ride and follows it through the task handle, selects and cancels |
+| `demo_commands.ts` | The commands the page posts: checked, then carried out as the participant who would do it |
+| `event_stream.ts` | `EventStream`: the current state, the server-sent events, and the command endpoint |
+| `coordinator_view.ts` | `CoordinatorView`: what only the coordinator sees, read from its protocol log: the zones each task went to, every answer, what each taxi is doing |
+| `place_names.ts` | `PlaceNamer`: the address near the rider's pickup and dropoff, for the page only (Mapbox's Geocoding API with `MAPBOX_ACCESS_TOKEN`, else OpenStreetMap's Nominatim, at most one request per second); the protocol carries the coordinates, never the address |
+| `protocol_steps.ts` | The coordinator's protocol log in words, for the page and the terminal, with the record and the log entry each step comes from |
+| `demo_events.ts` | The event and command format between the runner and the page (type-only) |
+| `config/scenario.json` | The feed owners and their zones (feed declarations), the operators with their colour, zones and vehicles, and the rider's first pickup, dropoff, passengers and selection mode (the headless ride) |
+| `config/taxi_fleet.json` | The vehicles, the simulation speed (`timeScale`), how long before an offer is due it stops waiting for a route (`offerReserveMs`), how long a taxi stands while riders get in and out (`boardingSeconds`, `alightingSeconds`: 10 simulated seconds each, so one real second at `timeScale` 10), and how free taxis drive around (`cruise`) |
+| `config/demo_config.ts` | `DemoConfig`: port and paths of the event stream and the commands, what a command may ask for (`commandLimits`, which the page receives in its snapshot) and how long it may be, snapshot size, the address lookup (`placeNames`), how long a rider who waits for a taxi waits between two requests (`waitRetryMs`), waits and poll intervals in memory and on a PDS, protocol log file, the route services (`roadRouting`), how far from a road a stop may lie (`maxOffRoadMeters`), from how far off the road a stop is moved to the roadside (`roadsideMinMeters`) |
+| `simulation/taxi_behavior.ts` | `TaxiBehavior`: how a simulated taxi answers dispatches (a quick estimate, then a precise offer when asked) and drives a ride; `setTimeScale` changes its speed while it runs |
+| `simulation/home_area.ts` | `HomeArea`: the zones a taxi serves, with an edge score per point (0 at a zone's centre, 1 on its border); where a free taxi turns on its round, and where it drives back to from outside |
+| `simulation/road_routes.ts` | `RoadRouter`: the legs of a ride along the roads, with the time of every stretch; `OsrmRoadRouter` asks a service that answers in OSRM's format (Mapbox, an OSRM server), `routeServiceOf` picks the one to use, `straightRoute` is the fallback |
+| `demo_page_handover.md` | Handover notes for the demo page v2 (2026-12-05): what was built and checked, known weaknesses, where the route service is asked, and where the demo could go next |
+
+## The scenario
+
+| Who | What |
+| --- | --- |
+| San Diego Mobility Council (`zone-owner`) | Three public zones that overlap: Downtown San Diego (circle, 6 s answer window), Central San Diego (circle, 10 s), San Diego County (polygon, 8 s) |
+| UCSD Campus Services (`campus-owner`) | UCSD Campus, a private zone (5 s): only the agents and requesters it allows, and only rides that start and end on campus (`coversWholeTask`, ADR-014) |
+| Hivemind Robotaxi Co. (`operator`) | Hivemind Taxi 1 to 4 on Downtown and Central San Diego |
+| Pacific Robotaxi (`op-pacific`) | Pacific Van 1 and 2, Pacific Taxi 3 to 5 on San Diego County, spread from La Jolla to Chula Vista |
+| Triton Shuttle (`op-triton`) | Triton Shuttle 1 and 2 on UCSD Campus, allowed there by its owner |
+| Rider | Registers as requester; not on the UCSD allowlist at first |
+
+Vehicles are numbered per operator, in their ids (`hivemind-1`), names and plates alike.
+
+A request goes to every zone that serves rides and covers the pickup, so the first ride (downtown) is dispatched into three feed spaces at once. The coordinator collects offers until the longest answer window of those zones has passed, or every eligible taxi has answered.
 
 ## Running it
 
-1. `npm run demo` builds and starts the network, then waits for the map.
-2. In a second terminal, start the map: `cd view && npm ci && npm run dev`, and open http://localhost:3000 (`view/_view.md`).
-3. The ride starts when the map connects. With `timeScale` 10 it takes about two minutes.
+1. `npm run demo` builds and starts the network, then waits for the page.
+2. In a second terminal, start the page: `cd view && npm ci && npm run dev`, and open http://localhost:3000 (`view/_view.md`).
+3. Request a ride on the page. With `timeScale` 10 one takes about two minutes; the page's time scale makes it faster.
 
 | Option (`npm run demo -- …`) | What it does |
 | --- | --- |
 | `--network memory` | The default: everything in this process, on the in-memory network |
 | `--network local` | The local PDS (`npm run pds:local`) and the coordinator started with `npm run coordinator -- --local` (README, steps 5 to 7) |
 | `--network <file>` | A deployed PDS and coordinator, from the deployment's config file (`deploy/hivemind.json`, `deploy/_deploy.md`) |
-| `--headless` | Runs the ride without waiting for a map and ends with it: exit code 0 if the ride completed and the protocol log shows no anomaly, 2 if it completed but the protocol log was off or did not show the ride's end in time, 1 otherwise |
+| `--headless` | Runs the scenario's ride at once, without the page, and ends with it: exit code 0 if the ride completed and the protocol log shows no anomaly, 2 if it completed but the protocol log was off or did not show the ride's end in time, 1 otherwise |
 | `--log <file>` | Appends the protocol log to the file as JSON lines, records included (default: `DemoConfig.protocolLogFile`, none) |
 
 The terminal shows every protocol step either way.
 
 On a PDS:
 
-- The demo accounts (`demo-zone-owner`, `demo-operator`, `demo-taxi-1` …, `demo-rider`, each under the PDS's handle domain) log in with `HIVEMIND_DEMO_PASSWORD`; the first run creates them. A PDS that requires invites needs `HIVEMIND_DEMO_INVITE_CODE`, with one use per account still to be created (six on a fresh PDS: zone owner, operator, three taxis, rider), or `PDS_ADMIN_PASSWORD` to make one.
-- The protocol log needs the coordinator's password (`HIVEMIND_ACCOUNT_PASSWORD`): the observer reads every space with the coordinator's account. Without it the demo shows only its own calls and the ride.
-- Rides from earlier runs are still in the spaces, and the observer reads them too. They go to the log file; the map and the anomaly count show only this run's ride.
-- The coordinator has no payment service there, so the operator is active when it registers.
+- The demo accounts (`demo-zone-owner`, `demo-campus-owner`, `demo-operator`, `demo-op-pacific`, `demo-op-triton`, one per vehicle such as `demo-hivemind-1`, and `demo-rider`, each under the PDS's handle domain) log in with `HIVEMIND_DEMO_PASSWORD`; the first run creates them. A PDS that requires invites needs `HIVEMIND_DEMO_INVITE_CODE`, with one use per account still to be created (seventeen on a fresh PDS), or `PDS_ADMIN_PASSWORD` to make one.
+- The protocol log needs the coordinator's password (`HIVEMIND_ACCOUNT_PASSWORD`): the observer reads every space with the coordinator's account. Without it the demo shows only its own calls and the rides.
+- Rides from earlier runs are still in the spaces, and the observer reads them too. They go to the log file; the page and the anomaly count show only this run's rides (a task whose first record was written before the run started, or that the observer reports before the run's first request, is an earlier one).
+- The coordinator has no payment service there, so the operators are active when they register.
+
+## Commands
+
+The page posts each command as JSON to `http://localhost:8787/command` (`DemoConfig.commandPath`); the runner answers 204 once it is done, or 400 with the reason. What a command changes reaches every open page as events.
+
+| Command | Carried out as |
+| --- | --- |
+| `setPickup`, `setDropoff` | The rider's app: where the next ride starts and ends. Refused while the app holds the places fixed: from the request until the ride ends, and while the rider waits for a taxi (`placesLocked`) |
+| `requestRide` | The rider's app, after the road check: auto mode, or choose mode (`chooseFromBest`) where the rider picks from the ranked options. Refused while a ride is under way |
+| `selectOption`, `cancelRide` | The rider's app, through the task handle (`select`, `cancel`) |
+| `waitForTaxi`, `stopWaiting` | The rider's app, after a request no taxi took (`noOffers`): it requests the same ride at the current places again `DemoConfig.waitRetryMs` (10 s) after each request no taxi took, until a taxi is assigned or offers come to choose from; a request that ends otherwise (no zone covers the pickup, cancelled) or is refused by the road check ends the waiting too. `stopWaiting` ends it and cancels a request still collecting offers (`riderWaiting`) |
+| `setAnswerWindow` | The zone's owner declares the zone again, same record key, with the new answer window (`declareFeed`) |
+| `setRiderAllowed` | The owner of a private zone puts the rider on its allowlist or takes it off (`setFeedMember`) |
+| `setTimeScale` | Every taxi drives at the new speed from the coordinator's next assignment round (in memory `DemoConfig.assignmentIntervalMs`, 10 s; on a PDS the deployment config's `tasks.assignmentIntervalMs`; at the multiples of it since 1970; ADR-012; at once without rounds), so the offers of one round all count in the same simulated seconds; until then the page shows the new speed waiting. A later command replaces a waiting one |
+| `setOperatorSuspended` | The stand-in for the payment service reports an operator's failed payment (the coordinator suspends it, and its taxis lose their access to every feed) or a payment (active again). In memory only; on a PDS the command is refused |
+
+## Along the roads
+
+A taxi answers a dispatch in two steps (ADR-013). First a quick estimate (`precision: quick`): straight lines times `roadDistanceFactor`, at the vehicle's speed, without asking the route service. When the coordinator asks the taxis of the best estimates for precise offers (the dispatch's `refine`: as many as the load monitor allows, at most 3 per ride, 200 a minute; `TaskTypeModule.refinement` of the ride), each of them asks the route service for the way from where it stands to the pickup and on to the dropoff, as the dispatch shows them (coarsened), in one request. Its precise offer takes the pickup ETA from the first leg, the trip's distance and duration from the second, and prices the trip from those. So a ride costs the route service a request for each of the few taxis asked, not for every taxi in reach. Without a route service, the straight estimate is the taxi's precise offer, and it is never asked. When it gets the assignment, it asks again for the exact stops and drives that way: each stretch takes the time the service gives it, with the leg's turns spread over its stretches (divided by `timeScale`), and the ETAs in its progress reports are the legs' times. The page shows the course ahead (`taxiCourse`).
+
+- The service is the first of `DemoConfig.roadRouting` that can be used. With `MAPBOX_ACCESS_TOKEN` in `.env` (a Mapbox account's public token): Mapbox's Directions API with live traffic, at most 300 requests per minute (the router sends one every 210 ms, a margin below that). Without it: FOSSGIS's OSRM at `routing.openstreetmap.de`, the car routing behind openstreetmap.org's directions, at most one request per second (with several taxis answering, the last asks a few seconds after the first). The runner names the service it uses when it starts. Each service's terms ask for a credit on the map, which comes with the course (`taxiCourse`); the token is never logged.
+- A precise offer waits for the service only until `offerReserveMs` (`taxi_fleet.json`) before the refinement's `respondBy` (3 s after the quick offers' end); after that, or without an answer, it is estimated as before: straight line times `roadDistanceFactor`, at the vehicle's `speedMetersPerSecond`. At that point the request is called off: one still waiting for its turn is never sent, so it does not hold up the requests after it. A taxi whose straight-line estimate is beyond `maxPickupDistanceMeters` declines without asking; one whose road to the pickup is longer, or to whose pickup or dropoff the service finds no road, declines too, as does one that took a ride while it waited.
+- A stop off the road (in a building, a park) gets a roadside point: where the route service meets the road for it. The rider's app (`rider_app.ts`) suggests it as soon as the place is set (`riderPlaces`, `pickupRoadside` and `dropoffRoadside`) and requests the ride with it once it lies at least `DemoConfig.roadsideMinMeters` (15 m) from the place, so the taxi stops at the roadside and its course does not cross the block; the ride keeps where the rider set the place (`riderPickup`, `riderDropoff`). Before it requests the ride, the rider's app (`rider_app.ts`) asks the service for the way from pickup to dropoff: if the pickup or the dropoff lies more than `DemoConfig.maxOffRoadMeters` (500 m) from any road, it does not request the ride and says "No available road found near pickup location" or "… near drop-off location" (`rideRefused`). If the service answers that no road joins the two (Mapbox does so when one lies on an island), the app asks for each stop alone, a route from the stop to itself, to tell which lies too far off; if neither does, it says "No road connects the pickup and drop-off locations". Without an answer from the service it cannot tell, and requests the ride.
+- Without internet, or when the service does not answer within `timeoutMs`, the ride drives in straight lines at the vehicle's speed, as before. Tests use no service.
+- Another service that answers in OSRM's format (one's own OSRM server, say) is another entry of `roadRouting`; one that answers otherwise is another `RoadRouter` in `simulation/road_routes.ts`. The taxis and the page stay as they are.
+
+## Free taxis
+
+With the page, a taxi that has no ride drives a round (`TaxiFleetConfig.cruise`): it asks the route service once for a way from where it stands through two turning points `radiusMeters` away and back, and drives that way to and fro at `speedFactor` of the roads' speed until its next ride.
+
+A taxi stays in the zones its operator serves (`simulation/home_area.ts`). Each point has an edge score per zone: 0 at the centre, 1 on the border, above 1 outside, along the ray from the centre (for a polygon, from the mean of its corners). Deep inside (below 0.5), the turning points lie in any direction, 120 degrees apart, as before; from there to the border they lean more and more toward the centre and closer together, and a pair is taken only if both lie at 0.85 or less, so the roads between them have room to bend. A taxi whose ride ended outside its zones first drives back in, at the roads' own speed, to a point at 0.6 toward the centre; that way back is not a round and does not count against `maxRounds`, so a taxi never stays out. This costs a few distances per round and no extra route request beyond the way back. So the route service gets one request per taxi when the demo starts and one after each ride, and none while a round lasts; all taxis together get at most `maxRounds` rounds per run, after which a taxi stands where its ride ended. Without a route service, and headless, the taxis stand still. A taxi answers a call for offers from wherever it is on its round.
+
+A taxi whose ride the rider cancels after the assignment stops at once: `run_demo.ts` sees in the coordinator's protocol log that the task ended and calls `TaxiBehavior.endRide` (a stand-in, see Stand-ins), so the taxi is free for the next call. The page shows it as free from the moment the task ends, as its records say.
 
 ## Protocol log
 
@@ -43,11 +99,11 @@ The coordinator's `ProtocolObserver` (`core/coordinator/_coordinator.md`, Protoc
 
 | Entry | Shown as |
 | --- | --- |
-| `record` | who wrote what where: the request, the call for offers in the zone, each offer or decline, the task state, the signed assignment, each progress report, the call closed |
+| `record` | who wrote what where: the request, the call for offers in each zone, each offer or decline, the task state, the signed assignment, each progress report, the calls closed |
 | `timing` | when the task reached its next step, in ms since the request (`requested`, `dispatched`, `firstAnswer`, `collected`, `assigned`, `ended`) |
 | `anomaly` | a record that breaks a rule of the protocol; a correct run has none |
 
-The demo turns on `includeRecords`, so the log file contains the records themselves (the scenario's pickup and dropoff are not personal data). The runner adds the calls it makes (`register`, enrollment), which are not records. Only the demo sees all of this: no participant can read every space.
+Each step also says who acted (`category`: setup, rider, coordinator, taxi, timing, anomaly), and carries the record and the log entry it comes from, so the page can show them. The demo turns on `includeRecords`, so the log file contains the records themselves (the scenario's places are not personal data). The runner adds the calls it makes (registration, enrollment, allowlists), which are not records. `coordinator_view.ts` reads the same entries for what the page shows of the coordinator's side. The invoices on the page follow the coordinator's default billing plan (`core/coordinator/config/billing_config.ts`) and count the assignments of this run; the fee above the included assignments comes from `billing_rules.ts`. Only the demo sees all of this: no participant can read every space.
 
 ## Stand-ins
 
@@ -55,17 +111,27 @@ The parts that do not exist yet are stood in for in the demo only. Each goes awa
 
 | Stand-in | Where | Replaced by |
 | --- | --- | --- |
-| In memory, the operator's payment is recorded directly (`BillingRuntime.applyPaymentEvent`); on a PDS the coordinator runs without payments (`BillingConfig.paymentRequired`) | `demo_connection.ts` | the payment service (`services/payment_service/`) |
+| Telling a taxi that its ride is over | `run_demo.ts` calls `TaxiBehavior.endRide` when the coordinator's protocol log shows that a task ended while its taxi was still on the ride (the rider cancelled); the taxi stops and is free again | The agent client telling a behavior that its task ended; today a behavior learns it only from its next report being refused |
+| In memory, each operator's payment is recorded directly (`BillingRuntime.applyPaymentEvent`), and the page can report a failed one the same way; on a PDS the coordinator runs without payments (`BillingConfig.paymentRequired`) | `demo_connection.ts` | the payment service (`services/payment_service/`) |
 
 ## Event stream
 
-`run_demo.ts` serves server-sent events at `http://localhost:8787/events` (`DemoConfig`); other paths answer 404. Each event is one JSON object of type `DemoEvent` (`demo_events.ts`):
+`run_demo.ts` serves server-sent events at `http://localhost:8787/events` (`DemoConfig`) and takes commands at `/command`; other paths answer 404. Each event is one JSON object of type `DemoEvent` (`demo_events.ts`):
 
 | Event | When |
 | --- | --- |
-| `snapshot` | First, to every map that connects: zones, taxis with their current positions, the ride, and the latest protocol steps |
+| `snapshot` | First, to every page that connects: zones, operators with their invoices, the billing plan, taxis with their current positions and status, the rider's places, the latest ride (or why the rider's app did not request it), what the coordinator saw of each task, the latest protocol steps, the time scale and the route service |
+| `zone` | A zone changed: its answer window, or whether the rider is on its allowlist |
+| `operator` | An operator changed: its status after a simulated payment, or its invoice after one of its taxis was assigned a ride |
 | `taxiMoved` | A taxi moved (`TaxiBehavior`'s `onMove`) |
-| `ride` | The ride changed, as the rider's task handle reports it: phase, ranked options, assigned taxi, latest progress |
+| `taxiStatus` | What a taxi does changed, as its records show it: idle, offered, assigned, enRoute, arrived, inProgress |
+| `taxiCourse` | A taxi starts a leg of its ride: the way ahead, along the roads (with the route service's credit) or straight, and where the current leg ends in it (`onCourse`); without a course once the ride is over |
+| `riderPlaces` | The pickup or dropoff of the next ride moved, or the address near one of them, their roadside points, the drive between them or the nearest free taxi's way to the pickup (`waitSeconds`; `run_demo.ts` picks the taxi, the rider app's one route request tells the time) were found |
+| `rideRefused` | The rider's app did not request the ride: no road near the pickup or the dropoff (Along the roads) |
+| `riderWaiting` | The rider waits for a free taxi: since when, the requests made, when the next goes out; without it once the waiting ended |
+| `ride` | The ride changed, as the rider's task handle reports it: phase, ranked options, assigned taxi, the terms of its assignment, latest progress with the arrival time the taxi reported |
+| `coordinatorTask` | What the coordinator saw of a task changed: the zones it dispatched into, the answers, the phase |
 | `step` | A protocol step: a record, a call, a timing or an anomaly (`kind`) |
+| `timeScale` | The taxis drive at another speed, or a new speed waits for the next assignment round (`next`) |
 
-The map shows what the rider can read (the ride) next to what happens on the protocol (the steps).
+The page shows what the rider can read (the ride) apart from what only the coordinator sees and what happens on the protocol (the steps).

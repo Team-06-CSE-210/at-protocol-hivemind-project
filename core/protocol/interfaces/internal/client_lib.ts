@@ -28,6 +28,13 @@ import type {
 export interface AgentBehavior {
 	/** Decide on a dispatch before its respondBy. Called once per dispatch the agent can read. */
 	onDispatch(dispatch: Dispatch): Promise<OfferAnswer>;
+	/**
+	 * Two-step offers (ADR-013): make a quick offer precise. Called when the coordinator names this
+	 * agent in the dispatch's refine list, for an accept the agent answered with precision quick;
+	 * the answer must be written before refine.respondBy. An agent without it answers precisely
+	 * in onDispatch, and is never asked: the SDK refuses its quick answers.
+	 */
+	onRefine?(dispatch: Dispatch): Promise<OfferAnswer>;
 	/** Carry out an assignment whose attestation has already been verified. Finish with completed or failed. */
 	onAssignment(assignment: Assignment, report: ProgressReporter): Promise<void>;
 	/** A dispatch this agent answered closed without assigning it. */
@@ -35,7 +42,13 @@ export interface AgentBehavior {
 }
 
 export type OfferAnswer =
-	| { decision: "accept"; payload: TypedObject; snapshot?: AgentSnapshot }
+	| {
+			decision: "accept";
+			payload: TypedObject;
+			snapshot?: AgentSnapshot;
+			// quick: an estimate the agent makes precise when asked (onRefine); none: precise
+			precision?: "quick" | "precise";
+	  }
 	| { decision: "decline"; declineReason?: string; snapshot?: AgentSnapshot };
 
 export type ProgressReporter = (

@@ -254,3 +254,71 @@ ADR-006 plans the production coordinator as `did:web:hivemind-network.com`. Sett
 - Nothing has to be served at the domain's root; the PDS and the coordinator each need one host name.
 - The coordinator's DID depends on the PDS's rotation key and on `plc.directory`. Losing the key means losing control of the DID, so it is backed up with the PDS's data.
 - Moving to `did:web` later gives the coordinator a new DID: feed declarations name their coordinator, so they are declared again.
+
+## ADR-012: Tasks are assigned in rounds
+
+Date: 2026-12-07. Status: proposed (feature/assignment-rounds).
+
+### Context
+
+Each task was assigned the moment its collection ended, to the best offer from a free agent. With many requests at once, the first task to close took the agent that was best for it, even when that agent was the only good one for the next task: one rider waited two minutes, the next ten, where both could have waited a little over one. A coordinator that sees several tasks together can spread the agents over them.
+
+### Decision
+
+- Every `assignmentIntervalMs` (`TasksConfig`, 10 s), at the multiples of it since 1970, the coordinator runs an assignment round over every task whose collection has ended (`respondBy` passed, or every eligible agent answered). The clock-aligned times let anyone who knows the interval tell when rounds run.
+- Auto-mode tasks of a task type are matched together by the matching service (`MatchingEngine.assignRound`): each task at most one offer, each agent at most one task (ADR-008); first as many tasks as possible, then the plan whose offers score best together. Scores are the weighted min-max scores of the ranking, with each criterion's range taken over the whole round. The service solves it exactly with the Hungarian algorithm.
+- Choose-mode tasks of the round get their options afterwards, from the agents still free.
+- Each task's change still runs in that task's queue; the round has a queue of its own. A planned agent taken meanwhile (by a selection) is replaced by the task's next offer that the round did not plan for another task.
+- `assignmentIntervalMs` 0 keeps the previous behaviour: each task is assigned as soon as its collection ends.
+
+### Consequences
+
+- A task waits up to one interval longer before it is assigned; its phase stays `collecting` past `respondBy` meanwhile.
+- The ranking a requester sees in choose mode is unchanged; only auto mode is matched over the round.
+- The round compares offers of different tasks with one set of criteria, the task type's defaults. Feed owners' own weights, once they exist, apply only to the order within a task.
+- Tests of one task's lifecycle run with rounds off; rounds have their own tests.
+
+## ADR-013: Two-step offers, within a budget the coordinator keeps
+
+Date: 2026-12-07. Status: proposed (feature/assignment-rounds).
+
+### Context
+
+Every taxi in reach answered every dispatch with an offer priced along the roads, so each asked a route service for every ride: with 200 taxis in a zone, 200 route requests per ride, against Mapbox's limit of 300 a minute. A taxi cannot tell whether it is among the best few without knowing the others, and the coordinator does not know where the taxis are. A cheap estimate tells the coordinator who is worth asking.
+
+### Decision
+
+- `agent.offer` gets an optional `precision`: `quick` (estimated without costly look-ups) or `precise` (the default). Both are binding terms.
+- When collection of quick offers ends, the coordinator ranks every accepted offer and asks the agents of the best quick ones for precise offers: `coordinator.dispatch` gets an optional `refine` (the agents, and a `respondBy` of their own). Only they may still answer, until then; collection ends early once all of them have.
+- The offers that count are then those of the agents asked, and the precise offers of the others; quick offers of agents not asked drop out. They stay as a fallback, taken only where no offer that counts can serve the task: when two tasks asked the same agent, the other agents' quick offers still serve the task that agent does not get. In an assignment round (ADR-012) a fallback is planned only where it lets the round serve one more task, so the round serves as many tasks as before two-step offers.
+- How many agents per task is the load monitor's call (`core/coordinator/runtime/load_monitor.ts`): the budget per minute the task type sets (`TaskTypeModule.refinement`; a deployment may set its own in `TasksConfig.refinementBudgetsPerMinute`), minus what it asked for in the last minute, shared by the tasks that wait for this decision, at most the task type's maximum. With nothing left, no one is asked and the quick offers count as they are. The monitor is generic; what a precise offer costs is the task type's business (a ride: one road route request).
+- The SDK's agent answers a refinement that names it through `AgentBehavior.onRefine`, once, under the offer's record key. A behavior without it answers precisely and is never asked. The route requests themselves stay with the agents (the demo's are in `demo/`).
+
+### Consequences
+
+- Route requests per ride fall from one per taxi in reach to the few asked, and stay within the budget however many riders request at once.
+- Collection takes up to the refinement window longer (the ride's: 3 s) when someone is asked.
+- The budget assumes the agents of a task type share one look-up service, as the demo's taxis share one Mapbox token. Operators with their own services would need budgets per operator.
+- Agents learn when they are among the best few of a task, which they did not before; they still learn nothing about the requester or the other offers.
+- A task served by a fallback is served on quick terms, like one whose asked agent did not answer in time.
+- Retries are not widened. A request that got no offer and is sent again reaches the same agents: every agent of the feeds that cover the task already gets every dispatch, and the fallback keeps every free agent's offer in play. Asking more agents for precise offers on a retry, or feeds beyond those that cover the task, was considered and left out; the latter would also send agents outside the area their operator declared.
+
+## ADR-014: A feed can cover whole tasks
+
+Date: 2026-12-07. Status: proposed (feature/assignment-rounds).
+
+### Context
+
+Feeds are matched by their routing points: for a ride, the pickup. A ride from the UCSD campus to downtown therefore went to the private campus feed, and a campus shuttle took it off campus. A feed owner whose agents must stay inside the area (a campus, a warehouse yard) needs the whole task inside, and only the coordinator knows the exact drop-off: dispatches carry it rounded by up to 400 m.
+
+### Decision
+
+- `feed.declaration` gets an optional `coversWholeTask` (default false). True: the coordinator routes a request into the feed only if every place of the task lies inside its coverage.
+- Each task type module names those places (`servicePoints`): for a ride, the pickup and the drop-off. The routing points stay what they were.
+- The routing service checks the service points only for feeds that cover whole tasks; the coordinator passes them in (`RequestRouter.route`).
+
+### Consequences
+
+- The rule is the feed owner's and holds for every agent on the feed, exactly, without agents having to judge rounded places.
+- A request whose places do not all lie in such a feed simply is not routed there; if no other feed covers it, it ends in `noCoverage`.
+- Feeds without the field behave as before.

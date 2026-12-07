@@ -1,16 +1,46 @@
+import type { CommandLimits } from "../demo_events.js";
+import type { PlaceNamesConfig } from "../place_names.js";
+import type { OsrmRoutingConfig } from "../simulation/road_routes.js";
+
 // Settings of the demo runner (run_demo.ts) that are not part of the scenario: where the map
-// follows the demo, and how much history a map that connects late receives.
-// Used by: run_demo.ts
+// follows the demo, how much history a map that connects late receives, what the page's commands
+// may ask for, and where the taxis' routes and the addresses come from.
+// Used by: run_demo.ts, event_stream.ts, rider_app.ts
 
 export interface DemoConfig {
-	// Port of the event stream the map follows; the view's NEXT_PUBLIC_DEMO_EVENTS_URL must match
+	// Port of the event stream the page follows; the view's DEMO_RUNNER_URL must match
 	readonly eventsPort: number;
-	// Path of the event stream; every other path answers 404
+	// Path of the event stream
 	readonly eventsPath: string;
-	// Protocol steps a map that connects late receives in its first snapshot
+	// Path the page posts its commands to (demo_events.ts, DemoCommand), on the same port; every
+	// other path answers 404
+	readonly commandPath: string;
+	// A command is a few hundred bytes; one longer than this many bytes is refused with 413
+	readonly maxCommandBytes: number;
+	// Origins of pages that may follow the events and post commands from another origin (CORS),
+	// for a page that reaches the runner directly (NEXT_PUBLIC_DEMO_RUNNER_URL). The page's own
+	// /runner proxy is the same origin and needs none. The runner has no login of its own: a
+	// deployment puts it behind the page's proxy and that proxy's access control
+	readonly allowedOrigins: readonly string[];
+	// What the page's commands may ask for; the runner refuses a command outside them, and the
+	// page receives them in its snapshot
+	readonly commandLimits: CommandLimits;
+	// Protocol steps a page that connects late receives in its first snapshot
 	readonly maxStepsInSnapshot: number;
-	// Wait before a choose-mode rider picks the best option, so the options stay visible
+	// Coordinator tasks the runner keeps for a page that connects late: the latest ones, so a
+	// demo that runs for days does not keep every ride
+	readonly maxTasksInSnapshot: number;
+	// Headless, choose mode: wait before the rider picks the best option, as a rider would look
 	readonly selectionDelayMs: number;
+	// A rider who waits for a free taxi (rider_app.ts, waitForTaxi): real milliseconds between
+	// the end of a request no taxi took and the next request
+	readonly waitRetryMs: number;
+	// The coordinator's assignment rounds (ADR-012): every this many real milliseconds, at the
+	// multiples of it since 1970. In memory the demo's coordinator runs with it; on a PDS the
+	// demo takes the coordinator's tasks.assignmentIntervalMs from the deployment config instead. A
+	// new time scale takes effect at the next round, so the offers of one round all count in the
+	// same simulated seconds
+	readonly assignmentIntervalMs: number;
 	// Wait between a taxi's looks at the task space of a task it accepted (AssignmentConfig);
 	// short, so the winner starts soon on the in-memory network
 	readonly accessRetryMs: number;
@@ -18,7 +48,9 @@ export interface DemoConfig {
 	// not created yet; short, so the observer's timings stay close on the in-memory network
 	readonly observerRetryMs: number;
 	// On a PDS (--network): how often the participants and the observer check the spaces they
-	// follow for new records (PdsGateway polls; the coordinator has its own interval)
+	// follow for new records (PdsGateway polls; the coordinator has its own interval). Every
+	// participant polls every space it follows, so the PDS's load grows with the fleet: at 500 ms
+	// the 17 accounts of the current scenario kept the demo PDS at full CPU
 	readonly pdsPollIntervalMs: number;
 	// On a PDS: wait between attempts at a space that refuses for now (a feed space being
 	// created, a task space before the assignment), for taxis and observer alike
@@ -29,16 +61,95 @@ export interface DemoConfig {
 	// File the demo appends the protocol log to as JSON lines (npm run demo -- --log <file>
 	// overrides it); none: the log is only shown
 	readonly protocolLogFile?: string;
+	// The route services the taxis' rides follow the roads with (simulation/road_routes.ts), by
+	// preference: the first whose access token is in the environment (.env), or that needs none.
+	// Empty: straight lines. Offline, a ride falls back to straight lines after timeoutMs.
+	readonly roadRouting: readonly OsrmRoutingConfig[];
+	// The rider's app requests a ride only if the pickup and the dropoff each lie within this
+	// many meters of a road the route service finds; else it tells the rider which point has no
+	// road near it. A taxi covers the way between a stop and the road in a straight line.
+	readonly maxOffRoadMeters: number;
+	// A pickup or dropoff at least this many meters from the road (in a building, a park) is
+	// moved to the roadside: the rider's app requests the ride from the point where the route
+	// service meets the road, so the taxi stops there and its course does not cross the block.
+	// Closer than this, the place is the kerb already
+	readonly roadsideMinMeters: number;
+	// Where the addresses near the rider's places come from (place_names.ts)
+	readonly placeNames: PlaceNamesConfig;
 }
 
 export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	eventsPort: 8787,
 	eventsPath: "/events",
-	maxStepsInSnapshot: 200,
+	commandPath: "/command",
+	maxCommandBytes: 16_384,
+	// The page's dev server (view/, next dev)
+	allowedOrigins: ["http://localhost:3000"],
+	commandLimits: {
+		// What feed.declaration#answerWindowMs allows: 50 ms to 10 min
+		answerWindowMs: { min: 50, max: 600_000 },
+		// From real time to a hundred times as fast
+		timeScale: { min: 1, max: 100 },
+		// The ride lexicon asks for at least 1 passenger (mobility/ride.json); up to the largest
+		// vehicle of the fleet (taxi_fleet.json), so a request the page makes can find a taxi
+		passengers: { min: 1, max: 8 },
+	},
+	maxStepsInSnapshot: 500,
+	maxTasksInSnapshot: 50,
 	selectionDelayMs: 2_000,
+	// Long enough for taxis to finish rides or move, short enough that the rider sees it try
+	waitRetryMs: 10_000,
+	// The coordinator's default (core/coordinator/config/tasks_config.ts)
+	assignmentIntervalMs: 10_000,
 	accessRetryMs: 250,
 	observerRetryMs: 10,
-	pdsPollIntervalMs: 500,
+	pdsPollIntervalMs: 1_000,
 	networkRetryMs: 500,
 	observedEndWaitMs: 10_000,
+	roadRouting: [
+		// Mapbox's Directions API, with live traffic (driving-traffic), when MAPBOX_ACCESS_TOKEN is
+		// set: at most 300 requests per minute (https://docs.mapbox.com/api/navigation/directions/);
+		// one every 210 ms is about 286, a margin below the limit. On a map that is not Mapbox's,
+		// its terms ask for a "powered by" credit to Mapbox next to OpenStreetMap's
+		// (https://docs.mapbox.com/help/dive-deeper/attribution/)
+		{
+			name: "Mapbox Directions",
+			baseUrl: "https://api.mapbox.com",
+			routePath: "directions/v5/mapbox/driving-traffic",
+			accessTokenVariable: "MAPBOX_ACCESS_TOKEN",
+			attribution:
+				'Routes powered by <a href="https://www.mapbox.com/">Mapbox</a>',
+			userAgent:
+				"hivemind-taxi-demo (https://github.com/Team-06-CSE-210/at-protocol-hivemind-project)",
+			minIntervalMs: 210,
+			timeoutMs: 5_000,
+		},
+		// Without a token: FOSSGIS's public car routing, also behind openstreetmap.org's
+		// directions. Its usage policy (https://routing.openstreetmap.de/about.html): at most one
+		// request per second, a user agent that names the application, and credit to OSRM and
+		// OpenStreetMap with a link to fix the map
+		{
+			name: "FOSSGIS OSRM",
+			baseUrl: "https://routing.openstreetmap.de/routed-car",
+			routePath: "route/v1/driving",
+			attribution:
+				'Routes: <a href="https://project-osrm.org/">OSRM</a> by <a href="https://routing.openstreetmap.de/about.html">FOSSGIS</a> (<a href="https://www.openstreetmap.org/fixthemap">fix the map</a>)',
+			userAgent:
+				"hivemind-taxi-demo (https://github.com/Team-06-CSE-210/at-protocol-hivemind-project)",
+			minIntervalMs: 1_000,
+			timeoutMs: 5_000,
+		},
+	],
+	maxOffRoadMeters: 500,
+	roadsideMinMeters: 15,
+	placeNames: {
+		// The token the routes use
+		accessTokenVariable: "MAPBOX_ACCESS_TOKEN",
+		// Nominatim's usage policy (https://operations.osmfoundation.org/policies/nominatim/): at
+		// most one request per second, and a user agent that names the application
+		nominatimIntervalMs: 1_000,
+		userAgent:
+			"hivemind-taxi-demo (https://github.com/Team-06-CSE-210/at-protocol-hivemind-project)",
+		timeoutMs: 4_000,
+	},
 };

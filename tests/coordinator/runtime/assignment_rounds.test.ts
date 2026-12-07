@@ -1,0 +1,356 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { DEFAULT_BILLING_CONFIG } from "../../../core/coordinator/config/billing_config.js";
+import {
+	DEFAULT_TASKS_CONFIG,
+	type TasksConfig,
+} from "../../../core/coordinator/config/tasks_config.js";
+import { createMemoryStores } from "../../../core/coordinator/data/memory_stores.js";
+import { ManualClock } from "../../../core/coordinator/library/clock.js";
+import { BillingRuntime } from "../../../core/coordinator/runtime/billing.js";
+import { TaskRunner } from "../../../core/coordinator/runtime/task_runner.js";
+import type { MatchingEngine } from "../../../core/protocol/interfaces/internal/matching_engine.js";
+import type { CoordinatorStores } from "../../../core/protocol/interfaces/internal/stores.js";
+import { WeightedRanking } from "../../../services/matching_service/weighted_ranking.js";
+import {
+	COORDINATOR,
+	created,
+	decline,
+	deleted,
+	FakeSpaceService,
+	fakeRouter,
+	fakeSigner,
+	RIDER,
+	rideOffer,
+	rideRequest,
+	START,
+	seedParticipants,
+	TAXI_ONE,
+	TAXI_TWO,
+	taskIdFor,
+} from "../fixtures.js";
+
+// Assignment rounds (ADR-012): every assignmentIntervalMs the coordinator assigns all tasks whose
+// collection has ended at once, with the real matching service. Fake spaces and a manual clock;
+// START is a multiple of the interval, so the first round runs at START + 10 s.
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Harness
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+const CONFIG: TasksConfig = {
+	...DEFAULT_TASKS_CONFIG,
+	assignmentIntervalMs: 10_000,
+};
+
+interface Harness {
+	stores: CoordinatorStores;
+	spaces: FakeSpaceService;
+	clock: ManualClock;
+	runner: TaskRunner;
+	errors: unknown[];
+}
+
+async function startHarness(
+	stores: CoordinatorStores,
+	spaces = new FakeSpaceService(),
+	clock = new ManualClock(START),
+	matching: MatchingEngine = new WeightedRanking(),
+): Promise<Harness> {
+	const errors: unknown[] = [];
+	const runner = new TaskRunner(
+		{
+			stores,
+			spaces,
+			router: fakeRouter,
+			matching,
+			signer: fakeSigner,
+			billing: new BillingRuntime(stores, DEFAULT_BILLING_CONFIG),
+			clock,
+			onError: (error) => errors.push(error),
+		},
+		CONFIG,
+	);
+	await runner.start();
+	return { stores, spaces, clock, runner, errors };
+}
+
+async function seededHarness(
+	matching: MatchingEngine = new WeightedRanking(),
+): Promise<Harness> {
+	const stores = createMemoryStores(COORDINATOR);
+	await seedParticipants(stores);
+	return startHarness(stores, undefined, undefined, matching);
+}
+
+// A gate a test opens by hand: hold() waits behind it, reached resolves once something does
+function gate() {
+	let open = () => {};
+	const opened = new Promise<void>((resolve) => {
+		open = resolve;
+	});
+	let arrive = () => {};
+	const reached = new Promise<void>((resolve) => {
+		arrive = resolve;
+	});
+	return {
+		open,
+		reached,
+		hold: async () => {
+			arrive();
+			await opened;
+		},
+	};
+}
+
+// Lets the steps that are not held run: turns of the event loop until the condition holds
+async function until(condition: () => Promise<boolean>): Promise<void> {
+	for (let turn = 0; turn < 100; turn++) {
+		if (await condition()) {
+			return;
+		}
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	assert.fail("the condition never held");
+}
+
+// Moves the clock and lets the steps the timers queued run
+async function advance(harness: Harness, durationMs: number): Promise<void> {
+	harness.clock.advanceBy(durationMs);
+	await harness.runner.settled();
+}
+
+// Two requests of the rider, each answered by both taxis with the given pickup times (seconds)
+async function twoTasks(
+	harness: Harness,
+	pickupSeconds: {
+		first: [number, number];
+		second: [number, number];
+	},
+	modes: ["auto" | "choose", "auto" | "choose"] = ["auto", "auto"],
+) {
+	const { spaces } = harness;
+	const first = taskIdFor("roundfirst");
+	const second = taskIdFor("roundsecond");
+	spaces.pushRequest(created(RIDER, "r1", rideRequest(first, modes[0])));
+	spaces.pushRequest(created(RIDER, "r2", rideRequest(second, modes[1])));
+	await harness.runner.settled();
+	spaces.pushOffer(
+		created(TAXI_ONE, "o1", rideOffer(first, pickupSeconds.first[0])),
+	);
+	spaces.pushOffer(
+		created(TAXI_TWO, "o2", rideOffer(first, pickupSeconds.first[1])),
+	);
+	spaces.pushOffer(
+		created(TAXI_ONE, "o3", rideOffer(second, pickupSeconds.second[0])),
+	);
+	spaces.pushOffer(
+		created(TAXI_TWO, "o4", rideOffer(second, pickupSeconds.second[1])),
+	);
+	await harness.runner.settled();
+	return { first, second };
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Tests
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+describe("assignment rounds", () => {
+	test("a task whose collection ended waits in collecting until the round", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const { first } = await twoTasks(harness, {
+			first: [60, 70],
+			second: [65, 600],
+		});
+
+		// Both taxis answered, so collection has ended; the round is still 10 s away
+		await advance(harness, 9_000);
+		assert.equal(harness.spaces.phaseOf(first), "collecting");
+
+		await advance(harness, 1_000);
+		assert.equal(harness.spaces.phaseOf(first), "assigned");
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("the round spreads the taxis over its tasks, not the best to whichever task comes first", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		// Taxi one is best for both. Given to the first task, the second would wait 10 minutes for
+		// taxi two; the round gives the first task taxi two (70 s) and the second taxi one (65 s)
+		const { first, second } = await twoTasks(harness, {
+			first: [60, 70],
+			second: [65, 600],
+		});
+
+		await advance(harness, 10_000);
+		assert.equal(harness.spaces.assignments.get(first)?.agent, TAXI_TWO);
+		assert.equal(harness.spaces.assignments.get(second)?.agent, TAXI_ONE);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("a task the round has no free taxi for ends in noOffers", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const { spaces } = harness;
+		const first = taskIdFor("roundonlyone");
+		const second = taskIdFor("roundonlytwo");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(first)));
+		spaces.pushRequest(created(RIDER, "r2", rideRequest(second)));
+		await harness.runner.settled();
+		// Only taxi one accepts, for both; taxi two declines both
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(first, 60)));
+		spaces.pushOffer(created(TAXI_ONE, "o2", rideOffer(second, 120)));
+		spaces.pushOffer(
+			created(TAXI_TWO, "o3", { ...rideOffer(first, 0), decision: "decline" }),
+		);
+		spaces.pushOffer(
+			created(TAXI_TWO, "o4", { ...rideOffer(second, 0), decision: "decline" }),
+		);
+		await harness.runner.settled();
+
+		await advance(harness, 10_000);
+		assert.equal(spaces.assignments.get(first)?.agent, TAXI_ONE);
+		assert.equal(spaces.phaseOf(second), "noOffers");
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("choose mode gets its options after auto mode, without the taxis auto mode took", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const { first, second } = await twoTasks(
+			harness,
+			{ first: [60, 70], second: [65, 75] },
+			["auto", "choose"],
+		);
+
+		await advance(harness, 10_000);
+		const { spaces } = harness;
+		assert.equal(spaces.assignments.get(first)?.agent, TAXI_ONE);
+		assert.equal(spaces.phaseOf(second), "awaitingSelection");
+		assert.deepEqual(
+			spaces.lastState(second)?.options?.map(({ agent }) => agent),
+			[TAXI_TWO],
+		);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("an answer withdrawn after the round found the task ready keeps it collecting", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const { spaces, stores } = harness;
+		const taskId = taskIdFor("roundwithdrawn");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await harness.runner.settled();
+		// Taxi one accepts, taxi two declines: everyone has answered
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
+		spaces.pushOffer(created(TAXI_TWO, "d1", decline(taskId)));
+		await harness.runner.settled();
+
+		// The round reads who must answer, and finds the task ready; taxi two's decline is deleted
+		// before the round's step in the task's queue
+		const held = gate();
+		const { publicIndex } = stores;
+		const listAgentsServing = publicIndex.listAgentsServing.bind(publicIndex);
+		let holding = true;
+		publicIndex.listAgentsServing = async (uri) => {
+			if (holding) {
+				holding = false;
+				await held.hold();
+			}
+			return listAgentsServing(uri);
+		};
+		harness.clock.advanceBy(10_000);
+		await held.reached;
+		spaces.pushOffer(
+			deleted(TAXI_TWO, "com.hivemind-network.agent.offer", "d1"),
+		);
+		await until(
+			async () => (await stores.tasks.get(taskId))?.offers.length === 1,
+		);
+		held.open();
+		await harness.runner.settled();
+
+		// Taxi two has not answered now, and respondBy is still ahead
+		assert.equal(spaces.phaseOf(taskId), "collecting");
+		assert.equal(spaces.assignments.size, 0);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("choose mode shows the terms an offer has when the options go out", async (context) => {
+		// The round's first ranking waits until taxi one has changed its offer
+		const held = gate();
+		const ranking = new WeightedRanking();
+		let holding = true;
+		const matching: MatchingEngine = {
+			rank: async (criteria, candidates) => {
+				if (holding) {
+					holding = false;
+					await held.hold();
+				}
+				return ranking.rank(criteria, candidates);
+			},
+			assignRound: (criteria, tasks) => ranking.assignRound(criteria, tasks),
+		};
+		const harness = await seededHarness(matching);
+		context.after(() => harness.runner.stop());
+		const { spaces } = harness;
+		const taskId = taskIdFor("roundchanged");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId, "choose")));
+		await harness.runner.settled();
+		holding = false;
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 90)));
+		await harness.runner.settled();
+
+		holding = true;
+		harness.clock.advanceBy(10_000);
+		await held.reached;
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 200)));
+		await new Promise((resolve) => setImmediate(resolve));
+		held.open();
+		await harness.runner.settled();
+
+		// Taxi one's 200 s, not the 60 s the round first ranked
+		const options = spaces.lastState(taskId)?.options ?? [];
+		assert.deepEqual(
+			options.map(({ agent }) => agent),
+			[TAXI_TWO, TAXI_ONE],
+		);
+		const terms = options[1].terms as unknown as { pickupEtaSeconds: number };
+		assert.equal(terms.pickupEtaSeconds, 200);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("after a restart, a task whose collection ended is assigned at the next round", async () => {
+		const first = await seededHarness();
+		const { stores, spaces, clock } = first;
+		const { first: taskId } = await twoTasks(first, {
+			first: [60, 70],
+			second: [65, 600],
+		});
+		await first.runner.stop();
+
+		// Down past the round it should have had; the next process assigns it at its first round
+		clock.advanceBy(25_000);
+		const second = await startHarness(stores, spaces, clock);
+		assert.equal(spaces.phaseOf(taskId), "collecting");
+		await advance(second, 5_000);
+		assert.equal(spaces.phaseOf(taskId), "assigned");
+		await second.runner.stop();
+		assert.deepEqual([...first.errors, ...second.errors], []);
+	});
+
+	test("a stopped runner runs no more rounds", async () => {
+		const harness = await seededHarness();
+		const { first } = await twoTasks(harness, {
+			first: [60, 70],
+			second: [65, 600],
+		});
+		await harness.runner.stop();
+
+		await advance(harness, 30_000);
+		assert.equal(harness.spaces.phaseOf(first), "collecting");
+		assert.equal(harness.clock.pendingTimers, 0);
+	});
+});

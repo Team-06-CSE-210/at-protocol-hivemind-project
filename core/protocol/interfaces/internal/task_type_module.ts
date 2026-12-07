@@ -7,6 +7,23 @@ import type {
 } from "./types.js";
 
 /**
+ * Two-step offers (ADR-013) for a task type: agents first answer with quick estimates, then the
+ * coordinator asks the agents of the best few for precise offers. What a precise offer costs the
+ * agents (a ride: one road route request) is the task type's business; the coordinator's load
+ * monitor keeps the precise offers it asks for within budgetPerMinute.
+ */
+export interface RefinementProfile {
+	/** What one precise offer costs the agents, in words, e.g. "road route request". */
+	readonly unit: string;
+	/** Precise offers the agents together can afford per minute; a deployment may set another. */
+	readonly budgetPerMinute: number;
+	/** Agents asked per task at most; a dispatch names 100 at most, so more count as 100. */
+	readonly maxShortlist: number;
+	/** How long the agents asked have for their precise offers. */
+	readonly refineWindowMs: number;
+}
+
+/**
  * The coordinator's half of an application: everything the coordinator must know about one
  * task type. Each lexicon in type_definition/msg_types/applications/ gets exactly one module,
  * e.g. the ride module for com.hivemind-network.mobility.ride.
@@ -29,6 +46,13 @@ export interface TaskTypeModule<RequestPayload, OfferPayload> {
 	/** Points that must lie inside a feed's coverage for the request to be routed there. Rides: the pickup. */
 	routingPoints(request: RequestPayload): GeoPoint[];
 
+	/**
+	 * Every place the task takes an agent to. A feed that covers whole tasks
+	 * (feed.declaration#coversWholeTask) takes the request only if they all lie inside its coverage
+	 * too (ADR-014). Rides: the pickup and the drop-off.
+	 */
+	servicePoints(request: RequestPayload): GeoPoint[];
+
 	/** The request as agents see it in a dispatch: locations rounded, with uncertaintyMeters set. */
 	coarsen(request: RequestPayload): RequestPayload;
 
@@ -40,4 +64,7 @@ export interface TaskTypeModule<RequestPayload, OfferPayload> {
 
 	/** One-line summary for the requester, e.g. "Pickup in 4 min · $14.50". */
 	headline(offer: OfferPayload): string;
+
+	/** Two-step offers, if agents of the task type answer quick ones first. None: every offer is final as written. */
+	readonly refinement?: RefinementProfile;
 }
