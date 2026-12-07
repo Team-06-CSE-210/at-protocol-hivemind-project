@@ -10,6 +10,7 @@ import type {
 	Draft,
 	FeedDeclaration,
 	FeedMember,
+	GeoPoint,
 	Registration,
 	TaskId,
 	TaskState,
@@ -39,6 +40,22 @@ export interface AgentBehavior {
 	onAssignment(assignment: Assignment, report: ProgressReporter): Promise<void>;
 	/** A dispatch this agent answered closed without assigning it. */
 	onLost?(taskId: TaskId): void;
+	/**
+	 * Pre-filtered dispatch (ADR-017): the agent's state now, which the SDK reports to the
+	 * coordinator as agent.status at AgentClientOptions.statusIntervalMs and whenever an assignment
+	 * starts or ends; the coordinator names the agents that fit a task best in its dispatches. The
+	 * SDK rounds the position to about 500 m, and reports busy while an assignment runs. Without
+	 * it no status is reported, and the agent is asked only where too few with one fit a task.
+	 */
+	status?(): AgentStatusDraft;
+}
+
+/** What a behavior says of its state; the SDK adds the time and coarsens the position. */
+export interface AgentStatusDraft {
+	operationalStatus: "available" | "busy" | "charging" | "maintenance";
+	position?: GeoPoint;
+	/** In a task type's terms, e.g. com.hivemind-network.mobility.ride#capacity with $type. */
+	capacity?: TypedObject;
 }
 
 export type OfferAnswer =
@@ -66,6 +83,11 @@ export interface AgentClientOptions {
 	onError(error: unknown): void;
 	/** Inject time for tests and simulations; defaults to the system clock. */
 	now?: () => Date;
+	/**
+	 * Real milliseconds between two status reports (AgentBehavior.status), asked again before each
+	 * one, so a simulation can change it as it runs; 30 s by default.
+	 */
+	statusIntervalMs?: number | (() => number);
 }
 
 /**
@@ -98,9 +120,17 @@ export interface RequesterClientOptions {
 export interface RequesterClient {
 	register(): Promise<Registration>;
 	/** Choose a fresh task ID, write the request into the request intake space and follow the task space. */
+	/**
+	 * widestSearch: start at the coordinator's widest search (taskState#search, ADR-017), e.g. for
+	 * a request the requester keeps after the widest search found no agent.
+	 */
 	request(
 		payload: TypedObject,
-		options?: { selectionMode?: "auto" | "choose"; maxWaitMs?: number },
+		options?: {
+			selectionMode?: "auto" | "choose";
+			maxWaitMs?: number;
+			widestSearch?: boolean;
+		},
 	): Promise<TaskHandle>;
 }
 

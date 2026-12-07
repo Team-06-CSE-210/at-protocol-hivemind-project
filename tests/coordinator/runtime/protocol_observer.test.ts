@@ -367,6 +367,48 @@ test("flags a dispatch left open, a late offer and an invalid record", async (t)
 	);
 });
 
+test("leaves agent statuses out of the log, and does not count a dispatch open during selection as left open", async (t) => {
+	const world = await observedWorld();
+	t.after(() => world.observer.stop());
+	await world.spaces.setUpFeedSpace(DOWNTOWN_FEED);
+	await world
+		.gatewayOf(FEED_OWNER)
+		.putRecord(
+			hivemind.feed.declaration.$nsid,
+			"downtown",
+			feedDeclaration() as unknown as TypedObject,
+		);
+	await world.settle();
+	const taskId = taskIdFor("statusnotlogged");
+	await openTask(world, taskId);
+	const logged = world.entries.length;
+
+	// A taxi reports its status (ADR-017)
+	await world.gatewayOf(TAXI_ONE).putSpaceRecord(
+		offerIntakeSpaceRef(COORDINATOR),
+		hivemind.agent.status.$nsid,
+		"self",
+		l.asUnknown$TypedObject({
+			$type: hivemind.agent.status.$nsid,
+			operationalStatus: "available",
+			updatedAt: l.toDatetimeString(START),
+		}),
+	);
+	// The requester chooses: the dispatch stays open meanwhile (ADR-016)
+	await world.spaces.writeTaskState(taskId, state("awaitingSelection"));
+	await world.settle(GRACE_MS);
+	assert.ok(
+		world.entries
+			.slice(logged)
+			.every(
+				(entry) =>
+					entry.type !== "record" ||
+					entry.collection !== hivemind.agent.status.$nsid,
+			),
+	);
+	assert.deepEqual(world.anomalies(), []);
+});
+
 test("a precise offer seen before the dispatch that asked for it is not late", async (t) => {
 	const world = await observedWorld();
 	t.after(() => world.observer.stop());

@@ -41,15 +41,18 @@ import {
 	toRankCandidates,
 } from "../library/scoring.js";
 import {
+	batchSize,
 	canChangePhase,
 	everyEligibleAgentAnswered,
 	nextRoundAt,
 	phaseAfterCollection,
+	rankCandidates,
 	respondBy,
 	retryDelayMs,
 	selectBy,
 } from "../library/task_rules.js";
 import { agentMayReadFeed, requesterMayPostIntoFeed } from "./access_checks.js";
+import { AgentStatusIndex } from "./agent_status_index.js";
 import type { BillingRuntime } from "./billing.js";
 import { LoadMonitor } from "./load_monitor.js";
 
@@ -65,6 +68,11 @@ import { LoadMonitor } from "./load_monitor.js";
 // of collecting quick offers first asks the agents of the best few for precise ones, as many as
 // the load monitor allows. Changes to one intake record are queued by record too, so a
 // request deleted right after it was written still finds its task.
+//
+// Dispatches are pre-filtered (ADR-017): each names the agents that may answer, those that fit
+// the task best by the status they report into the offer intake (AgentStatusIndex), as many as
+// the task type's batch and the load allow. While none of them takes the task, the next batch
+// asks more, up to searchBatches; then the task ends in noOffers.
 //
 // Every state change is stored first, marked as not yet published, and then published: the space
 // writes and billing the state implies, all idempotent (commit, sync, publish). Writes that fail
@@ -132,11 +140,14 @@ const ROUND_QUEUE = "assignment round";
 // Agents one dispatch may ask for precise offers: the maxLength of refinement.agents in the
 // dispatch lexicon (coordinator/dispatch.json)
 const MAX_REFINE_AGENTS = 100;
+// Agents one dispatch may name as candidates: the maxLength of candidates in the same lexicon
+const MAX_CANDIDATES = 500;
 
 // Record names from the generated lexicon code
 const REQUEST_COLLECTION = hivemind.requester.request.$nsid;
 const OFFER_COLLECTION = hivemind.agent.offer.$nsid;
 const SELECTION_COLLECTION = hivemind.requester.selection.$nsid;
+const STATUS_COLLECTION = hivemind.agent.status.$nsid;
 const PROGRESS_COLLECTION = hivemind.agent.progress.$nsid;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -166,6 +177,10 @@ export class TaskRunner {
 	// How many precise offers two-step offers asked for lately (ADR-013); start() rebuilds it from
 	// the stored tasks
 	private loadMonitor: LoadMonitor;
+	// The agents' reported statuses, and how many agents the dispatches named lately (ADR-017).
+	// Both in memory: the offer intake replays the statuses, and the count starts again at start()
+	private readonly statuses: AgentStatusIndex;
+	private candidateMonitor: LoadMonitor;
 	private stopped = false;
 
 	constructor(
@@ -175,6 +190,11 @@ export class TaskRunner {
 		this.modules = dependencies.modules ?? taskTypeModules;
 		this.onError = dependencies.onError ?? ((error) => console.error(error));
 		this.loadMonitor = this.newLoadMonitor();
+		this.statuses = new AgentStatusIndex(
+			dependencies.clock,
+			config.statusMaxAgeMs,
+		);
+		this.candidateMonitor = new LoadMonitor(dependencies.clock);
 	}
 
 	// * * * * * * * * * * * * * * * * * *
@@ -196,6 +216,7 @@ export class TaskRunner {
 			}
 		}
 		this.loadMonitor = this.newLoadMonitor(openTasks);
+		this.candidateMonitor = new LoadMonitor(this.dependencies.clock);
 		for (const task of openTasks) {
 			await this.enqueue(task.taskId, () => this.resume(task.taskId));
 		}
@@ -298,6 +319,11 @@ export class TaskRunner {
 	}
 
 	async handleOfferChange(change: RecordChange): Promise<void> {
+		// An agent's status: kept for the pre-filter, nothing else to do (ADR-017)
+		if (!this.stopped && change.collection === STATUS_COLLECTION) {
+			this.statuses.apply(change);
+			return;
+		}
 		if (this.stopped || change.collection !== OFFER_COLLECTION) {
 			return;
 		}
@@ -512,21 +538,10 @@ export class TaskRunner {
 			}
 		}
 
-		// 4. The task space exists in every case, so the requester can read the phase
+		// 4. The task space exists in every case, so the requester can read the phase. With feeds,
+		//    the first batch of agents to ask (ADR-017); a request that keeps an earlier one starts
+		//    at the widest. With no agent free to ask, the task ends in noOffers at once
 		const now = clock.now();
-		const deadline = respondBy(
-			now,
-			matchedFeeds.map((feed) => feed.declaration.answerWindowMs),
-			request.maxWaitMs,
-			this.config,
-		);
-		const state: TaskState =
-			matchedFeeds.length === 0
-				? taskState("noCoverage", now)
-				: {
-						...taskState("collecting", now),
-						respondBy: l.toDatetimeString(deadline),
-					};
 		const task: TaskRecord = {
 			taskId,
 			requester,
@@ -534,9 +549,21 @@ export class TaskRunner {
 			request,
 			matchedFeeds: matchedFeeds.map((feed) => feed.uri),
 			offers: [],
-			state,
+			state: taskState("noCoverage", now),
 			published: false,
 		};
+		if (matchedFeeds.length > 0) {
+			const first =
+				request.widestSearch === true ? this.config.searchBatches : 1;
+			if (!(await this.startBatch(task, first, now))) {
+				task.search = {
+					batch: this.config.searchBatches,
+					batches: this.config.searchBatches,
+					candidates: [],
+				};
+				task.state = withSearch(taskState("noOffers", now), task);
+			}
+		}
 
 		// 5. Store and publish: task space, dispatches, state; then wait for offers until respondBy
 		await this.commit(task);
@@ -715,14 +742,14 @@ export class TaskRunner {
 			return undefined;
 		}
 
-		// Nothing to choose from, not even a fallback
+		// Nothing to choose from, not even a fallback: ask more agents, or end in noOffers
 		if (
 			phaseAfterCollection(
 				task.request.selectionMode,
 				collected.ranked.length + collected.fallback.length,
 			) === "noOffers"
 		) {
-			await this.finish(task, "noOffers");
+			await this.widenOrFinish(task);
 			return undefined;
 		}
 		return collected;
@@ -761,7 +788,7 @@ export class TaskRunner {
 			}
 		}
 		if (options.length === 0) {
-			await this.finish(task, "noOffers");
+			await this.widenOrFinish(task);
 			return;
 		}
 		const now = this.dependencies.clock.now();
@@ -899,13 +926,15 @@ export class TaskRunner {
 	}
 
 	// Every agent still to answer has: the agents asked for precise offers while they are asked,
-	// else every eligible agent
+	// else the candidates the dispatches name (ADR-017), or for a task without, every eligible agent
 	private async answersComplete(task: TaskRecord): Promise<boolean> {
 		if (isRefining(task)) {
 			return preciseAnswersComplete(task);
 		}
 		return everyEligibleAgentAnswered(
-			await this.eligibleAgents(task),
+			task.search === undefined
+				? await this.eligibleAgents(task)
+				: new Set(task.search.candidates),
 			new Set(task.offers.map(({ agent }) => agent)),
 		);
 	}
@@ -1173,12 +1202,18 @@ export class TaskRunner {
 			}
 		}
 
-		// 2. The first eligible candidate that is still free is reserved, with no await in between
+		// 2. The first eligible candidate that is still free is reserved, with no await in between.
+		//    None: more agents are asked, or the task ends in noOffers. Not after a selection: the
+		//    requester picked from these options, and the search ended with them
 		const winner = eligibleCandidates.find(({ agent }) =>
 			this.reserveAgent(agent, task.taskId),
 		);
 		if (winner === undefined) {
-			await this.finish(task, "noOffers");
+			if (task.state.phase === "collecting") {
+				await this.widenOrFinish(task);
+			} else {
+				await this.finish(task, "noOffers");
+			}
 			return;
 		}
 		const now = clock.now();
@@ -1253,12 +1288,124 @@ export class TaskRunner {
 		failureReason?: FailureReason,
 	): Promise<void> {
 		const { assignedAgent } = task.state;
-		task.state = {
-			...taskState(phase, this.dependencies.clock.now()),
-			...(assignedAgent === undefined ? {} : { assignedAgent }),
-			...(failureReason === undefined ? {} : { failureReason }),
-		};
+		task.state = withSearch(
+			{
+				...taskState(phase, this.dependencies.clock.now()),
+				...(assignedAgent === undefined ? {} : { assignedAgent }),
+				...(failureReason === undefined ? {} : { failureReason }),
+			},
+			task,
+		);
 		await this.commit(task);
+	}
+
+	// * * * * * * * * * * * * * * * * * *
+	// Pre-filtered dispatch (ADR-017)
+	// * * * * * * * * * * * * * * * * * *
+
+	// Start the first batch from `from` on that names agents not asked before: those asked before
+	// stay asked, their answers count, and the answer window starts again. Each batch names as many
+	// in all as batchSize allows; only the agents it adds count against the budget. False if no
+	// batch up to the last finds an agent to add
+	private async startBatch(
+		task: TaskRecord,
+		from: number,
+		now: Date,
+	): Promise<boolean> {
+		const module = this.moduleOf(task);
+		const asked = task.search?.candidates ?? [];
+		const askedBefore = new Set(asked);
+		const free = (await this.rankFreeAgents(task)).filter(
+			(agent) => !askedBefore.has(agent),
+		);
+		const { taskType } = module;
+		const budget =
+			this.config.candidateBudgetsPerMinute?.[taskType] ??
+			this.config.candidateBudgetPerMinute;
+		const batches = this.config.searchBatches;
+		for (let batch = from; batch <= batches; batch++) {
+			const size = Math.min(
+				MAX_CANDIDATES,
+				batchSize(
+					taskType,
+					batch,
+					asked.length,
+					this.candidateMonitor.budgetLeft(taskType, budget),
+					this.config,
+				),
+			);
+			const added = free.slice(0, Math.max(0, size - asked.length));
+			if (added.length === 0) {
+				continue;
+			}
+			this.candidateMonitor.record(taskType, added.length, now);
+			task.search = { batch, batches, candidates: [...asked, ...added] };
+			task.refinement = undefined;
+			const deadline = respondBy(
+				now,
+				await this.answerWindowsOf(task),
+				task.request.maxWaitMs,
+				this.config,
+			);
+			task.state = withSearch(
+				{
+					...taskState("collecting", now),
+					respondBy: l.toDatetimeString(deadline),
+				},
+				task,
+			);
+			return true;
+		}
+		return false;
+	}
+
+	// None of the agents asked so far took the task: the next batch asks more of them; with none
+	// left to ask, the task ends in noOffers with its search marked as done (the last batch), so
+	// the requester knows even the widest found no agent
+	private async widenOrFinish(task: TaskRecord): Promise<void> {
+		const { search } = task;
+		if (search === undefined) {
+			await this.finish(task, "noOffers");
+			return;
+		}
+		const now = this.dependencies.clock.now();
+		if (
+			search.batch < search.batches &&
+			(await this.startBatch(task, search.batch + 1, now))
+		) {
+			await this.commit(task);
+			return;
+		}
+		task.search = { ...search, batch: search.batches };
+		await this.finish(task, "noOffers");
+	}
+
+	// The agents that may serve the task and are not assigned elsewhere, best first by their
+	// reported status (rankCandidates); busy ones and those that do not fit are left out
+	private async rankFreeAgents(task: TaskRecord): Promise<Did[]> {
+		const module = this.moduleOf(task);
+		const request = this.requestOf(task);
+		const agents = [...(await this.eligibleAgents(task))]
+			.filter((agent) => !this.isOccupied(agent, task.taskId))
+			.map((agent) => {
+				const status = this.statuses.current(agent);
+				return status === undefined ? { agent } : { agent, status };
+			});
+		return rankCandidates(agents, (status) =>
+			module.candidateScore(request, status),
+		);
+	}
+
+	// The answer windows the matched feeds declare
+	private async answerWindowsOf(task: TaskRecord): Promise<number[]> {
+		const windows: number[] = [];
+		for (const uri of task.matchedFeeds) {
+			const feed = await this.dependencies.stores.publicIndex.getFeed(uri);
+			if (feed !== undefined) {
+				windows.push(feed.declaration.answerWindowMs);
+			}
+		}
+		return windows;
 	}
 
 	// Publishing the end phase also closes the dispatches of a task still collecting
@@ -1511,6 +1658,10 @@ export class TaskRunner {
 				module.coarsen(this.requestOf(task)) as TypedObject,
 			),
 			respondBy: task.state.respondBy ?? l.toDatetimeString(clock.now()),
+			// Pre-filtered dispatch: who may answer (ADR-017)
+			...(task.search === undefined
+				? {}
+				: { candidates: task.search.candidates }),
 			// Two-step offers: who is asked for a precise offer, and until when (ADR-013)
 			...(refinement !== undefined && refinement.agents.length > 0
 				? {
@@ -1745,10 +1896,14 @@ function collectionDeadline(task: TaskRecord): string | undefined {
 	return isRefining(task) ? task.refinement?.respondBy : task.state.respondBy;
 }
 
-// Whether an agent's answer still counts: before respondBy; once precise offers are asked for,
-// only the agents asked may answer, before the refinement's respondBy, even if the quick offers
-// ended early (ADR-013). Answers that came before stay
+// Whether an agent's answer still counts: only from the candidates the dispatches name (ADR-017),
+// before respondBy; once precise offers are asked for, only the agents asked may answer, before
+// the refinement's respondBy, even if the quick offers ended early (ADR-013). Answers that came
+// before stay
 function mayAnswer(task: TaskRecord, agent: Did, now: Date): boolean {
+	if (task.search !== undefined && !task.search.candidates.includes(agent)) {
+		return false;
+	}
 	if (isRefining(task) && task.refinement?.agents.includes(agent) !== true) {
 		return false;
 	}
@@ -1811,6 +1966,21 @@ function taskState(phase: TaskPhase, at: Date): TaskState {
 		phase,
 		updatedAt: l.toDatetimeString(at),
 	};
+}
+
+// The state with the task's search, as the requester sees it (taskState#search), if it has one
+function withSearch(state: TaskState, task: TaskRecord): TaskState {
+	const { search } = task;
+	return search === undefined
+		? state
+		: {
+				...state,
+				search: {
+					batch: search.batch,
+					batches: search.batches,
+					candidates: search.candidates.length,
+				},
+			};
 }
 
 // The payload of an accepted offer; receiveOffer stores accepts only with one

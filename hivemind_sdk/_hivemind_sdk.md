@@ -8,6 +8,7 @@ The main interface for building and simulating applications with the Hivemind pr
 | `hivemind_requester.ts` | `HivemindRequester` (`RequesterClient`): registers as requester and writes requests with `submitRequest`, which checks a request against the lexicon and its task type's module and writes it into the coordinator's request intake through the requester's own PDS. `request()` returns a `RequesterTask` (`TaskHandle`) that follows the task space. | done: K3 (#22), K6 (#40) |
 | `hivemind_organization.ts` | `HivemindOrganization` (`OrganizationClient`): registers as operator and enrolls agents through the coordinator's `register` procedure, declares feeds (`declareFeed`) and manages private allowlists (`setFeedMember`) | done: K1 (#37), K2 (#38) |
 | `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, withdraws offers, and declines the agent's other open tasks once it has won one (`declineOthers`). `AgentAssignmentRunner`: once an accepted task's collection ends, opens its task space, acts on a verified assignment through `AgentBehavior.onAssignment` and writes its progress, or calls `onLost` | profile and offers done: K1 (#37), K4 (#26); assignments: K5 (#39), run by `HivemindAgent` |
+| `agent_status.ts` | `AgentStatusReporter`: writes the behavior's `status()` into the offer intake as `agent.status` (ADR-017): at start, every `statusIntervalMs` (30 s by default) and whenever an assignment starts or ends; the position rounded to about 500 m, and busy while an assignment runs | run by `HivemindAgent` for a behavior with `status` |
 | `assignment_config.ts` | `AssignmentConfig`, `DEFAULT_ASSIGNMENT_CONFIG`: how long an agent looks for the task space of an accepted task (the access window), and the retries of verifications and progress writes | used by `AgentAssignmentRunner` |
 | `offer_routing_config.ts` | `OfferRoutingConfig`, `DEFAULT_OFFER_ROUTING_CONFIG`: bounded write retry count and delay | used by `AgentOfferRouter` |
 | `task_following_config.ts` | `TaskFollowingConfig`, `DEFAULT_TASK_FOLLOWING_CONFIG`: waits between attempts to follow a task space the requester cannot read yet | used by `RequesterTask` |
@@ -103,12 +104,18 @@ prevents a pending answer from being written. Assignment verification and `onLos
 `AgentAssignmentRunner` (see Assignments).
 
 An agent holds at most one active task (ADR-008): the coordinator skips the offers of an agent that
-is assigned to another task. The router still answers every dispatch, so an agent may have open
+is assigned to another task. The router still answers every dispatch that may name it, so an agent may have open
 offers on several tasks. Once the agent has won a task, `declineOthers(won)` answers its other open
 tasks again with a decline (`declineReason` `busy`) under the same record key, which replaces the
 accept, so those tasks can close early. A decision still running, or an accept still being
 written, ends in the decline. `withdraw(taskId)` deletes the offer instead; the coordinator does not
 count a withdrawn offer as an answer, so the task waits for `respondBy`.
+
+Pre-filtered dispatch (ADR-017): a dispatch may name the agents that may answer (`candidates`).
+The router answers it only if it names the agent (`self`); one that does not is left, and answered
+if a later batch of the search names the agent. A router without `self` answers only dispatches
+that name no one. A behavior that implements `status()` lets the coordinator pick it: `HivemindAgent`
+reports that status as described for `agent_status.ts` above, once the feeds are followed.
 
 Two-step offers (ADR-013): a behavior may answer `onDispatch` with a quick estimate (`precision`
 `quick`, for a ride in straight lines) and implement `onRefine`. When the coordinator updates the

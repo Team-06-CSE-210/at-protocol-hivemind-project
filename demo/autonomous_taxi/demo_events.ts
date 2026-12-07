@@ -203,6 +203,9 @@ export interface Ride {
 	riderDropoff?: GeoPoint;
 	passengers: number;
 	phase?: TaskPhase;
+	// How widely the coordinator searches (taskState#search, ADR-017): the batch under way, of how
+	// many, and the taxis asked so far; kept in the end phase
+	search?: { batch: number; batches: number; candidates: number };
 	// Ranked options in choose mode, best first
 	options: RideOption[];
 	// Choose mode: the deadline for the selection

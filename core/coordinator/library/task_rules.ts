@@ -1,5 +1,9 @@
 import type { TaskPhase } from "../../protocol/interfaces/internal/task_phases.js";
-import type { Did } from "../../protocol/interfaces/internal/types.js";
+import type {
+	AgentStatus,
+	Did,
+	Nsid,
+} from "../../protocol/interfaces/internal/types.js";
 import type { TasksConfig } from "../config/tasks_config.js";
 
 // The rules of the task lifecycle as functions (core/protocol/interfaces/external/task_lifecycle.md).
@@ -55,8 +59,8 @@ export function clampAnswerWindow(
 	);
 }
 
-// respondBy = dispatch time + the longest answer window among the matched feeds, capped by the
-// request's maxWaitMs
+// respondBy = dispatch time + the longest answer window among the matched feeds, with assignment
+// rounds at least minAnswerWindowRounds intervals, capped by the request's maxWaitMs
 export function respondBy(
 	dispatchedAt: Date,
 	feedAnswerWindowsMs: readonly number[],
@@ -65,6 +69,10 @@ export function respondBy(
 ): Date {
 	const longestWindowMs = Math.max(
 		config.minAnswerWindowMs,
+		Math.min(
+			config.maxAnswerWindowMs,
+			config.assignmentIntervalMs * config.minAnswerWindowRounds,
+		),
 		...feedAnswerWindowsMs.map((windowMs) =>
 			clampAnswerWindow(windowMs, config),
 		),
@@ -101,6 +109,82 @@ export function retryDelayMs(
 // selectBy = ranking time + the selection window (choose mode)
 export function selectBy(rankedAt: Date, config: TasksConfig): Date {
 	return new Date(rankedAt.getTime() + config.selectionWindowMs);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Pre-filtered dispatch (ADR-017)
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Agents a batch (from 1) names in all, before the load and the free agents limit it: the task
+// type's first batch, times searchGrowthFactor for every later batch
+export function batchTarget(
+	taskType: Nsid,
+	batch: number,
+	config: TasksConfig,
+): number {
+	const first =
+		config.candidatesPerTaskType?.[taskType] ?? config.candidatesPerTask;
+	return Math.round(first * config.searchGrowthFactor ** (batch - 1));
+}
+
+// The fewest agents a batch names in all however high the load: minCandidatesPerTask, grown the
+// same way, never more than the batch's target
+export function batchMinimum(
+	taskType: Nsid,
+	batch: number,
+	config: TasksConfig,
+): number {
+	return Math.min(
+		batchTarget(taskType, batch, config),
+		Math.round(
+			config.minCandidatesPerTask * config.searchGrowthFactor ** (batch - 1),
+		),
+	);
+}
+
+// Agents a batch names in all: its target, less what the budget no longer allows, at least its
+// minimum, and never fewer than the batches before named (they stay asked)
+export function batchSize(
+	taskType: Nsid,
+	batch: number,
+	askedBefore: number,
+	budgetLeft: number,
+	config: TasksConfig,
+): number {
+	const target = batchTarget(taskType, batch, config);
+	const affordable = askedBefore + Math.max(0, budgetLeft);
+	return Math.max(
+		askedBefore,
+		batchMinimum(taskType, batch, config),
+		Math.min(target, affordable),
+	);
+}
+
+// The agents to ask, best first: those whose status says they are available and fit the task
+// (score: lower is better, undefined does not fit), then those without a known status, each in a
+// fixed order. Agents whose status says they are busy, or that do not fit, are left out
+export function rankCandidates(
+	agents: ReadonlyArray<{ agent: Did; status?: AgentStatus }>,
+	score: (status: AgentStatus) => number | undefined,
+): Did[] {
+	const known: Array<{ agent: Did; score: number }> = [];
+	const unknown: Did[] = [];
+	for (const { agent, status } of agents) {
+		if (status === undefined) {
+			unknown.push(agent);
+			continue;
+		}
+		if (status.operationalStatus !== "available") {
+			continue;
+		}
+		const fit = score(status);
+		if (fit !== undefined) {
+			known.push({ agent, score: fit });
+		}
+	}
+	known.sort((a, b) => a.score - b.score || (a.agent < b.agent ? -1 : 1));
+	unknown.sort();
+	return [...known.map(({ agent }) => agent), ...unknown];
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

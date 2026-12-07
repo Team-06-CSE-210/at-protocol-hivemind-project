@@ -175,9 +175,14 @@ export class RiderApp {
 		});
 		this.hooks.onRequesting();
 		this.lastRequest = request;
+		// A request made while the rider waits for a taxi keeps searching as widely as the last
+		// search got (ADR-017)
 		const task = await this.world.rider.client.request(
 			l.asUnknown$TypedObject({ ...payload, $type: RIDE_REQUEST_TYPE }),
-			{ selectionMode },
+			{
+				selectionMode,
+				...(this.waiting === undefined ? {} : { widestSearch: true }),
+			},
 		);
 		const ride: Ride = {
 			taskId: task.taskId,
@@ -399,6 +404,7 @@ export class RiderApp {
 				update({
 					phase: state.phase as TaskPhase,
 					options: optionsOf(state),
+					...(state.search === undefined ? {} : { search: state.search }),
 					...(state.selectBy === undefined ? {} : { selectBy: state.selectBy }),
 					...(state.assignedAgent === undefined
 						? {}

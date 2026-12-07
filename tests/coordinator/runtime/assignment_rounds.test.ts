@@ -247,18 +247,19 @@ describe("assignment rounds", () => {
 		spaces.pushOffer(created(TAXI_TWO, "d1", decline(taskId)));
 		await harness.runner.settled();
 
-		// The round reads who must answer, and finds the task ready; taxi two's decline is deleted
+		// The round reads the open tasks and finds this one ready; taxi two's decline is deleted
 		// before the round's step in the task's queue
 		const held = gate();
-		const { publicIndex } = stores;
-		const listAgentsServing = publicIndex.listAgentsServing.bind(publicIndex);
+		const { tasks } = stores;
+		const listOpen = tasks.listOpen.bind(tasks);
 		let holding = true;
-		publicIndex.listAgentsServing = async (uri) => {
+		tasks.listOpen = async () => {
+			const open = await listOpen();
 			if (holding) {
 				holding = false;
 				await held.hold();
 			}
-			return listAgentsServing(uri);
+			return open;
 		};
 		harness.clock.advanceBy(10_000);
 		await held.reached;

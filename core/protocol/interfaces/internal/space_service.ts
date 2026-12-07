@@ -39,7 +39,7 @@ export interface SpaceService {
 		onChange: (change: RecordChange) => void,
 	): Promise<() => void>;
 
-	// Follow the offer intake the same way
+	// Follow the offer intake the same way: offers, and the agents' statuses (ADR-017)
 	// -> a deleted offer is withdrawn
 	watchOfferIntake(
 		onChange: (change: RecordChange) => void,

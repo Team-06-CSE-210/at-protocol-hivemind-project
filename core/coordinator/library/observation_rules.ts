@@ -28,6 +28,7 @@ const DISPATCH = hivemind.coordinator.dispatch.$nsid;
 const TASK_STATE = hivemind.coordinator.taskState.$nsid;
 const ASSIGNMENT = hivemind.coordinator.assignment.$nsid;
 const FEED_DECLARATION = hivemind.feed.declaration.$nsid;
+const STATUS = hivemind.agent.status.$nsid;
 
 // The lexicon of every collection the protocol writes
 const SCHEMAS: Readonly<
@@ -42,6 +43,7 @@ const SCHEMAS: Readonly<
 	[TASK_STATE]: hivemind.coordinator.taskState.main,
 	[ASSIGNMENT]: hivemind.coordinator.assignment.main,
 	[FEED_DECLARATION]: hivemind.feed.declaration.main,
+	[STATUS]: hivemind.agent.status.main,
 };
 
 // Who writes each collection in each place. Records of other collections do not belong there.
@@ -53,7 +55,7 @@ const WRITERS: Readonly<
 	public: { [PROFILE]: "anyone", [FEED_DECLARATION]: "anyone" },
 	// The request intake's access check admits active requesters; the offer intake's, agents
 	requestIntake: { [REQUEST]: "anyone" },
-	offerIntake: { [OFFER]: "anyone" },
+	offerIntake: { [OFFER]: "anyone", [STATUS]: "anyone" },
 	feed: { [DISPATCH]: "coordinator" },
 	task: {
 		[TASK_STATE]: "coordinator",

@@ -1,12 +1,17 @@
 import * as hivemind from "../../generated/com/hivemind-network.js";
 import type { TaskTypeModule } from "../../interfaces/internal/task_type_module.js";
 import type {
+	AgentStatus,
 	FeatureValue,
 	GeoPoint,
 	Nsid,
 	ScoringCriterion,
 	TypedObject,
 } from "../../interfaces/internal/types.js";
+import {
+	coarsenPoint,
+	distanceMeters,
+} from "../../protocol_config/coarse_location.js";
 
 // The coordinator's half of the task type com.hivemind-network.mobility.ride
 // (lexicon: type_definition/msg_types/applications/autonomous_taxi/network/hivemind/mobility/ride.json).
@@ -16,28 +21,6 @@ export type RideRequest = hivemind.mobility.ride.Request;
 export type RideOffer = hivemind.mobility.ride.Offer;
 
 const RIDE_TASK_TYPE: Nsid = "com.hivemind-network.mobility.ride";
-
-// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// Coarsening for dispatches
-// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-// Dispatches show agents a rounded pickup and dropoff; the exact points reach only the winner.
-// Grid: 0.005 degrees = 50,000 degE7
-const COARSE_GRID_DEG_E7 = 50_000;
-
-// On the WGS 84 ellipsoid a degree of longitude is at most 111,320 m (equator) and a degree of
-// latitude at most 111,694 m (poles), so half a cell is at most 278.3 m by 279.2 m. Rounding moves
-// a point by at most sqrt(278.3^2 + 279.2^2) ~ 394 m; 400 m always covers it.
-const COARSE_UNCERTAINTY_METERS = 400;
-
-function coarsenPoint(point: GeoPoint): GeoPoint {
-	return {
-		latE7: Math.round(point.latE7 / COARSE_GRID_DEG_E7) * COARSE_GRID_DEG_E7,
-		lonE7: Math.round(point.lonE7 / COARSE_GRID_DEG_E7) * COARSE_GRID_DEG_E7,
-		uncertaintyMeters:
-			(point.uncertaintyMeters ?? 0) + COARSE_UNCERTAINTY_METERS,
-	};
-}
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Headline formatting
@@ -94,6 +77,8 @@ export const rideTaskType: TaskTypeModule<RideRequest, RideOffer> = {
 		return [request.pickup, request.dropoff];
 	},
 
+	// Dispatches show agents a pickup and dropoff rounded to about 500 m; the exact points reach
+	// only the winner
 	coarsen(request: RideRequest): RideRequest {
 		return {
 			...request,
@@ -131,5 +116,25 @@ export const rideTaskType: TaskTypeModule<RideRequest, RideOffer> = {
 		budgetPerMinute: 200,
 		maxShortlist: 3,
 		refineWindowMs: 3_000,
+	},
+
+	// The vehicles nearest the pickup, as the crow flies from their coarse position, if they have
+	// seats enough. Without a position a vehicle comes after those with one; without a capacity
+	// of the ride's kind its seats are unknown, and its offer tells
+	candidateScore(
+		request: RideRequest,
+		status: Pick<AgentStatus, "position" | "capacity">,
+	): number | undefined {
+		const { capacity } = hivemind.mobility.ride;
+		const seats =
+			status.capacity !== undefined && capacity.isTypeOf(status.capacity)
+				? capacity.safeParse(status.capacity)
+				: undefined;
+		if (seats?.success && seats.value.seats < request.passengers) {
+			return undefined;
+		}
+		return status.position === undefined
+			? Number.POSITIVE_INFINITY
+			: distanceMeters(status.position, request.pickup);
 	},
 };

@@ -33,6 +33,7 @@ export type RequesterSelection = hivemind.requester.selection.Main;
 export type AgentProfile = hivemind.agent.profile.Main;
 export type AgentOffer = hivemind.agent.offer.Main;
 export type AgentSnapshot = hivemind.agent.offer.AgentSnapshot;
+export type AgentStatus = hivemind.agent.status.Main;
 export type AgentProgress = hivemind.agent.progress.Main;
 export type Dispatch = hivemind.coordinator.dispatch.Main;
 export type TaskState = hivemind.coordinator.taskState.Main;

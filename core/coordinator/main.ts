@@ -168,7 +168,11 @@ const OPTIONAL_SETTINGS: Readonly<
 > = {
 	observer: { logFile: "string" },
 	runtime: { spaceNotifyUrl: "string" },
-	tasks: { refinementBudgetsPerMinute: "object" },
+	tasks: {
+		refinementBudgetsPerMinute: "object",
+		candidatesPerTaskType: "object",
+		candidateBudgetsPerMinute: "object",
+	},
 };
 
 // Settings whose values need more than the right type: what is wrong with a value, if anything
@@ -196,8 +200,41 @@ const VALUE_CHECKS: Readonly<
 			)
 				? undefined
 				: "must map task type NSIDs to budgets of 0 or more",
+		// Pre-filtered dispatch (ADR-017)
+		candidatesPerTaskType: (value) =>
+			!Array.isArray(value) &&
+			Object.values(value as object).every(
+				(count) => Number.isInteger(count) && (count as number) >= 1,
+			)
+				? undefined
+				: "must map task type NSIDs to whole numbers of 1 or more",
+		candidateBudgetsPerMinute: (value) =>
+			!Array.isArray(value) &&
+			Object.values(value as object).every(
+				(budget) =>
+					typeof budget === "number" && Number.isFinite(budget) && budget >= 0,
+			)
+				? undefined
+				: "must map task type NSIDs to budgets of 0 or more",
+		candidatesPerTask: wholeNumberFrom(1),
+		minCandidatesPerTask: wholeNumberFrom(1),
+		searchBatches: wholeNumberFrom(1),
+		searchGrowthFactor: (value) =>
+			(value as number) >= 1 ? undefined : "must be 1 or more",
+		minAnswerWindowRounds: (value) =>
+			(value as number) >= 1 ? undefined : "must be 1 or more",
 	},
 };
+
+// A value check: a whole number of at least `minimum`
+function wholeNumberFrom(
+	minimum: number,
+): (value: unknown) => string | undefined {
+	return (value) =>
+		Number.isInteger(value) && (value as number) >= minimum
+			? undefined
+			: `must be a whole number of ${minimum} or more`;
+}
 
 // Names the protocol fixes for every coordinator (ADR-006): clients derive them from the DID, so
 // a file may not change them

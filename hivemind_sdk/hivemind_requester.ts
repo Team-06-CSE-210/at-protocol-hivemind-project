@@ -86,7 +86,7 @@ export async function submitRequest(
 	options: SubmitRequestOptions = {},
 ): Promise<SubmittedRequest> {
 	const { gateway, coordinator, now = () => new Date() } = dependencies;
-	const { selectionMode, maxWaitMs } = options;
+	const { selectionMode, maxWaitMs, widestSearch } = options;
 
 	// Match the SDK's two selection modes; the lexicon's knownValues are open to future values
 	if (
@@ -106,6 +106,7 @@ export async function submitRequest(
 		payload,
 		...(selectionMode === undefined ? {} : { selectionMode }),
 		...(maxWaitMs === undefined ? {} : { maxWaitMs }),
+		...(widestSearch === true ? { widestSearch } : {}),
 		createdAt: l.toDatetimeString(now()),
 	});
 	const taskTypeModule = moduleForPayload(request.payload);

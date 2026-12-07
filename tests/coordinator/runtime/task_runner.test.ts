@@ -479,7 +479,8 @@ describe("task runner: auto mode", () => {
 		harness.spaces.pushOffer(created(TAXI_TWO, "d1", decline(taskId)));
 		await settle(harness);
 
-		// Taxi one's offer is stored; hold the read of who else must answer until it is deleted
+		// Taxi one's offer is stored; hold the runner right after, before it checks whether everyone
+		// asked has answered, until the offer is deleted
 		let release = () => {};
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
@@ -488,16 +489,16 @@ describe("task runner: auto mode", () => {
 		const held = new Promise<void>((resolve) => {
 			reached = resolve;
 		});
-		const { publicIndex } = harness.stores;
-		const listAgentsServing = publicIndex.listAgentsServing.bind(publicIndex);
+		const { tasks } = harness.stores;
+		const put = tasks.put.bind(tasks);
 		let holding = true;
-		publicIndex.listAgentsServing = async (uri) => {
-			if (holding) {
+		tasks.put = async (task) => {
+			await put(task);
+			if (holding && task.offers.some(({ agent }) => agent === TAXI_ONE)) {
 				holding = false;
 				reached();
 				await gate;
 			}
-			return listAgentsServing(uri);
 		};
 		harness.spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
 		await held;
