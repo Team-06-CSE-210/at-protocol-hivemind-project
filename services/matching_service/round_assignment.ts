@@ -14,14 +14,18 @@ import {
 
 // The matching of an assignment round (ADR-012, MatchingEngine.assignRound): which offer each of
 // the round's tasks gets, each agent at most once. First as many tasks as possible get an offer;
-// among the plans that serve that many, the one whose offers score best together wins.
+// among the plans that serve that many, the one with the fewest fallback offers (ADR-013: quick
+// offers of agents not asked for precise ones); among those, the one whose offers score best
+// together.
 //
 // Scores are those of one task's ranking (min_max_scoring.ts), except that each criterion's range
 // spans the whole round, so offers of different tasks compare: a pickup in 2 minutes counts the
 // same in every task.
 //
 // Solved exactly as an assignment problem: tasks are rows, agents and one way out per task are
-// columns, the cost of a pair is 1 - score / 1000. The Hungarian algorithm (Kuhn 1955, Naval
+// columns, the cost of a pair is 1 - score / 1000, plus a fixed cost for a fallback offer. Each
+// tier costs more than everything below it can add up to, so the tiers decide in order. The
+// Hungarian algorithm (Kuhn 1955, Naval
 // Research Logistics Quarterly 2; Munkres 1957, Journal of SIAM 5), in its O(n²·m) form with
 // potentials (cp-algorithms.com, "Hungarian algorithm for solving the assignment problem"):
 // 200 tasks and 200 agents take a few milliseconds.
@@ -81,9 +85,12 @@ export function assignRoundTasks(
 	// 2. Each criterion's range over the whole round
 	const ranges = calculateRanges(criteria, everyCandidate);
 
-	// 3. Columns: every agent of the round, then one way out per task. Leaving a task without an
-	//    offer costs more than all offers of any plan together (each at most about 1), so the plan
-	//    that serves the most tasks always wins; a task and an agent without an offer cost more still
+	// 3. Columns: every agent of the round, then one way out per task. The score costs of a plan
+	//    add up to less than one per task (each at most about 1). A fallback offer costs more than
+	//    that on top, so among plans that serve as many tasks the fewest fallbacks win. Leaving a
+	//    task without an offer costs more than all offers of any plan together, fallbacks
+	//    included, so the plan that serves the most tasks always wins. A task and an agent without
+	//    an offer cost more still; as a way out is always free, more is enough
 	const agentColumns = new Map<string, number>();
 	for (const { task } of checked) {
 		for (const { agent } of task.candidates) {
@@ -93,8 +100,9 @@ export function assignRoundTasks(
 		}
 	}
 	const columnCount = agentColumns.size + tasks.length;
-	const unservedCost = 2 * tasks.length + 1;
-	const impossibleCost = unservedCost * (tasks.length + 1);
+	const fallbackCost = tasks.length + 1;
+	const unservedCost = tasks.length * (fallbackCost + 1) + 1;
+	const impossibleCost = 2 * unservedCost;
 	const costs = checked.map(({ task, values }) => {
 		const row = new Array<number>(columnCount).fill(impossibleCost);
 		for (let column = agentColumns.size; column < columnCount; column++) {
@@ -107,8 +115,13 @@ export function assignRoundTasks(
 				ranges,
 				totalWeight,
 			);
-			const column = agentColumns.get(task.candidates[index].agent) as number;
-			row[column] = 1 - score / MAX_SCORE + index * RANK_TIE_BREAK;
+			const { agent, fallback } = task.candidates[index];
+			const column = agentColumns.get(agent) as number;
+			row[column] =
+				1 -
+				score / MAX_SCORE +
+				index * RANK_TIE_BREAK +
+				(fallback === true ? fallbackCost : 0);
 		}
 		return row;
 	});

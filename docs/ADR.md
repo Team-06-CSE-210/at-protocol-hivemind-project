@@ -290,7 +290,7 @@ Every taxi in reach answered every dispatch with an offer priced along the roads
 
 - `agent.offer` gets an optional `precision`: `quick` (estimated without costly look-ups) or `precise` (the default). Both are binding terms.
 - When collection of quick offers ends, the coordinator ranks every accepted offer and asks the agents of the best quick ones for precise offers: `coordinator.dispatch` gets an optional `refine` (the agents, and a `respondBy` of their own). Only they may still answer, until then; collection ends early once all of them have.
-- The offers that count are then those of the agents asked, and the precise offers of the others; quick offers of agents not asked drop out.
+- The offers that count are then those of the agents asked, and the precise offers of the others; quick offers of agents not asked drop out. They stay as a fallback, taken only where no offer that counts can serve the task: when two tasks asked the same agent, the other agents' quick offers still serve the task that agent does not get. In an assignment round (ADR-012) a fallback is planned only where it lets the round serve one more task, so the round serves as many tasks as before two-step offers.
 - How many agents per task is the load monitor's call (`core/coordinator/runtime/load_monitor.ts`): the budget per minute the task type sets (`TaskTypeModule.refinement`; a deployment may set its own in `TasksConfig.refinementBudgetsPerMinute`), minus what it asked for in the last minute, shared by the tasks that wait for this decision, at most the task type's maximum. With nothing left, no one is asked and the quick offers count as they are. The monitor is generic; what a precise offer costs is the task type's business (a ride: one road route request).
 - The SDK's agent answers a refinement that names it through `AgentBehavior.onRefine`, once, under the offer's record key. A behavior without it answers precisely and is never asked. The route requests themselves stay with the agents (the demo's are in `demo/`).
 
@@ -300,6 +300,8 @@ Every taxi in reach answered every dispatch with an offer priced along the roads
 - Collection takes up to the refinement window longer (the ride's: 3 s) when someone is asked.
 - The budget assumes the agents of a task type share one look-up service, as the demo's taxis share one Mapbox token. Operators with their own services would need budgets per operator.
 - Agents learn when they are among the best few of a task, which they did not before; they still learn nothing about the requester or the other offers.
+- A task served by a fallback is served on quick terms, like one whose asked agent did not answer in time.
+- Retries are not widened. A request that got no offer and is sent again reaches the same agents: every agent of the feeds that cover the task already gets every dispatch, and the fallback keeps every free agent's offer in play. Asking more agents for precise offers on a retry, or feeds beyond those that cover the task, was considered and left out; the latter would also send agents outside the area their operator declared.
 
 ## ADR-014: A feed can cover whole tasks
 

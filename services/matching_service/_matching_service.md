@@ -28,17 +28,17 @@ Scores compare the offers of one task with each other. The best value of a featu
 
 ## Assignment rounds
 
-`assignRound` takes the auto-mode tasks of one task type whose collection has ended, each with its candidates (option ID, agent, feature values) in its own ranked order, and returns at most one option per task.
+`assignRound` takes the auto-mode tasks of one task type whose collection has ended, each with its candidates (option ID, agent, feature values, and whether it is a fallback) in its own ranked order, and returns at most one option per task. A fallback candidate is a quick offer of an agent the coordinator did not ask for a precise one (ADR-013).
 
 1. Every candidate is scored as in a ranking (steps 1 and 2 above), but each criterion's range is taken over all candidates of the round, so a value counts the same in every task.
-2. Each agent goes to at most one task, and as many tasks as possible get an option: leaving a task out costs more than any plan's offers together. Among the plans that serve the most tasks, the one with the lowest total of `1 - score / 1000` wins; equal totals keep each task's own order.
+2. Each agent goes to at most one task, and as many tasks as possible get an option: leaving a task out costs more than any plan's offers together. Among the plans that serve the most tasks, the one with the fewest fallback candidates wins (each costs more than all scores of a plan together), and among those the one with the lowest total of `1 - score / 1000`; equal totals keep each task's own order. So a fallback is taken only where it lets the round serve one more task.
 3. It is solved exactly as an assignment problem with the Hungarian algorithm (Kuhn 1955; Munkres 1957), in the O(n²·m) form with potentials: rows are tasks, columns the agents plus one way out per task. 200 tasks and 200 agents take a few milliseconds.
 
 The same checks as `rank` apply; a task ID given twice or an agent with two candidates in one task is a `RankingInputError` too. The coordinator then reports the error and lets those tasks take their offers in ranked order.
 
 ## Tests
 
-`tests/services/matching_service/round_assignment.test.ts` covers the round: spreading agents over tasks, serving the most tasks first, ties, values compared over the round, input checks, and the Hungarian algorithm against brute force. `tests/services/matching_service/weighted_ranking.test.ts` covers the scoring rules, equal values, ties, input validation and the asynchronous interface. `tests/coordinator/runtime/task_runner.test.ts` also exercises the real matcher in auto and choose modes.
+`tests/services/matching_service/round_assignment.test.ts` covers the round: spreading agents over tasks, serving the most tasks first, fallbacks only where they serve one more task (also against brute force on random rounds), ties, values compared over the round, input checks, and the Hungarian algorithm against brute force. `tests/services/matching_service/weighted_ranking.test.ts` covers the scoring rules, equal values, ties, input validation and the asynchronous interface. `tests/coordinator/runtime/task_runner.test.ts` also exercises the real matcher in auto and choose modes.
 
 ## Swapping it
 

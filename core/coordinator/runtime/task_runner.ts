@@ -118,7 +118,10 @@ type StoredOffer = TaskRecord["offers"][number];
 interface RankedCollection {
 	module: AnyTaskTypeModule;
 	criteria: ScoringCriterion[];
+	// The offers that count (countingOffers)
 	ranked: RankedOption[];
+	// The fallback offers (fallbackOffers), ranked among themselves
+	fallback: RankedOption[];
 	offerByOption: Map<string, StoredOffer>;
 	parsedOfferByOption: Map<string, unknown>;
 }
@@ -650,16 +653,19 @@ export class TaskRunner {
 			await this.offerOptions(task, collected);
 			return;
 		}
-		// Auto mode: the best option from an agent that is still free wins
+		// Auto mode: the best option from an agent that is still free wins; a fallback offer only
+		// once no offer that counts is left
 		await this.assign(task, rankedOffers(collected));
 	}
 
-	// Rank the accepted offers that count (countingOffers); option IDs follow their order of
-	// arrival. Rejects with what the ranking rejects with
+	// Rank the accepted offers that count (countingOffers), and apart from them the fallback
+	// offers (fallbackOffers); option IDs follow their order of arrival, those that count first.
+	// Rejects with what the ranking rejects with
 	private async rankAccepted(task: TaskRecord): Promise<RankedCollection> {
 		const { matching } = this.dependencies;
 		const module = this.moduleOf(task);
-		const accepted = countingOffers(task);
+		const counting = countingOffers(task);
+		const accepted = [...counting, ...fallbackOffers(task)];
 		const request = this.requestOf(task);
 		const candidates = accepted.map((stored, index) => ({
 			optionId: optionIdFor(index),
@@ -669,14 +675,15 @@ export class TaskRunner {
 			task.matchedFeeds.map(() => undefined),
 			module.defaultCriteria,
 		);
-		const ranked =
-			candidates.length === 0
+		const rank = async (part: typeof candidates) =>
+			part.length === 0
 				? []
-				: await matching.rank(criteria, toRankCandidates(candidates, module));
+				: await matching.rank(criteria, toRankCandidates(part, module));
 		return {
 			module,
 			criteria,
-			ranked,
+			ranked: await rank(candidates.slice(0, counting.length)),
+			fallback: await rank(candidates.slice(counting.length)),
 			offerByOption: new Map(
 				accepted.map((stored, index) => [optionIdFor(index), stored]),
 			),
@@ -707,11 +714,11 @@ export class TaskRunner {
 			return undefined;
 		}
 
-		// Nothing to choose from
+		// Nothing to choose from, not even a fallback
 		if (
 			phaseAfterCollection(
 				task.request.selectionMode,
-				collected.ranked.length,
+				collected.ranked.length + collected.fallback.length,
 			) === "noOffers"
 		) {
 			await this.finish(task, "noOffers");
@@ -721,30 +728,36 @@ export class TaskRunner {
 	}
 
 	// Choose mode: the requester picks before selectBy, among agents that are still free and may
-	// still read one of the task's feeds; assign() checks both again after the selection
+	// still read one of the task's feeds; assign() checks both again after the selection. The
+	// fallback offers are the options only where none of the offers that count is left
 	private async offerOptions(
 		task: TaskRecord,
 		collected: RankedCollection,
 	): Promise<void> {
 		const { taskId } = task;
-		const { module, ranked, offerByOption, parsedOfferByOption } = collected;
+		const { module, offerByOption, parsedOfferByOption } = collected;
 		const options: OfferOption[] = [];
-		for (const { optionId, score } of ranked) {
-			const stored = offerByOption.get(optionId);
-			if (
-				stored === undefined ||
-				this.isOccupied(stored.agent, taskId) ||
-				!(await this.isEligibleForTask(task, stored.agent))
-			) {
-				continue;
+		for (const tier of [collected.ranked, collected.fallback]) {
+			if (options.length > 0) {
+				break;
 			}
-			options.push({
-				optionId,
-				agent: stored.agent,
-				score,
-				headline: module.headline(parsedOfferByOption.get(optionId)),
-				terms: offerPayload(stored),
-			});
+			for (const { optionId, score } of tier) {
+				const stored = offerByOption.get(optionId);
+				if (
+					stored === undefined ||
+					this.isOccupied(stored.agent, taskId) ||
+					!(await this.isEligibleForTask(task, stored.agent))
+				) {
+					continue;
+				}
+				options.push({
+					optionId,
+					agent: stored.agent,
+					score,
+					headline: module.headline(parsedOfferByOption.get(optionId)),
+					terms: offerPayload(stored),
+				});
+			}
 		}
 		if (options.length === 0) {
 			await this.finish(task, "noOffers");
@@ -1035,10 +1048,12 @@ export class TaskRunner {
 	}
 
 	// The round's plan for the auto-mode tasks: per task, the offers to try in order. Its planned
-	// offer first, then its other offers in its own ranked order, skipping those whose agent the
-	// round planned for another task. Only offers of agents still free and still eligible take
-	// part. Tasks of one task type are matched together, with the task type's default criteria. A
-	// matching that fails is reported, and those tasks take their offers in ranked order instead
+	// offer first, then its other offers in its own ranked order (those that count, then its
+	// fallback offers), skipping those whose agent the round planned for another task. Only offers
+	// of agents still free and still eligible take part. Tasks of one task type are matched
+	// together, with the task type's default criteria; a fallback offer is planned only where it
+	// lets the round serve one more task. A matching that fails is reported, and those tasks take
+	// their offers in ranked order instead
 	private async planRound(
 		tasks: TaskRecord[],
 		collectedByTask: Map<TaskId, RankedCollection>,
@@ -1082,6 +1097,9 @@ export class TaskRunner {
 						optionId,
 					]),
 				);
+				const fallbacks = new Set(
+					collected.fallback.map(({ optionId }) => optionId),
+				);
 				return {
 					taskId,
 					candidates: (usable.get(taskId) ?? []).map((stored) => {
@@ -1092,6 +1110,7 @@ export class TaskRunner {
 							values: module.featureValues(
 								collected.parsedOfferByOption.get(optionId),
 							),
+							...(fallbacks.has(optionId) ? { fallback: true } : {}),
 						};
 					}),
 				};
@@ -1737,16 +1756,27 @@ function mayAnswer(task: TaskRecord, agent: Did, now: Date): boolean {
 // The accepted offers that count: all of them, or once precise offers were asked for, those of
 // the agents asked and the precise ones of the others; quick offers of agents not asked drop out
 function countingOffers(task: TaskRecord): StoredOffer[] {
-	const accepted = task.offers.filter(
-		({ offer }) => offer.decision === "accept",
-	);
 	const asked = task.refinement?.agents ?? [];
-	return asked.length === 0
-		? accepted
-		: accepted.filter(
-				({ agent, offer }) =>
-					asked.includes(agent) || offer.precision !== "quick",
-			);
+	return task.offers.filter(
+		({ agent, offer }) =>
+			offer.decision === "accept" &&
+			(asked.length === 0 ||
+				asked.includes(agent) ||
+				offer.precision !== "quick"),
+	);
+}
+
+// The quick offers that dropped out (ADR-013): the fallback where none of the offers that count
+// can serve the task, because their agents are taken or went to other tasks of the round
+function fallbackOffers(task: TaskRecord): StoredOffer[] {
+	const asked = task.refinement?.agents ?? [];
+	return task.offers.filter(
+		({ agent, offer }) =>
+			offer.decision === "accept" &&
+			asked.length > 0 &&
+			!asked.includes(agent) &&
+			offer.precision === "quick",
+	);
 }
 
 // Every agent asked for a precise offer answered: with a precise offer, or a decline
@@ -1760,9 +1790,10 @@ function preciseAnswersComplete(task: TaskRecord): boolean {
 	});
 }
 
-// The accepted offers of a ranked collection, best first
+// The accepted offers of a ranked collection, best first: those that count, then the fallback
+// offers
 function rankedOffers(collected: RankedCollection): StoredOffer[] {
-	return collected.ranked.flatMap(
+	return [...collected.ranked, ...collected.fallback].flatMap(
 		({ optionId }) => collected.offerByOption.get(optionId) ?? [],
 	);
 }

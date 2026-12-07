@@ -80,6 +80,93 @@ describe("round assignment", () => {
 		assert.deepEqual(plan, { a: "a2", b: "b1" });
 	});
 
+	test("takes a fallback offer only where it serves one more task", () => {
+		// Both tasks asked agent one for a precise offer; agent two's quick offers are fallbacks.
+		// Served by agent two, task a lets agent one serve b
+		const fallback = (optionId: string, agent: string, seconds: number) => ({
+			...offer(optionId, agent, seconds),
+			fallback: true,
+		});
+		const both = planOf([
+			{
+				taskId: "a",
+				candidates: [offer("a1", "one", 60), fallback("a2", "two", 90)],
+			},
+			{ taskId: "b", candidates: [offer("b1", "one", 65)] },
+		]);
+		assert.deepEqual(both, { a: "a2", b: "b1" });
+
+		// Alone, a task keeps the offer that counts, though the fallback scores far better
+		const alone = planOf([
+			{
+				taskId: "a",
+				candidates: [offer("a1", "one", 900), fallback("a2", "two", 30)],
+			},
+		]);
+		assert.deepEqual(alone, { a: "a1" });
+
+		// Among plans that serve as many tasks, the one with fewer fallbacks wins over better
+		// scores: a takes agent one and b agent three (900 s each), not a's fallback (30 s) to
+		// leave agent one's 30 s to b
+		const fewer = planOf([
+			{
+				taskId: "a",
+				candidates: [offer("a1", "one", 900), fallback("a2", "two", 30)],
+			},
+			{
+				taskId: "b",
+				candidates: [
+					offer("b1", "one", 30),
+					offer("b2", "three", 900),
+					fallback("b3", "four", 30),
+				],
+			},
+		]);
+		assert.deepEqual(fewer, { a: "a1", b: "b2" });
+	});
+
+	test("serves the most tasks, then with the fewest fallbacks, on random rounds", () => {
+		let state = 54_321;
+		const random = () => {
+			state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+			return state / 2_147_483_648;
+		};
+		const agents = ["one", "two", "three", "four"];
+		for (let round = 0; round < 100; round++) {
+			const tasks: RoundTask[] = Array.from(
+				{ length: 1 + Math.floor(random() * 4) },
+				(_, task) => ({
+					taskId: `t${task}`,
+					candidates: agents
+						.filter(() => random() < 0.5)
+						.map((agent) => ({
+							...offer(`t${task}${agent}`, agent, Math.floor(random() * 900)),
+							...(random() < 0.4 ? { fallback: true } : {}),
+						})),
+				}),
+			);
+			const plan = assignRoundTasks(CRITERIA, tasks);
+			const picked = plan.map(({ taskId, optionId }) =>
+				tasks
+					.find((task) => task.taskId === taskId)
+					?.candidates.find((candidate) => candidate.optionId === optionId),
+			);
+			assert.equal(
+				new Set(picked.map((candidate) => candidate?.agent)).size,
+				picked.length,
+				"no agent twice",
+			);
+			assert.deepEqual(
+				[
+					plan.length,
+					picked.filter((candidate) => candidate?.fallback === true).length,
+				],
+				bestTiers(tasks),
+				`round ${round}`,
+			);
+		}
+	});
+
 	test("leaves a task out when every one of its agents serves another task", () => {
 		const plan = planOf([
 			{ taskId: "a", candidates: [offer("a1", "one", 60)] },
@@ -207,6 +294,34 @@ describe("cheapest assignment (Hungarian algorithm)", () => {
 		}
 	});
 });
+
+// Over every plan (each task one of its candidates or none, each agent once): the most tasks
+// served, and the fewest fallbacks among the plans that serve that many
+function bestTiers(tasks: RoundTask[]): [number, number] {
+	const best = (index: number, used: Set<string>): [number, number] => {
+		if (index === tasks.length) {
+			return [0, 0];
+		}
+		let top = best(index + 1, used);
+		for (const { agent, fallback } of tasks[index].candidates) {
+			if (used.has(agent)) {
+				continue;
+			}
+			used.add(agent);
+			const [served, fallbacks] = best(index + 1, used);
+			used.delete(agent);
+			const tiers: [number, number] = [
+				served + 1,
+				fallbacks + (fallback === true ? 1 : 0),
+			];
+			if (tiers[0] > top[0] || (tiers[0] === top[0] && tiers[1] < top[1])) {
+				top = tiers;
+			}
+		}
+		return top;
+	};
+	return best(0, new Set());
+}
 
 // The cheapest total over every way to give each row its own column
 function bruteForce(costs: number[][], columnCount: number): number {

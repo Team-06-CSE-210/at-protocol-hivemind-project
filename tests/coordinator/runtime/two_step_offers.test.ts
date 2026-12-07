@@ -310,6 +310,65 @@ describe("two-step offers", () => {
 		assert.deepEqual(harness.errors, []);
 	});
 
+	test("two tasks asked the same agent: the round serves the other with a free agent's quick offer", async (context) => {
+		const harness = await seededHarness(PROFILE, {
+			...NO_ROUNDS_TASKS_CONFIG,
+			assignmentIntervalMs: 10_000,
+		});
+		context.after(() => harness.runner.stop());
+		const first = await quickAnswers(harness, "fallbackfirst");
+		const second = await quickAnswers(harness, "fallbacksecond");
+		assert.deepEqual(refineOf(harness, first)?.agents, [TAXI_ONE]);
+		assert.deepEqual(refineOf(harness, second)?.agents, [TAXI_ONE]);
+		for (const [taskId, name] of [
+			[first, "fallbackfirst"],
+			[second, "fallbacksecond"],
+		] as const) {
+			harness.spaces.pushOffer(
+				created(TAXI_ONE, `one-${name}`, offer(taskId, 75, "precise")),
+			);
+		}
+		await harness.runner.settled();
+
+		// Taxi two's quick offers no longer count, but they are the fallback: both tasks are served
+		await advance(harness, 10_000);
+		const { assignments } = harness.spaces;
+		assert.deepEqual(
+			new Set([first, second].map((taskId) => assignments.get(taskId)?.agent)),
+			new Set([TAXI_ONE, TAXI_TWO]),
+		);
+		const byTaxiTwo = [first, second].find(
+			(taskId) => assignments.get(taskId)?.agent === TAXI_TWO,
+		) as TaskId;
+		const terms = assignments.get(byTaxiTwo)?.terms as unknown as {
+			pickupEtaSeconds: number;
+		};
+		assert.equal(terms.pickupEtaSeconds, 90);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("without rounds, a task whose asked agent was taken falls back on a free agent's quick offer", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const first = await quickAnswers(harness, "takenfirst");
+		const second = await quickAnswers(harness, "takensecond");
+		assert.deepEqual(refineOf(harness, second)?.agents, [TAXI_ONE]);
+
+		// Taxi one's precise offer wins the first task; for the second it is taken
+		harness.spaces.pushOffer(
+			created(TAXI_ONE, "one-takenfirst", offer(first, 75, "precise")),
+		);
+		await harness.runner.settled();
+		harness.spaces.pushOffer(
+			created(TAXI_ONE, "one-takensecond", offer(second, 75, "precise")),
+		);
+		await harness.runner.settled();
+		const { assignments } = harness.spaces;
+		assert.equal(assignments.get(first)?.agent, TAXI_ONE);
+		assert.equal(assignments.get(second)?.agent, TAXI_TWO);
+		assert.deepEqual(harness.errors, []);
+	});
+
 	test("with assignment rounds, the precise offers are asked for at once and the round assigns", async (context) => {
 		const harness = await seededHarness(PROFILE, {
 			...NO_ROUNDS_TASKS_CONFIG,
