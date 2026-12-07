@@ -9,7 +9,8 @@
 		"radiusMeters": 1200,
 		"tickMs": 500,
 		"speedFactor": 0.5,
-		"maxRounds": 60
+		"maxRounds": 60,
+		"homeCheckMs": 30000
 	},
 	"vehicles": [
 		{

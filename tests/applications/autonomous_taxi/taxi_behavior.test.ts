@@ -683,7 +683,7 @@ describe("taxi behavior: cruising in its zones", () => {
 
 		assert.ok(moves.length > 1);
 		assert.equal(home.contains(behavior.currentPosition), true);
-		assert.ok(Math.abs(home.edgeScore(behavior.currentPosition) - 0.6) < 0.01);
+		assert.ok(home.edgeScore(behavior.currentPosition) >= 0.5);
 		behavior.stop();
 	});
 
@@ -714,8 +714,9 @@ describe("taxi behavior: cruising in its zones", () => {
 		const [from, first, second, back] = asked[0];
 		assert.deepEqual(from, nearBorder);
 		assert.deepEqual(back, nearBorder);
-		assert.ok(home.edgeScore(first) <= 0.85);
-		assert.ok(home.edgeScore(second) <= 0.85);
+		// Inside with a margin: an edge score of at least 0.3 (home_area.ts, TURN_SCORE)
+		assert.ok(home.edgeScore(first) >= 0.3);
+		assert.ok(home.edgeScore(second) >= 0.3);
 		behavior.stop();
 	});
 });

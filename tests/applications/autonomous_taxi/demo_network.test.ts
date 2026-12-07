@@ -38,8 +38,10 @@ test("the scenario's ride completes through the coordinator and the SDK", async 
 		expectedCalls(ride, { paymentFirst: true }),
 	);
 
-	// The pickup lies in three overlapping public zones, so the call for offers went to each
-	assert.equal(dispatchesOf(ride), 3);
+	// The pickup lies in three public zones, but the drop-off leaves downtown, which like every
+	// public zone takes only rides that stay inside it (coversWholeTask): the call for offers went
+	// to the other two
+	assert.equal(dispatchesOf(ride), 2);
 
 	// A taxi of the fleet carried the ride out, and the rider saw its final report
 	assert.ok(ride.taxis.includes(ride.completed.assignedAgent as never));

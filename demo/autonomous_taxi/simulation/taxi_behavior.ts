@@ -24,6 +24,7 @@ import {
 	straightLineDistance,
 	straightRoute,
 } from "./road_routes.js";
+import { scaledIntervalMs } from "./time_scale.js";
 
 // How a simulated robotaxi answers dispatches and carries out rides. The agent client
 // (hivemind_sdk/hivemind_agent.ts) calls it; it never talks to atproto itself.
@@ -103,6 +104,10 @@ export interface CruiseConfig {
 	// Rounds all taxis together may ask the route service for in one run; after that a taxi
 	// stands where its ride ended
 	maxRounds: number;
+	// Real milliseconds between two looks at whether a cruising taxi is still in its zones, at the
+	// fleet's time scale (longer in proportion at a faster one, time_scale.ts); one that left them
+	// drives back in. None: only at the start of each round
+	homeCheckMs?: number;
 }
 
 export interface TaxiSimulationOptions {
@@ -478,6 +483,8 @@ export class TaxiBehavior implements AgentBehavior {
 			const total = durationOf(way);
 			let at = 0;
 			let forward = true;
+			// Real milliseconds since the taxi last looked whether it is still in its zones
+			let sinceHomeCheck = 0;
 			while (live()) {
 				await this.sleep(tickMs);
 				if (!live()) {
@@ -491,6 +498,26 @@ export class TaxiBehavior implements AgentBehavior {
 				}
 				this.position = positionAt(way, at);
 				this.simulation.onMove?.(this.currentPosition);
+				// The roads of a round can bend out of the zones: every homeCheckMs, a taxi that left
+				// them starts a new round, which drives it back in first
+				sinceHomeCheck += tickMs;
+				const { homeCheckMs } = cruise.config;
+				if (
+					home !== undefined &&
+					homeCheckMs !== undefined &&
+					sinceHomeCheck >=
+						scaledIntervalMs(
+							homeCheckMs,
+							this.timeScale,
+							this.simulation.timeScale,
+						)
+				) {
+					sinceHomeCheck = 0;
+					if (!home.contains(this.position)) {
+						this.cruise();
+						return;
+					}
+				}
 			}
 		};
 		// The router never rejects; a round that fails otherwise only leaves the taxi standing
