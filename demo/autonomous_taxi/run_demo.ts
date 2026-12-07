@@ -62,6 +62,7 @@ import {
 } from "./simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 import { scaledIntervalMs } from "./simulation/time_scale.js";
+import { taxiColorOf } from "./zone_colors.js";
 
 // D1 (#41): the taxi network, live on the demo page (D2, view/). The coordinator, the SDK clients
 // and TaxiBehavior run for real, on the in-memory network or on a PDS (demo_connection.ts): feed
@@ -415,19 +416,24 @@ async function main(): Promise<void> {
 	const operatorNames = new Map(
 		world.operators.map(({ did, displayName }) => [did, displayName]),
 	);
-	operators = world.operators.map(({ did, displayName, color, status }) => {
+	operators = world.operators.map(({ did, displayName, status }) => {
 		const taxiDids = world.taxis
 			.filter(({ operator }) => operator === did)
 			.map((taxi) => taxi.did);
 		return {
 			did,
 			displayName,
-			color,
 			status,
 			taxiDids,
 			invoice: invoiceOf(taxiDids, assignments, billing),
 		};
 	});
+	// Each taxi in its zone's colour, in its operator's shade there
+	const colorOf = taxiColorOf(
+		world.feeds,
+		world.operators,
+		config.operatorShades,
+	);
 	stream.setScene({
 		zones: world.feeds.map((feed) => zoneOf(feed, world)),
 		operators,
@@ -437,6 +443,7 @@ async function main(): Promise<void> {
 				displayName,
 				operatorDid: operator,
 				operatorName: operatorNames.get(operator) ?? operator,
+				...colorOf({ operator, vehicle }),
 				model: vehicle.model,
 				plate: vehicle.plate,
 				seats: vehicle.seats,
@@ -758,6 +765,7 @@ function zoneOf(feed: DemoFeed, world: DemoNetwork): Zone {
 	return {
 		uri: feed.uri,
 		displayName: declaration.displayName,
+		color: feed.color,
 		coverage: declaration.coverage as Zone["coverage"],
 		access,
 		ownerName: feed.ownerName,

@@ -1,10 +1,11 @@
 import type { CommandLimits } from "../demo_events.js";
 import type { PlaceNamesConfig } from "../place_names.js";
 import type { OsrmRoutingConfig } from "../simulation/road_routes.js";
+import type { OperatorShade } from "../zone_colors.js";
 
 // Settings of the demo runner (run_demo.ts) that are not part of the scenario: where the map
 // follows the demo, how much history a map that connects late receives, what the page's commands
-// may ask for, and where the taxis' routes and the addresses come from.
+// may ask for, where the taxis' routes and the addresses come from, and the shades of the taxis.
 // Used by: run_demo.ts, event_stream.ts, rider_app.ts
 
 export interface DemoConfig {
@@ -90,6 +91,10 @@ export interface DemoConfig {
 	readonly roadsideMinMeters: number;
 	// Where the addresses near the rider's places come from (place_names.ts)
 	readonly placeNames: PlaceNamesConfig;
+	// The taxis on the map take their zone's colour (scenario.json), in a shade per operator
+	// that serves the zone, in the scenario's order: the first operator gets the first shade, and
+	// the shades go round if there are more operators (zone_colors.ts)
+	readonly operatorShades: readonly OperatorShade[];
 }
 
 export const DEFAULT_DEMO_CONFIG: DemoConfig = {
@@ -170,4 +175,14 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 			"hivemind-taxi-demo (https://github.com/Team-06-CSE-210/at-protocol-hivemind-project)",
 		timeoutMs: 4_000,
 	},
+	// The zone's own colour, then a hue a little to either side, lighter or darker, then only
+	// much lighter or darker: apart enough to tell the operators of one zone, close enough to
+	// stay the zone's (a wider turn makes red magenta, the request's colour, or violet blue)
+	operatorShades: [
+		{ hueDegrees: 0, lightnessPercent: 0 },
+		{ hueDegrees: 10, lightnessPercent: 14 },
+		{ hueDegrees: -10, lightnessPercent: -14 },
+		{ hueDegrees: 0, lightnessPercent: 26 },
+		{ hueDegrees: 0, lightnessPercent: -24 },
+	],
 };

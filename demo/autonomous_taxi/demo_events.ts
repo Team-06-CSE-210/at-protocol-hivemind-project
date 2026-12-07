@@ -33,6 +33,8 @@ export interface Zone {
 	// AT-URI of the feed.declaration record
 	uri: string;
 	displayName: string;
+	// Its colour on the map, and the colour of the taxis that cruise in it (zone_colors.ts)
+	color: string;
 	coverage: Coverage;
 	access: "public" | "private";
 	// Display name of the feed owner that declared it
@@ -55,8 +57,6 @@ export interface Zone {
 export interface Operator {
 	did: string;
 	displayName: string;
-	// Colour of its taxis on the map
-	color: string;
 	// Its registration status at the coordinator
 	status: string;
 	taxiDids: string[];
@@ -116,6 +116,10 @@ export interface Taxi {
 	operatorDid: string;
 	// Display name of the operator that enrolled it
 	operatorName: string;
+	// AT-URI of the zone it belongs to, and its colour on the map: the zone's, in its operator's
+	// shade there (zone_colors.ts). No zone for a taxi whose operator follows no feed
+	zone?: string;
+	color: string;
 	model: string;
 	plate: string;
 	seats: number;

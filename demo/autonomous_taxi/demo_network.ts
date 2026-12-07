@@ -69,14 +69,14 @@ export interface DemoScenario {
 		displayName: string;
 		feeds: Array<{
 			rkey: string;
+			// The zone's colour on the map, and its taxis' (zone_colors.ts); not part of the record
+			color: string;
 			declaration: Omit<FeedDeclaration, "$type" | "coordinator" | "createdAt">;
 		}>;
 	}>;
 	operators: Array<{
 		name: string;
 		displayName: string;
-		// Its taxis' colour on the map
-		color: string;
 		// Record keys of the feeds its taxis follow
 		feeds: string[];
 		// Ids of its vehicles in taxi_fleet.json
@@ -123,13 +123,14 @@ export interface DemoFeed {
 	rkey: string;
 	owner: Did;
 	ownerName: string;
+	// The zone's colour on the map (scenario.json)
+	color: string;
 	declaration: Draft<FeedDeclaration>;
 }
 
 export interface DemoOperator {
 	did: Did;
 	displayName: string;
-	color: string;
 	// Its registration status at the coordinator (active once it pays)
 	status: string;
 	// The feeds its taxis follow
@@ -202,6 +203,7 @@ export async function startDemoNetwork(
 				rkey: feed.rkey,
 				owner: account.did,
 				ownerName: owner.displayName,
+				color: feed.color,
 				declaration,
 			});
 		}
@@ -271,7 +273,6 @@ export async function startDemoNetwork(
 			operators.push({
 				did: operator.did,
 				displayName: operatorConfig.displayName,
-				color: operatorConfig.color,
 				status: operator.status,
 				feeds: operatorFeeds.map(({ uri }) => uri),
 			});

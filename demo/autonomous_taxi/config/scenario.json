@@ -6,6 +6,7 @@
 			"feeds": [
 				{
 					"rkey": "downtown",
+					"color": "#E5484D",
 					"declaration": {
 						"displayName": "Downtown San Diego",
 						"coverage": {
@@ -70,6 +71,7 @@
 				},
 				{
 					"rkey": "central-san-diego",
+					"color": "#3B82F6",
 					"declaration": {
 						"displayName": "Central San Diego",
 						"coverage": {
@@ -156,6 +158,7 @@
 				},
 				{
 					"rkey": "san-diego-county",
+					"color": "#22A35A",
 					"declaration": {
 						"displayName": "San Diego County",
 						"coverage": {
@@ -210,6 +213,7 @@
 			"feeds": [
 				{
 					"rkey": "ucsd-campus",
+					"color": "#8B5CF6",
 					"declaration": {
 						"displayName": "UCSD Campus (private)",
 						"coverage": {
@@ -230,21 +234,18 @@
 		{
 			"name": "operator",
 			"displayName": "Hivemind Robotaxi Co.",
-			"color": "#F2B705",
 			"feeds": ["downtown", "central-san-diego"],
 			"vehicles": ["hivemind-1", "hivemind-2", "hivemind-3", "hivemind-4"]
 		},
 		{
 			"name": "op-pacific",
 			"displayName": "Pacific Robotaxi",
-			"color": "#166534",
 			"feeds": ["san-diego-county"],
 			"vehicles": ["pacific-1", "pacific-2", "pacific-3", "pacific-4", "pacific-5"]
 		},
 		{
 			"name": "op-triton",
 			"displayName": "Triton Shuttle",
-			"color": "#B4540A",
 			"feeds": ["ucsd-campus"],
 			"vehicles": ["triton-1", "triton-2"]
 		}

@@ -1,7 +1,8 @@
 /* Global styles of the demo page. By day and by night (the header's switch); the colours of both are the variables below.
    Colours: the project's page colours and the map colours of components/demo_map.tsx. Magenta is
    the one signal colour: the request, its feeds, the offers and the course. Red is for what
-   went wrong. Public things are
+   went wrong in the panels; on the map, the zones have colours of their own
+   (demo/autonomous_taxi/config/scenario.json) and their taxis take them. Public things are
    dashed, private things dotted, on the map and in the panels alike. */
 
 :root {
@@ -1413,12 +1414,26 @@ pre {
 	color: var(--ink);
 }
 
+/* An operator's taxis' colours: its shade of each zone they belong to, side by side */
+.operator-swatches {
+	display: inline-flex;
+	gap: 3px;
+}
+
 .operator-swatch {
+	flex: none;
 	width: 12px;
 	height: 12px;
 	border-radius: 50%;
 	border: 2px solid var(--background);
 	box-shadow: 0 0 0 1px var(--ink-soft);
+}
+
+/* The same before a zone's name in a taxi's details */
+.operator-swatch--inline {
+	display: inline-block;
+	margin-right: 6px;
+	vertical-align: -1px;
 }
 
 .operator-row__name {

@@ -32,6 +32,7 @@ import {
 	weightedZones,
 } from "../../demo/autonomous_taxi/simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "../../demo/autonomous_taxi/simulation/taxi_behavior.js";
+import { taxiColorOf } from "../../demo/autonomous_taxi/zone_colors.js";
 import { StandInRouter } from "./load_scenario.js";
 
 // Load test of the taxi demo (not part of the demo): the demo runner's work as run_demo.ts does
@@ -270,6 +271,11 @@ async function main(): Promise<void> {
 			feed.declaration.displayName,
 		);
 	}
+	const colorOf = taxiColorOf(
+		world.feeds,
+		world.operators,
+		DEFAULT_DEMO_CONFIG.operatorShades,
+	);
 	stream.setScene({
 		zones: [],
 		operators: [],
@@ -279,6 +285,7 @@ async function main(): Promise<void> {
 				displayName,
 				operatorDid: operator,
 				operatorName: operator,
+				...colorOf({ operator, vehicle }),
 				model: vehicle.model,
 				plate: vehicle.plate,
 				seats: vehicle.seats,

@@ -53,6 +53,7 @@ function taxi(): Taxi {
 		displayName: "Taxi 1",
 		operatorDid: OPERATOR,
 		operatorName: "Robotaxi Co.",
+		color: "#E5484D",
 		model: "Test car",
 		plate: "TEST 1",
 		seats: 4,

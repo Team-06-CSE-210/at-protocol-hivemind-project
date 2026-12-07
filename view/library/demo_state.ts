@@ -180,14 +180,6 @@ export function taxiNameOf(state: DemoState, did: string): string {
 	return state.taxis.find((taxi) => taxi.did === did)?.displayName ?? did;
 }
 
-// Colour of a taxi's operator
-export function colorOf(state: DemoState, taxi: Taxi): string {
-	return (
-		state.operators.find(({ did }) => did === taxi.operatorDid)?.color ??
-		"#F2B705"
-	);
-}
-
 // The ride under way: not yet in an end phase
 // The rider's places stay where they are while a ride is under way or the rider waits for a
 // taxi; the runner refuses to move them then (rider_app.ts, placesLocked)
