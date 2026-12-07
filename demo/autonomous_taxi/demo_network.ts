@@ -6,6 +6,7 @@ import type {
 	FeedDeclaration,
 	GeoPoint,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { DEFAULT_STATUS_INTERVAL_MS } from "../../hivemind_sdk/agent_status.js";
 import {
 	type AssignmentConfig,
 	DEFAULT_ASSIGNMENT_CONFIG,
@@ -22,6 +23,7 @@ import {
 	type TaxiConfig,
 	type TaxiFleetConfig,
 } from "./simulation/taxi_behavior.js";
+import { scaledIntervalMs } from "./simulation/time_scale.js";
 
 // The taxi demo's participants, onboarded in the order of README step 7 (items 2 to 4): the feed owners
 // and their zones, the operators and their taxis, the rider. Each has its own account and gateway
@@ -294,6 +296,14 @@ export async function startDemoNetwork(
 						behavior,
 						trustedCoordinators: [coordinator],
 						onError: hooks.onError,
+						// The status for the coordinator's pre-filter (ADR-017), less often the
+						// faster the simulation runs
+						statusIntervalMs: () =>
+							scaledIntervalMs(
+								fleet.statusIntervalMs ?? DEFAULT_STATUS_INTERVAL_MS,
+								behavior.currentTimeScale,
+								fleet.timeScale,
+							),
 					},
 					{ verifier: connection.verifier, assignmentConfig },
 				);

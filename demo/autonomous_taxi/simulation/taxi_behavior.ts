@@ -2,6 +2,7 @@ import { l } from "@atproto/lex";
 import * as hivemind from "../../../core/protocol/generated/com/hivemind-network.js";
 import type {
 	AgentBehavior,
+	AgentStatusDraft,
 	OfferAnswer,
 	ProgressReporter,
 } from "../../../core/protocol/interfaces/internal/client_lib.js";
@@ -65,6 +66,9 @@ export interface TaxiConfig {
 export interface TaxiFleetConfig {
 	// Simulated seconds per real second: 10 means a 10-minute ride takes 1 minute in the demo
 	timeScale: number;
+	// Real milliseconds between two status reports of a taxi at timeScale (agent.status, ADR-017),
+	// longer in proportion at a faster time scale (time_scale.ts); none: the SDK's 30 s
+	statusIntervalMs?: number;
 	// Real milliseconds between two position updates while driving
 	tickMs: number;
 	// Street distance per straight-line distance. US road networks average about 1.2
@@ -165,6 +169,23 @@ export class TaxiBehavior implements AgentBehavior {
 
 	get currentPosition(): GeoPoint {
 		return { ...this.position };
+	}
+
+	// The simulation's speed now (setTimeScale)
+	get currentTimeScale(): number {
+		return this.timeScale;
+	}
+
+	// What the coordinator's pre-filter reads (agent.status, ADR-017): free or on a ride, where the
+	// taxi is (the SDK rounds it to about 500 m) and its seats
+	status(): AgentStatusDraft {
+		return {
+			operationalStatus: this.busy ? "busy" : "available",
+			position: this.currentPosition,
+			capacity: l.asUnknown$TypedObject(
+				ride.capacity.build({ seats: this.taxi.seats }),
+			),
+		};
 	}
 
 	// Run the simulation at another speed from the next tick on, also in the middle of a leg.

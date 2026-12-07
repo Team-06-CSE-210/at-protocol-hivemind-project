@@ -236,6 +236,7 @@ function RequestForm({
 		const answer = () => setAnswered(ride.taskId);
 		return ride.phase === "noOffers" ? (
 			<NoTaxiPrompt
+				search={ride.search}
 				onWait={async () => {
 					answer();
 					await send({ type: "waitForTaxi" });
@@ -367,13 +368,15 @@ function RequestForm({
 	);
 }
 
-// No taxi took the request (noOffers): the rider waits for one, and the app requests the ride
-// again until a taxi takes it, or cancels. The request has ended either way; cancelling only
-// leaves it at that
+// No taxi took the request (noOffers), even after the coordinator widened its search (ADR-017):
+// the rider keeps the request, and the app requests the ride again, as widely, until a taxi takes
+// it, or cancels. The request has ended either way; cancelling only leaves it at that
 function NoTaxiPrompt({
+	search,
 	onWait,
 	onCancel,
 }: {
+	search?: Ride["search"];
 	onWait(): Promise<void>;
 	onCancel(): void;
 }) {
@@ -388,8 +391,11 @@ function NoTaxiPrompt({
 				No taxi available
 			</p>
 			<p id="no-taxi-text">
-				No free taxi could take this ride right now. Wait, and the rider's app
-				requests it again until a taxi takes it, or cancel the request.
+				{search === undefined || search.candidates === 0
+					? "No free taxi could take this ride right now."
+					: `The coordinator asked the ${search.candidates} free taxi${search.candidates === 1 ? "" : "s"} nearest the pickup, in ${search.batches} widening searches, and none could take this ride right now.`}{" "}
+				Keep the request, and the rider's app keeps searching as widely until a
+				taxi takes it, or cancel the request.
 			</p>
 			<div className="prompt__actions">
 				<button
@@ -397,7 +403,7 @@ function NoTaxiPrompt({
 					className="primary-button primary-button--small"
 					onClick={onWait}
 				>
-					Wait for a taxi
+					Keep searching
 				</button>
 				<button type="button" className="secondary-button" onClick={onCancel}>
 					Cancel request
@@ -405,6 +411,22 @@ function NoTaxiPrompt({
 			</div>
 		</div>
 	);
+}
+
+// What the coordinator's search is doing while it collects (taskState#search, ADR-017): the taxis
+// it asks first, then each wider batch while none takes the ride
+function searchText(search: Ride["search"]): string {
+	if (search === undefined) {
+		return "Taxis are answering.";
+	}
+	const { batch, batches, candidates } = search;
+	const taxis = `${candidates} free taxi${candidates === 1 ? "" : "s"}`;
+	if (batch === 1) {
+		return `It asks the ${taxis} nearest the pickup.`;
+	}
+	return batch < batches
+		? `No taxi took it yet: expanding the search to the ${taxis} nearest the pickup (search ${batch} of ${batches}).`
+		: `Searching as widely as it can: the ${taxis} nearest the pickup.`;
 }
 
 // No zone the rider may use covers the pickup (noCoverage): no taxi was asked. The rider
@@ -612,8 +634,8 @@ function ActiveRide({
 			{(ride.phase === undefined || ride.phase === "collecting") && (
 				<p>
 					The request for {ride.passengers} passenger
-					{ride.passengers === 1 ? "" : "s"} is with the coordinator. Taxis are
-					answering.
+					{ride.passengers === 1 ? "" : "s"} is with the coordinator.{" "}
+					{searchText(ride.search)}
 					{waiting !== undefined &&
 						` Waiting for a free taxi: request ${waiting.tries + 1}.`}
 				</p>
