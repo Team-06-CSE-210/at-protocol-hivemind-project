@@ -17,7 +17,7 @@ export interface RefinementProfile {
 	readonly unit: string;
 	/** Precise offers the agents together can afford per minute; a deployment may set another. */
 	readonly budgetPerMinute: number;
-	/** Agents asked per task at most. */
+	/** Agents asked per task at most; a dispatch names 100 at most, so more count as 100. */
 	readonly maxShortlist: number;
 	/** How long the agents asked have for their precise offers. */
 	readonly refineWindowMs: number;

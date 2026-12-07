@@ -10,7 +10,9 @@ import type { Clock } from "../library/clock.js";
 //
 // The more tasks collect at once, the fewer agents each may ask: the budget left is shared
 // between them. Once it is spent, tasks are ranked on their quick offers alone until the minute
-// has moved on.
+// has moved on. A shortlist is reserved as it is sized, so tasks that size theirs at the same time
+// cannot overspend the budget together. The count lives in memory: after a restart the task
+// runner counts again what its open tasks asked for.
 // Used by: runtime/task_runner.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -25,7 +27,7 @@ const WINDOW_MS = 60_000;
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 export class LoadMonitor {
-	// Per task type: when precise offers were asked for, and how many each time, oldest first
+	// Per task type: when precise offers were asked for, and how many each time
 	private readonly asked = new Map<Nsid, { at: number; count: number }[]>();
 
 	// budgets: a deployment's own budgets per minute, by task type; others take the profile's
@@ -53,14 +55,22 @@ export class LoadMonitor {
 		);
 	}
 
-	// The coordinator just asked this many agents for precise offers
-	record(taskType: Nsid, count: number): void {
-		if (count <= 0) {
-			return;
-		}
-		const entries = this.asked.get(taskType) ?? [];
-		entries.push({ at: this.clock.now().getTime(), count });
-		this.asked.set(taskType, entries);
+	// The coordinator asked this many agents for precise offers, now or at the given time (a
+	// restart counts what the stored tasks asked for)
+	record(taskType: Nsid, count: number, at: Date = this.clock.now()): void {
+		this.entry(taskType, count, at);
+	}
+
+	// Take a shortlist's precise offers from the budget at once, before the agents are picked;
+	// settle with how many were asked in the end, and the rest goes back. Tasks that size their
+	// shortlists meanwhile see the budget as taken
+	reserve(taskType: Nsid, count: number): (asked: number) => void {
+		const reserved = this.entry(taskType, count, this.clock.now());
+		return (asked) => {
+			if (reserved !== undefined) {
+				reserved.count = Math.max(0, Math.min(reserved.count, asked));
+			}
+		};
 	}
 
 	// Precise offers asked for in the last minute
@@ -75,5 +85,21 @@ export class LoadMonitor {
 
 	private budgetOf(taskType: Nsid, profile: RefinementProfile): number {
 		return this.budgets[taskType] ?? profile.budgetPerMinute;
+	}
+
+	// A count of precise offers asked for; none for a count of 0
+	private entry(
+		taskType: Nsid,
+		count: number,
+		at: Date,
+	): { at: number; count: number } | undefined {
+		if (count <= 0) {
+			return undefined;
+		}
+		const entry = { at: at.getTime(), count };
+		const entries = this.asked.get(taskType) ?? [];
+		entries.push(entry);
+		this.asked.set(taskType, entries);
+		return entry;
 	}
 }

@@ -143,14 +143,20 @@ export function validateCandidates(
 	});
 }
 
-// The range of every criterion over the batch: ranges[i] belongs to criteria[i]
+// The range of every criterion over the batch: ranges[i] belongs to criteria[i]. A loop, not
+// Math.min(...values): a round passes every task's candidates, more than a call takes arguments
 export function calculateRanges(
 	criteria: ScoringCriterion[],
 	candidates: CandidateValues[],
 ): FeatureRange[] {
 	return criteria.map((_, index) => {
-		const column = candidates.map(({ values }) => values[index]);
-		return { minimum: Math.min(...column), maximum: Math.max(...column) };
+		let minimum = Number.POSITIVE_INFINITY;
+		let maximum = Number.NEGATIVE_INFINITY;
+		for (const { values } of candidates) {
+			minimum = Math.min(minimum, values[index]);
+			maximum = Math.max(maximum, values[index]);
+		}
+		return { minimum, maximum };
 	});
 }
 

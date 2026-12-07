@@ -9,11 +9,14 @@ import { createMemoryStores } from "../../../core/coordinator/data/memory_stores
 import { ManualClock } from "../../../core/coordinator/library/clock.js";
 import { BillingRuntime } from "../../../core/coordinator/runtime/billing.js";
 import { TaskRunner } from "../../../core/coordinator/runtime/task_runner.js";
+import type { MatchingEngine } from "../../../core/protocol/interfaces/internal/matching_engine.js";
 import type { CoordinatorStores } from "../../../core/protocol/interfaces/internal/stores.js";
 import { WeightedRanking } from "../../../services/matching_service/weighted_ranking.js";
 import {
 	COORDINATOR,
 	created,
+	decline,
+	deleted,
 	FakeSpaceService,
 	fakeRouter,
 	fakeSigner,
@@ -52,6 +55,7 @@ async function startHarness(
 	stores: CoordinatorStores,
 	spaces = new FakeSpaceService(),
 	clock = new ManualClock(START),
+	matching: MatchingEngine = new WeightedRanking(),
 ): Promise<Harness> {
 	const errors: unknown[] = [];
 	const runner = new TaskRunner(
@@ -59,7 +63,7 @@ async function startHarness(
 			stores,
 			spaces,
 			router: fakeRouter,
-			matching: new WeightedRanking(),
+			matching,
 			signer: fakeSigner,
 			billing: new BillingRuntime(stores, DEFAULT_BILLING_CONFIG),
 			clock,
@@ -71,10 +75,43 @@ async function startHarness(
 	return { stores, spaces, clock, runner, errors };
 }
 
-async function seededHarness(): Promise<Harness> {
+async function seededHarness(
+	matching: MatchingEngine = new WeightedRanking(),
+): Promise<Harness> {
 	const stores = createMemoryStores(COORDINATOR);
 	await seedParticipants(stores);
-	return startHarness(stores);
+	return startHarness(stores, undefined, undefined, matching);
+}
+
+// A gate a test opens by hand: hold() waits behind it, reached resolves once something does
+function gate() {
+	let open = () => {};
+	const opened = new Promise<void>((resolve) => {
+		open = resolve;
+	});
+	let arrive = () => {};
+	const reached = new Promise<void>((resolve) => {
+		arrive = resolve;
+	});
+	return {
+		open,
+		reached,
+		hold: async () => {
+			arrive();
+			await opened;
+		},
+	};
+}
+
+// Lets the steps that are not held run: turns of the event loop until the condition holds
+async function until(condition: () => Promise<boolean>): Promise<void> {
+	for (let turn = 0; turn < 100; turn++) {
+		if (await condition()) {
+			return;
+		}
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	assert.fail("the condition never held");
 }
 
 // Moves the clock and lets the steps the timers queued run
@@ -195,6 +232,93 @@ describe("assignment rounds", () => {
 			spaces.lastState(second)?.options?.map(({ agent }) => agent),
 			[TAXI_TWO],
 		);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("an answer withdrawn after the round found the task ready keeps it collecting", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const { spaces, stores } = harness;
+		const taskId = taskIdFor("roundwithdrawn");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await harness.runner.settled();
+		// Taxi one accepts, taxi two declines: everyone has answered
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
+		spaces.pushOffer(created(TAXI_TWO, "d1", decline(taskId)));
+		await harness.runner.settled();
+
+		// The round reads who must answer, and finds the task ready; taxi two's decline is deleted
+		// before the round's step in the task's queue
+		const held = gate();
+		const { publicIndex } = stores;
+		const listAgentsServing = publicIndex.listAgentsServing.bind(publicIndex);
+		let holding = true;
+		publicIndex.listAgentsServing = async (uri) => {
+			if (holding) {
+				holding = false;
+				await held.hold();
+			}
+			return listAgentsServing(uri);
+		};
+		harness.clock.advanceBy(10_000);
+		await held.reached;
+		spaces.pushOffer(
+			deleted(TAXI_TWO, "com.hivemind-network.agent.offer", "d1"),
+		);
+		await until(
+			async () => (await stores.tasks.get(taskId))?.offers.length === 1,
+		);
+		held.open();
+		await harness.runner.settled();
+
+		// Taxi two has not answered now, and respondBy is still ahead
+		assert.equal(spaces.phaseOf(taskId), "collecting");
+		assert.equal(spaces.assignments.size, 0);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("choose mode shows the terms an offer has when the options go out", async (context) => {
+		// The round's first ranking waits until taxi one has changed its offer
+		const held = gate();
+		const ranking = new WeightedRanking();
+		let holding = true;
+		const matching: MatchingEngine = {
+			rank: async (criteria, candidates) => {
+				if (holding) {
+					holding = false;
+					await held.hold();
+				}
+				return ranking.rank(criteria, candidates);
+			},
+			assignRound: (criteria, tasks) => ranking.assignRound(criteria, tasks),
+		};
+		const harness = await seededHarness(matching);
+		context.after(() => harness.runner.stop());
+		const { spaces } = harness;
+		const taskId = taskIdFor("roundchanged");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId, "choose")));
+		await harness.runner.settled();
+		holding = false;
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 90)));
+		await harness.runner.settled();
+
+		holding = true;
+		harness.clock.advanceBy(10_000);
+		await held.reached;
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 200)));
+		await new Promise((resolve) => setImmediate(resolve));
+		held.open();
+		await harness.runner.settled();
+
+		// Taxi one's 200 s, not the 60 s the round first ranked
+		const options = spaces.lastState(taskId)?.options ?? [];
+		assert.deepEqual(
+			options.map(({ agent }) => agent),
+			[TAXI_TWO, TAXI_ONE],
+		);
+		const terms = options[1].terms as unknown as { pickupEtaSeconds: number };
+		assert.equal(terms.pickupEtaSeconds, 200);
 		assert.deepEqual(harness.errors, []);
 	});
 

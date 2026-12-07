@@ -126,6 +126,10 @@ interface RankedCollection {
 // The queue the assignment rounds run in, apart from every task's
 const ROUND_QUEUE = "assignment round";
 
+// Agents one dispatch may ask for precise offers: the maxLength of refinement.agents in the
+// dispatch lexicon (coordinator/dispatch.json)
+const MAX_REFINE_AGENTS = 100;
+
 // Record names from the generated lexicon code
 const REQUEST_COLLECTION = hivemind.requester.request.$nsid;
 const OFFER_COLLECTION = hivemind.agent.offer.$nsid;
@@ -156,8 +160,9 @@ export class TaskRunner {
 	private readonly stopIntakes: Array<() => void> = [];
 	// The timer of the next assignment round (ADR-012)
 	private cancelRound?: () => void;
-	// How many precise offers two-step offers asked for lately (ADR-013)
-	private readonly loadMonitor: LoadMonitor;
+	// How many precise offers two-step offers asked for lately (ADR-013); start() rebuilds it from
+	// the stored tasks
+	private loadMonitor: LoadMonitor;
 	private stopped = false;
 
 	constructor(
@@ -166,10 +171,7 @@ export class TaskRunner {
 	) {
 		this.modules = dependencies.modules ?? taskTypeModules;
 		this.onError = dependencies.onError ?? ((error) => console.error(error));
-		this.loadMonitor = new LoadMonitor(
-			dependencies.clock,
-			config.refinementBudgetsPerMinute,
-		);
+		this.loadMonitor = this.newLoadMonitor();
 	}
 
 	// * * * * * * * * * * * * * * * * * *
@@ -180,7 +182,8 @@ export class TaskRunner {
 		const { stores, spaces } = this.dependencies;
 
 		// 1. Resume tasks with work left first, so intake records already handled find their task.
-		//    Agents that hold an assigned task count as occupied before anything is assigned.
+		//    Agents that hold an assigned task count as occupied before anything is assigned, and
+		//    the precise offers asked for before the start count against the budget.
 		//    A task that fails to resume is tried again on its own; the others go on
 		const openTasks = await stores.tasks.listOpen();
 		for (const task of openTasks) {
@@ -189,6 +192,7 @@ export class TaskRunner {
 				this.activeTaskOfAgent.set(assignedAgent, task.taskId);
 			}
 		}
+		this.loadMonitor = this.newLoadMonitor(openTasks);
 		for (const task of openTasks) {
 			await this.enqueue(task.taskId, () => this.resume(task.taskId));
 		}
@@ -543,14 +547,13 @@ export class TaskRunner {
 		const { stores, clock } = this.dependencies;
 		const { agent, offer } = received;
 
-		// 1. Only while collecting and before respondBy, or for an agent asked for a precise offer
-		//    before the refinement's respondBy (ADR-013)
+		// 1. Only while collecting and before respondBy; once precise offers are asked for, only from
+		//    the agents asked, before the refinement's respondBy (ADR-013)
 		const task = await stores.tasks.get(taskId);
-		if (task?.state.phase !== "collecting") {
-			return;
-		}
-		const deadline = offerDeadline(task, agent);
-		if (deadline !== undefined && clock.now() >= new Date(deadline)) {
+		if (
+			task?.state.phase !== "collecting" ||
+			!mayAnswer(task, agent, clock.now())
+		) {
 			return;
 		}
 
@@ -564,10 +567,7 @@ export class TaskRunner {
 			return;
 		}
 		// Eligibility checks can await a store; do not write if the window ended during them
-		if (
-			this.stopped ||
-			(deadline !== undefined && clock.now() >= new Date(deadline))
-		) {
+		if (this.stopped || !mayAnswer(task, agent, clock.now())) {
 			return;
 		}
 		// A later answer, or the record's deletion, may arrive while eligibility checks await storage
@@ -587,12 +587,12 @@ export class TaskRunner {
 
 		// 5. Collection ends early once every agent still to answer has: every eligible agent, or
 		//    while precise offers are asked for, every agent asked. A change of this record that
-		//    arrived meanwhile is queued behind this one and may withdraw the offer, so wait for it.
-		//    With assignment rounds the next round sees it (collectionEnded); only the refinement
-		//    starts here
+		//    arrived meanwhile, also while the eligible agents are read, is queued behind this one
+		//    and may withdraw the offer, so wait for it. With assignment rounds the next round sees
+		//    it (collectionEnded); only the refinement starts here
 		if (
-			!this.isCurrentOfferChange(pending) ||
-			!(await this.answersComplete(task))
+			!(await this.answersComplete(task)) ||
+			!this.isCurrentOfferChange(pending)
 		) {
 			return;
 		}
@@ -620,10 +620,17 @@ export class TaskRunner {
 	}
 
 	// respondBy passed, or every eligible agent answered: without assignment rounds, the task is
-	// assigned (auto mode) or its options offered (choose mode) right away
-	private async endCollection(taskId: TaskId): Promise<void> {
+	// assigned (auto mode) or its options offered (choose mode) right away. armedFor: the deadline
+	// that called, which must still be the one that ends collection
+	private async endCollection(
+		taskId: TaskId,
+		armedFor?: string,
+	): Promise<void> {
 		const task = await this.dependencies.stores.tasks.get(taskId);
-		if (task?.state.phase !== "collecting") {
+		if (
+			task?.state.phase !== "collecting" ||
+			(armedFor !== undefined && collectionDeadline(task) !== armedFor)
+		) {
 			return;
 		}
 		// The dispatches are closed when the next phase is published. The collection deadline stays
@@ -778,35 +785,46 @@ export class TaskRunner {
 			return false;
 		}
 
-		// 1. The best quick offers by the ranking of every accepted one, from agents still free and
-		//    eligible. Offers the ranking cannot score are left to the end of collection, which
-		//    ends the task as failed
+		// 1. Every accepted offer ranked. Offers the ranking cannot score are left to the end of
+		//    collection, which ends the task as failed
 		let collected: RankedCollection;
 		try {
 			collected = await this.rankAccepted(task);
 		} catch {
 			return false;
 		}
-		const size = this.loadMonitor.shortlistSize(
-			module.taskType,
-			profile,
-			await this.tasksAwaitingRefinement(module.taskType),
-		);
-		const agents: Did[] = [];
-		for (const { agent } of rankedOffers(collected)) {
-			if (agents.length >= size) {
-				break;
-			}
-			if (
-				quickAgents.has(agent) &&
-				!this.isOccupied(agent, task.taskId) &&
-				(await this.isEligibleForTask(task, agent))
-			) {
-				agents.push(agent);
-			}
-		}
 
-		// 2. Asked: the dispatches name them, and they answer until the refinement's respondBy.
+		// 2. The best quick offers, from agents still free and eligible, as many as the budget
+		//    allows. The shortlist is sized and reserved in one step, so a task of the same type
+		//    that sizes its own while this one checks eligibility sees the budget spent; what is
+		//    not used goes back. A dispatch names at most MAX_REFINE_AGENTS
+		const waiting = await this.tasksAwaitingRefinement(module.taskType);
+		const size = Math.min(
+			MAX_REFINE_AGENTS,
+			this.loadMonitor.shortlistSize(module.taskType, profile, waiting),
+		);
+		const settle = this.loadMonitor.reserve(module.taskType, size);
+		const agents: Did[] = [];
+		try {
+			for (const { agent } of rankedOffers(collected)) {
+				if (agents.length >= size) {
+					break;
+				}
+				if (
+					quickAgents.has(agent) &&
+					!this.isOccupied(agent, task.taskId) &&
+					(await this.isEligibleForTask(task, agent))
+				) {
+					agents.push(agent);
+				}
+			}
+		} catch (error) {
+			settle(0);
+			throw error;
+		}
+		settle(agents.length);
+
+		// 3. Asked: the dispatches name them, and they answer until the refinement's respondBy.
 		//    No one asked: kept quietly, nothing for the spaces to show
 		const now = clock.now();
 		task.refinement = {
@@ -819,9 +837,31 @@ export class TaskRunner {
 			await stores.tasks.put(task);
 			return false;
 		}
-		this.loadMonitor.record(module.taskType, agents.length);
 		await this.commit(task);
 		return true;
+	}
+
+	// A load monitor that counts the precise offers the open tasks asked for in the last minute:
+	// after a restart those still count against the budget. A task knows whom it asked, and when
+	// (its refinement's respondBy less the window). Tasks that ended since are not open and go
+	// uncounted; most tasks that asked are assigned, and still open, a minute later
+	private newLoadMonitor(openTasks: TaskRecord[] = []): LoadMonitor {
+		const monitor = new LoadMonitor(
+			this.dependencies.clock,
+			this.config.refinementBudgetsPerMinute,
+		);
+		for (const { request, refinement } of openTasks) {
+			const taskType = taskTypeOf(request.payload);
+			const profile = this.modules.get(taskType)?.refinement;
+			if (profile !== undefined && refinement !== undefined) {
+				monitor.record(
+					taskType,
+					refinement.agents.length,
+					new Date(Date.parse(refinement.respondBy) - profile.refineWindowMs),
+				);
+			}
+		}
+		return monitor;
 	}
 
 	// The quick offers' deadline passed with rounds: start the refinement; the round ends collection
@@ -893,7 +933,9 @@ export class TaskRunner {
 		}
 
 		// 1. The tasks whose collection has ended, ranked each in its own queue; one without an
-		//    accepted offer ends in noOffers there, one whose offers cannot be ranked in failed
+		//    accepted offer ends in noOffers there, one whose offers cannot be ranked in failed.
+		//    In its queue each is checked again (ended): an answer withdrawn meanwhile can reopen
+		//    it until its deadline, and the next round sees it then
 		const now = clock.now();
 		const ready: TaskRecord[] = [];
 		for (const task of await stores.tasks.listOpen()) {
@@ -905,11 +947,8 @@ export class TaskRunner {
 		await Promise.all(
 			ready.map(({ taskId }) =>
 				this.enqueue(taskId, async () => {
-					const task = await stores.tasks.get(taskId);
-					if (
-						task?.state.phase !== "collecting" ||
-						(await this.refineIfNeeded(task))
-					) {
+					const task = await this.ended(taskId);
+					if (task === undefined || (await this.refineIfNeeded(task))) {
 						return;
 					}
 					const collected = await this.rankCollection(task);
@@ -931,8 +970,8 @@ export class TaskRunner {
 		await Promise.all(
 			autoTasks.map(({ taskId }) =>
 				this.enqueue(taskId, async () => {
-					const task = await stores.tasks.get(taskId);
-					if (task?.state.phase !== "collecting") {
+					const task = await this.ended(taskId);
+					if (task === undefined) {
 						return;
 					}
 					// The task's current offer of each planned agent, as an offer may have changed
@@ -948,7 +987,8 @@ export class TaskRunner {
 			),
 		);
 
-		// 3. Choose mode: options from the agents still free
+		// 3. Choose mode: options from the agents still free, ranked again from the task's current
+		//    offers, so each option shows the terms a selection of it assigns
 		await Promise.all(
 			ready
 				.filter(
@@ -957,15 +997,26 @@ export class TaskRunner {
 				)
 				.map(({ taskId }) =>
 					this.enqueue(taskId, async () => {
-						const task = await stores.tasks.get(taskId);
-						const collected = collectedByTask.get(taskId);
-						if (task?.state.phase !== "collecting" || collected === undefined) {
+						const task = await this.ended(taskId);
+						const collected =
+							task === undefined ? undefined : await this.rankCollection(task);
+						if (task === undefined || collected === undefined) {
 							return;
 						}
 						await this.offerOptions(task, collected);
 					}),
 				),
 		);
+	}
+
+	// A task's stored record if it still collects and its collection has still ended, for a step
+	// of the round in the task's queue
+	private async ended(taskId: TaskId): Promise<TaskRecord | undefined> {
+		const task = await this.dependencies.stores.tasks.get(taskId);
+		return task !== undefined &&
+			(await this.collectionEnded(task, this.dependencies.clock.now()))
+			? task
+			: undefined;
 	}
 
 	// A collecting task's collection has ended: respondBy passed, or every eligible agent answered;
@@ -976,9 +1027,7 @@ export class TaskRunner {
 		if (task.state.phase !== "collecting") {
 			return false;
 		}
-		const deadline = isRefining(task)
-			? task.refinement?.respondBy
-			: task.state.respondBy;
+		const deadline = collectionDeadline(task);
 		if (deadline === undefined || now >= new Date(deadline)) {
 			return true;
 		}
@@ -1489,27 +1538,23 @@ export class TaskRunner {
 		if (this.stopped) {
 			return;
 		}
-		const {
-			phase,
-			respondBy: collectionDeadline,
-			selectBy: selectionDeadline,
-		} = task.state;
+		const { phase, selectBy: selectionDeadline } = task.state;
 		this.cancelTimer(task.taskId);
 		const { taskId } = task;
 		// Collecting: the quick offers' respondBy, then (asked for precise offers, ADR-013) the
 		// refinement's. Without rounds the deadline ends collection; with rounds the round does
-		// (runRound), and the quick offers' deadline only starts the refinement
-		if (phase === "collecting" && collectionDeadline !== undefined) {
-			const refining = isRefining(task);
-			const deadline = refining
-				? task.refinement?.respondBy
-				: collectionDeadline;
+		// (runRound), and the quick offers' deadline only starts the refinement. The deadline ends
+		// collection only if it still does when its turn in the queue comes: an answer queued ahead
+		// of it may have started the refinement meanwhile
+		const deadline =
+			phase === "collecting" ? collectionDeadline(task) : undefined;
+		if (deadline !== undefined) {
 			const change = !this.roundsRun()
-				? () => this.endCollection(taskId)
-				: refining
+				? () => this.endCollection(taskId, deadline)
+				: isRefining(task)
 					? undefined
 					: () => this.startRefinement(taskId);
-			if (deadline !== undefined && change !== undefined) {
+			if (change !== undefined) {
 				this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
 					new Date(deadline),
 					() => this.runDeadline(taskId, change),
@@ -1672,13 +1717,21 @@ function isRefining(task: TaskRecord): boolean {
 	return (task.refinement?.agents.length ?? 0) > 0;
 }
 
-// Until when an agent's offer counts: respondBy, or for an agent asked for a precise offer the
+// The deadline that ends collection now: respondBy, or while precise offers are asked for the
 // refinement's respondBy
-function offerDeadline(task: TaskRecord, agent: Did): string | undefined {
-	const { refinement } = task;
-	return refinement?.agents.includes(agent) === true
-		? refinement.respondBy
-		: task.state.respondBy;
+function collectionDeadline(task: TaskRecord): string | undefined {
+	return isRefining(task) ? task.refinement?.respondBy : task.state.respondBy;
+}
+
+// Whether an agent's answer still counts: before respondBy; once precise offers are asked for,
+// only the agents asked may answer, before the refinement's respondBy, even if the quick offers
+// ended early (ADR-013). Answers that came before stay
+function mayAnswer(task: TaskRecord, agent: Did, now: Date): boolean {
+	if (isRefining(task) && task.refinement?.agents.includes(agent) !== true) {
+		return false;
+	}
+	const deadline = collectionDeadline(task);
+	return deadline === undefined || now < new Date(deadline);
 }
 
 // The accepted offers that count: all of them, or once precise offers were asked for, those of

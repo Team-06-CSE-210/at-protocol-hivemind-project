@@ -212,6 +212,19 @@ describe("the coordinator's command line", () => {
 		assert.equal(configs.observer.logFile, "protocol.jsonl");
 	});
 
+	test("--config sets a deployment's own budgets for precise offers", async () => {
+		const budgets = { "com.hivemind-network.mobility.ride": 120 };
+		const configs = await coordinatorConfigsFromArguments([
+			"--config",
+			configFile({ tasks: { refinementBudgetsPerMinute: budgets } }),
+		]);
+		assert.deepEqual(configs.tasks.refinementBudgetsPerMinute, budgets);
+		assert.equal(
+			configs.tasks.assignmentIntervalMs,
+			DEFAULT_COORDINATOR_CONFIGS.tasks.assignmentIntervalMs,
+		);
+	});
+
 	test("a misspelled setting, a wrong type or an unknown flag stops the start", async () => {
 		for (const content of [
 			{ identity: { pdsURL: "https://pds.example.com" } },
@@ -220,6 +233,23 @@ describe("the coordinator's command line", () => {
 			// logFile belongs to the observer, and must be a file name
 			{ runtime: { logFile: "protocol.jsonl" } },
 			{ observer: { logFile: 42 } },
+			// Budgets are numbers of 0 or more, by task type
+			{ tasks: { refinementBudgetsPerMinute: 200 } },
+			{ tasks: { refinementBudgetsPerMinute: [200] } },
+			{
+				tasks: {
+					refinementBudgetsPerMinute: {
+						"com.hivemind-network.mobility.ride": "200",
+					},
+				},
+			},
+			{
+				tasks: {
+					refinementBudgetsPerMinute: {
+						"com.hivemind-network.mobility.ride": -1,
+					},
+				},
+			},
 			// The protocol fixes the names of the DID entries (ADR-006)
 			{ identity: { attestationKeyFragment: "demo_attestation" } },
 			{ identity: { serviceFragment: "demo_coordinator" } },
