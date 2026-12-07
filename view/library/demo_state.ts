@@ -2,6 +2,7 @@ import type {
 	BillingPlan,
 	CommandLimits,
 	CoordinatorTask,
+	CrowdRider,
 	CrowdStats,
 	DemoEvent,
 	DemoSetup,
@@ -48,12 +49,15 @@ export interface DemoState {
 	setup?: DemoSetup;
 	// The crowd of riders besides the page's, if there is one
 	crowd?: CrowdStats;
+	// Its riders who wait at their pickups
+	crowdRiders: CrowdRider[];
 }
 
 export const EMPTY_DEMO_STATE: DemoState = {
 	zones: [],
 	operators: [],
 	taxis: [],
+	crowdRiders: [],
 	tasks: {},
 	steps: [],
 	anomalies: 0,
@@ -90,6 +94,7 @@ export function applyDemoEvent(
 				limits: event.limits,
 				setup: event.setup,
 				crowd: event.crowd,
+				crowdRiders: event.crowdRiders ?? [],
 			};
 		}
 		case "zone":
@@ -123,6 +128,8 @@ export function applyDemoEvent(
 			return { ...state, setup: event.setup };
 		case "crowd":
 			return { ...state, crowd: event.crowd };
+		case "crowdRiders":
+			return { ...state, crowdRiders: event.riders };
 		case "taxiStatus":
 			return updateTaxi(state, event.did, { status: event.status });
 		case "taxiCourse":

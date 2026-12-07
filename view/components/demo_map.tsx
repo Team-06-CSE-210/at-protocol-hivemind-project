@@ -28,6 +28,7 @@ import {
 import type {
 	CoordinatorTask,
 	Coverage,
+	CrowdRider,
 	GeoPoint,
 	Ride,
 	Taxi,
@@ -44,7 +45,9 @@ import type { ViewConfig } from "../view_config";
 
 // The Leaflet map: zones (feed coverage) in their colours, the taxis in their zone's colour (each
 // operator of a zone in its own shade of it, as the runner sends them), and the rider's pickup
-// and drop-off. Before a ride both pins can be dragged; a click on the map itself moves
+// and drop-off. With a crowd, its riders who wait at their pickups are drawn in a colour of their
+// own, and a taxi on one of their rides wears a ring of it; a taxi on the page rider's ride wears
+// magenta. Before a ride both pins can be dragged; a click on the map itself moves
 // nothing. A place off the road gets a roadside point, where the taxi stops and its course begins
 // or ends. A place picked in the Ride tab comes into view.
 // While the coordinator collects offers, a line goes from the pickup to every taxi that got the
@@ -66,36 +69,43 @@ import type { ViewConfig } from "../view_config";
 
 // Chart colours of the first demo: ink for the destination, magenta for the request and the
 // serving taxi, offer: the dashed halo around a taxi with an offer out; ring: around a free taxi.
-// By day, and lighter by night, when the base map is dark (globals.css). The zones and their taxis
-// have colours of their own (Zone.color, Taxi.color)
+// otherRider: the crowd's riders who wait at their pickups, and the ring of a taxi on one of
+// their rides. By day, and lighter by night, when the base map is dark (globals.css). The zones
+// and their taxis have colours of their own (Zone.color, Taxi.color)
 interface MapColors {
 	ink: string;
 	magenta: string;
 	offer: string;
 	ring: string;
+	otherRider: string;
 }
 const DAY_COLORS: MapColors = {
 	ink: "#142630",
 	magenta: "#B0186E",
 	offer: "#142630",
 	ring: "#FFFFFF",
+	otherRider: "#E09A00",
 };
 const NIGHT_COLORS: MapColors = {
 	ink: "#E3EBEF",
 	magenta: "#F062B0",
 	offer: "#FFFFFF",
 	ring: "#10181D",
+	otherRider: "#F5B82E",
 };
 
 // Public feeds as dashed lines, private feeds as dotted "restricted area" lines
 const ZONE_DASH = { public: "7 6", private: "1 6" };
 
-// The ring around a taxi: thin for a free taxi, solid magenta on the ride
-function ringOf(status: TaxiStatus, colors: MapColors) {
+// The ring around a taxi: thin for a free taxi, solid magenta on the page rider's ride, solid
+// in the other riders' colour on a ride of the crowd
+function ringOf(status: TaxiStatus, colors: MapColors, ourRide: boolean) {
 	return status === "idle" || status === "offered"
 		? { color: colors.ring, weight: 2 }
-		: { color: colors.magenta, weight: 3 };
+		: { color: ourRide ? colors.magenta : colors.otherRider, weight: 3 };
 }
+// A rider of the crowd at the pickup: smaller than a taxi
+const OTHER_RIDER_RADIUS = 6;
 // A taxi with an offer out: a thin halo of few dashes, apart from the taxi, so it does not read
 // as the solid ring of a taxi on the ride
 const OFFER_HALO = { radius: 15, weight: 2, dashArray: "4 6" };
@@ -209,7 +219,7 @@ function PlainMap({
 	onDropoff,
 	onZoom,
 }: HeldMapProps) {
-	const { zones, taxis, ride, riderPlaces } = state;
+	const { zones, taxis, ride, riderPlaces, crowdRiders } = state;
 	// The layer all shapes are drawn on, kept at hand for ShapesInFlight
 	const shapes = useMemo(() => svg(), []);
 	const underWay = rideUnderWay(ride);
@@ -329,6 +339,8 @@ function PlainMap({
 					/>
 				)}
 
+				<OtherRiders riders={crowdRiders} taxis={taxis} colors={colors} />
+
 				<Course ride={ride} taxis={taxis} color={colors.magenta} />
 				<PointedOut
 					taxi={taxis.find(({ did }) => did === focusedTaxi?.did)}
@@ -353,7 +365,12 @@ function PlainMap({
 					))}
 
 				{taxis.map((taxi) => {
-					const ring = ringOf(taxi.status, colors);
+					// On the page rider's ride while it runs; after it, on a ride of the crowd
+					const ring = ringOf(
+						taxi.status,
+						colors,
+						underWay && taxi.did === ride?.assignedAgent,
+					);
 					// A taxi of an operator that is not active reads no feed: faded
 					const off = suspended.has(taxi.operatorDid);
 					return (
@@ -407,9 +424,45 @@ function PlainMap({
 					</>
 				)}
 			</MapContainer>
-			<Legend colors={colors} zones={zones} />
+			<Legend colors={colors} zones={zones} crowd={state.crowd !== undefined} />
 		</>
 	);
+}
+
+// The crowd's riders who wait at their pickups, in a colour of their own; the taxi coming for
+// one, once assigned, wears a ring in the same colour
+function OtherRiders({
+	riders,
+	taxis,
+	colors,
+}: {
+	riders: CrowdRider[];
+	taxis: Taxi[];
+	colors: MapColors;
+}) {
+	return riders.map(({ taskId, pickup, taxi }) => {
+		const coming = taxis.find(({ did }) => did === taxi)?.displayName;
+		return (
+			<CircleMarker
+				key={taskId}
+				center={toLatLng(pickup)}
+				radius={OTHER_RIDER_RADIUS}
+				pathOptions={{
+					color: colors.ring,
+					weight: 2,
+					fillColor: colors.otherRider,
+					fillOpacity: 1,
+				}}
+			>
+				<Tooltip>
+					Another rider:{" "}
+					{coming === undefined
+						? "waiting for a taxi"
+						: `${coming} is on its way`}
+				</Tooltip>
+			</CircleMarker>
+		);
+	});
 }
 
 // One zone: its coverage as a circle or polygon in its colour, named in a tooltip. A zone the
@@ -802,8 +855,16 @@ function FlyTo({
 
 // What the colours, the lines and the taxis' rings mean, one below the other as on the first
 // demo: each zone in its colour with a taxi of it, then each line drawn as the map draws it. The
-// shades of each operator are in the Operators tab
-function Legend({ colors, zones }: { colors: MapColors; zones: Zone[] }) {
+// shades of each operator are in the Operators tab. With a crowd, its riders as well
+function Legend({
+	colors,
+	zones,
+	crowd,
+}: {
+	colors: MapColors;
+	zones: Zone[];
+	crowd: boolean;
+}) {
 	return (
 		<aside className="map-legend" aria-label="Map legend">
 			{zones.map((zone) => (
@@ -837,6 +898,17 @@ function Legend({ colors, zones }: { colors: MapColors; zones: Zone[] }) {
 			<div className="map-legend__row">
 				<LegendTaxi ring={colors.magenta} /> Taxi on the ride
 			</div>
+			{crowd && (
+				<>
+					<div className="map-legend__row">
+						<LegendRider fill={colors.otherRider} ring={colors.ring} /> Another
+						rider, waiting
+					</div>
+					<div className="map-legend__row">
+						<LegendTaxi ring={colors.otherRider} /> Taxi on another rider's ride
+					</div>
+				</>
+			)}
 		</aside>
 	);
 }
@@ -900,6 +972,28 @@ function LegendZone({
 				strokeLinecap="round"
 			/>
 			<circle cx="14" cy="5" r="4" fill={color} />
+		</svg>
+	);
+}
+
+// A rider of the crowd as the map draws one at the pickup
+function LegendRider({ fill, ring }: { fill: string; ring: string }) {
+	return (
+		<svg
+			className="map-legend__sample"
+			viewBox="0 0 28 18"
+			width="28"
+			height="18"
+			aria-hidden="true"
+		>
+			<circle
+				cx="14"
+				cy="9"
+				r={OTHER_RIDER_RADIUS - 1}
+				fill={fill}
+				stroke={ring}
+				strokeWidth="2"
+			/>
 		</svg>
 	);
 }

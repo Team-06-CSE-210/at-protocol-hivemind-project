@@ -179,7 +179,10 @@ async function main(): Promise<void> {
 			}
 		},
 		onAssignment: () => {},
-		onTaxiStatus: (did, status) => send({ type: "taxiStatus", did, status }),
+		onTaxiStatus: (did, status) => {
+			send({ type: "taxiStatus", did, status });
+			crowd?.noteTaxiStatus(did, status);
+		},
 		onRideOver: (taskId, agent) =>
 			world?.taxis.find(({ did }) => did === agent)?.behavior.endRide(taskId),
 	});
@@ -345,6 +348,8 @@ async function main(): Promise<void> {
 					}
 				}
 			},
+			// As run_demo.ts: the map draws the riders who wait at their pickups
+			onWaiting: (riders) => send({ type: "crowdRiders", riders }),
 			onError,
 		},
 	);

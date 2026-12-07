@@ -376,6 +376,8 @@ export type DemoEvent =
 			setup?: DemoSetup;
 			// The crowd of riders besides the page's, if there is one
 			crowd?: CrowdStats;
+			// Its riders who wait at their pickups
+			crowdRiders?: CrowdRider[];
 	  }
 	| { type: "zone"; zone: Zone }
 	// An operator changed: its status after a payment, or its invoice after an assignment
@@ -397,7 +399,10 @@ export type DemoEvent =
 	| { type: "timeScale"; timeScale: number; next?: NextTimeScale }
 	// The runner starts (setup), or now runs (none); a new snapshot with the scene follows
 	| { type: "setup"; setup?: DemoSetup }
-	| { type: "crowd"; crowd: CrowdStats };
+	| { type: "crowd"; crowd: CrowdStats }
+	// A rider of the crowd started or stopped waiting at the pickup, or learned its taxi: all who
+	// wait now
+	| { type: "crowdRiders"; riders: CrowdRider[] };
 
 // One taxi's new position
 export interface TaxiMove {
@@ -422,6 +427,15 @@ export interface CrowdStats {
 	completed: number;
 	noOffers: number;
 	otherEnds: number;
+}
+
+// A rider of the crowd who waits at the pickup: from the request until the taxi has them on board
+// or the ride ends without them
+export interface CrowdRider {
+	taskId: string;
+	pickup: GeoPoint;
+	// DID of the taxi assigned, once one is
+	taxi?: string;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -8,6 +8,7 @@ import type { DemoConfig } from "./config/demo_config.js";
 import type {
 	BillingPlan,
 	CoordinatorTask,
+	CrowdRider,
 	CrowdStats,
 	DemoEvent,
 	DemoSetup,
@@ -60,6 +61,7 @@ interface DemoState {
 	routing?: string;
 	setup?: DemoSetup;
 	crowd?: CrowdStats;
+	crowdRiders?: CrowdRider[];
 }
 
 // The scene every snapshot starts from, set once the network runs
@@ -248,6 +250,9 @@ export class EventStream {
 			case "crowd":
 				state.crowd = event.crowd;
 				break;
+			case "crowdRiders":
+				state.crowdRiders = event.riders;
+				break;
 			case "taxiCourse":
 			case "taxiStatus": {
 				const taxi = state.taxis.get(event.did);
@@ -390,6 +395,9 @@ export class EventStream {
 			limits: this.config.commandLimits,
 			...(state.setup === undefined ? {} : { setup: state.setup }),
 			...(state.crowd === undefined ? {} : { crowd: state.crowd }),
+			...(state.crowdRiders === undefined
+				? {}
+				: { crowdRiders: state.crowdRiders }),
 		};
 	}
 

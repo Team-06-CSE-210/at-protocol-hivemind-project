@@ -221,6 +221,8 @@ async function main(): Promise<void> {
 		onTaxiStatus: (did, status) => {
 			taxiStatuses.set(did, status);
 			stream.send({ type: "taxiStatus", did, status });
+			// A rider of the crowd gets in: no longer waiting at the pickup
+			crowd?.noteTaxiStatus(did, status);
 		},
 		// The taxi stops driving a ride that is over; the agent client would not tell it
 		onRideOver: (taskId, agent) =>
@@ -471,6 +473,8 @@ async function main(): Promise<void> {
 			},
 			{
 				onStats: (stats) => stream.send({ type: "crowd", crowd: stats }),
+				// The page draws the riders who wait at their pickups
+				onWaiting: (riders) => stream.send({ type: "crowdRiders", riders }),
 				onError: reportError,
 			},
 			(intervalMs) =>
