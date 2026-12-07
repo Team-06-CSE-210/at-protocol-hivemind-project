@@ -234,6 +234,131 @@ test("does not answer a refinement that names another agent, or whose respondBy 
 	assert.deepEqual(world.errors, []);
 });
 
+test("refuses a quick offer from a behavior that cannot make it precise", async (t) => {
+	const world = await harness({
+		behavior: {
+			onDispatch: async (dispatch) => {
+				const { payload } = rideOffer(dispatch.taskId, 180);
+				assert.ok(payload);
+				return { decision: "accept", payload, precision: "quick" };
+			},
+		},
+	});
+	t.after(() => world.router.stop());
+	await world.router.start();
+	await world.publish();
+	await eventually(() => assert.equal(world.errors.length, 1));
+	assert.match(String(world.errors[0]), /quick offer needs onRefine/);
+	assert.equal(world.sent.length, 0);
+});
+
+// A behavior that answers 180 s quickly and 240 s precisely, counting its refinements
+function twoStepBehavior(counter: { refined: number }) {
+	return {
+		onDispatch: async (dispatch: Dispatch): Promise<OfferAnswer> => {
+			const { payload } = rideOffer(dispatch.taskId, 180);
+			assert.ok(payload);
+			return { decision: "accept", payload, precision: "quick" };
+		},
+		onRefine: async (dispatch: Dispatch): Promise<OfferAnswer> => {
+			counter.refined++;
+			const { payload } = rideOffer(dispatch.taskId, 240);
+			assert.ok(payload);
+			return { decision: "accept", payload };
+		},
+	};
+}
+
+// The dispatch of the offer routing world, now asking taxi one for a precise offer until 34 s
+function askingTaxiOne(world: { dispatch: Dispatch }): Dispatch {
+	return {
+		...world.dispatch,
+		refine: {
+			agents: [TAXI_ONE],
+			respondBy: l.toDatetimeString(new Date(START.getTime() + 34_000)),
+		},
+	};
+}
+
+test("answers a refinement asked while the quick offer's write failed in the end", async (t) => {
+	const counter = { refined: 0 };
+	const world = await harness({
+		self: TAXI_ONE,
+		behavior: twoStepBehavior(counter),
+	});
+	t.after(() => world.router.stop());
+	// Every write of the quick offer reaches the intake but is reported as failed; the
+	// coordinator asks for the precise offer while the first is still running
+	let sawRefine = false;
+	world.dependencies.gateway = {
+		watchSpace: (space, onChange) =>
+			world.taxi.watchSpace(space, (change) => {
+				onChange(change);
+				sawRefine ||=
+					(change.record as Dispatch | undefined)?.refine !== undefined;
+			}),
+		deleteSpaceRecord: world.taxi.deleteSpaceRecord.bind(world.taxi),
+		putSpaceRecord: async (space, collection, rkey, record) => {
+			await world.taxi.putSpaceRecord(space, collection, rkey, record);
+			if ((record as unknown as AgentOffer).precision !== "quick") {
+				return;
+			}
+			if (!sawRefine) {
+				await world.publish(askingTaxiOne(world));
+				await eventually(() => assert.ok(sawRefine));
+			}
+			throw new Error("lost write acknowledgement");
+		},
+	};
+	await world.router.start();
+	await world.publish();
+	await eventually(() => assert.equal(world.errors.length, 1));
+	await world.router.settled();
+
+	// The write's failure is reported, and the precise offer was written all the same
+	assert.match(String(world.errors[0]), /lost write acknowledgement/);
+	assert.equal(counter.refined, 1);
+	assert.equal(world.sent.at(-1)?.precision, "precise");
+});
+
+test("writes a precise offer whose writes failed again on a later delivery, without asking twice", async (t) => {
+	const counter = { refined: 0 };
+	const world = await harness({
+		self: TAXI_ONE,
+		behavior: twoStepBehavior(counter),
+	});
+	t.after(() => world.router.stop());
+	let failPrecise = true;
+	world.dependencies.gateway = {
+		watchSpace: world.taxi.watchSpace.bind(world.taxi),
+		deleteSpaceRecord: world.taxi.deleteSpaceRecord.bind(world.taxi),
+		putSpaceRecord: async (space, collection, rkey, record) => {
+			if (
+				failPrecise &&
+				(record as unknown as AgentOffer).precision === "precise"
+			) {
+				throw new Error("offline");
+			}
+			await world.taxi.putSpaceRecord(space, collection, rkey, record);
+		},
+	};
+	await world.router.start();
+	await world.publish();
+	await eventually(() => assert.equal(world.sent.length, 1));
+	world.clock.advanceBy(31_000);
+	await world.publish(askingTaxiOne(world));
+	await eventually(() => assert.equal(world.errors.length, 1));
+	await world.router.settled();
+	assert.equal(world.sent.length, 1);
+
+	// The coordinator writes the dispatch again before the refinement's respondBy
+	failPrecise = false;
+	await world.publish(askingTaxiOne(world));
+	await eventually(() => assert.equal(world.sent.length, 2));
+	assert.equal(world.sent[1].precision, "precise");
+	assert.equal(counter.refined, 1);
+});
+
 test("routes a decline and withdraws it by deleting the offer", async (t) => {
 	const world = await harness({
 		behavior: {

@@ -32,7 +32,7 @@ export interface AgentBehavior {
 	 * Two-step offers (ADR-013): make a quick offer precise. Called when the coordinator names this
 	 * agent in the dispatch's refine list, for an accept the agent answered with precision quick;
 	 * the answer must be written before refine.respondBy. An agent without it answers precisely
-	 * in onDispatch, and is never asked.
+	 * in onDispatch, and is never asked: the SDK refuses its quick answers.
 	 */
 	onRefine?(dispatch: Dispatch): Promise<OfferAnswer>;
 	/** Carry out an assignment whose attestation has already been verified. Finish with completed or failed. */
