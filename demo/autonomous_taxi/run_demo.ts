@@ -10,6 +10,10 @@ import {
 	openProtocolLogFile,
 	type ProtocolLogFile,
 } from "../../core/coordinator/runtime/protocol_observer.js";
+import {
+	installNativeCrypto,
+	NATIVE_CRYPTO_NOTE,
+} from "../../core/protocol/communication/native_crypto.js";
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
 import type { Did } from "../../core/protocol/interfaces/internal/types.js";
 import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
@@ -106,6 +110,9 @@ const CROWD_VARIABLE = "HIVEMIND_DEMO_CROWD";
 
 // Set up the network and the event stream, then run the rides
 async function main(): Promise<void> {
+	if (installNativeCrypto()) {
+		console.log(NATIVE_CRYPTO_NOTE);
+	}
 	const config = DEFAULT_DEMO_CONFIG;
 	const headless = process.argv.includes("--headless");
 	const logFile = argumentAfter("--log") ?? config.protocolLogFile;

@@ -3,6 +3,13 @@
 // bluesky-social/atproto.
 // Settings and secrets come from the PDS_* environment variables (pds.env, docker-compose.yml).
 import { envToCfg, envToSecrets, PDS, readEnv } from "@atproto/pds";
+// P-256 through node:crypto (core/protocol/communication/native_crypto.ts, copied here by
+// Dockerfile.pds; Node 24 loads it as TypeScript); HIVEMIND_NATIVE_CRYPTO=0 in pds.env turns it off
+import { installNativeCrypto, NATIVE_CRYPTO_NOTE } from "./native_crypto.ts";
+
+if (installNativeCrypto()) {
+	console.log(NATIVE_CRYPTO_NOTE);
+}
 
 const env = readEnv();
 const pds = await PDS.create(envToCfg(env), envToSecrets(env));

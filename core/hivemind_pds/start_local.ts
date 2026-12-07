@@ -12,6 +12,10 @@ import {
 	LOCAL_IDENTITY_CONFIG,
 } from "../coordinator/config/identity_config.js";
 import { readSecrets } from "../coordinator/library/environment.js";
+import {
+	installNativeCrypto,
+	NATIVE_CRYPTO_NOTE,
+} from "../protocol/communication/native_crypto.js";
 import type { Did } from "../protocol/interfaces/internal/types.js";
 import { publishCoordinatorIdentity as publishEntries } from "./coordinator_identity.js";
 import { LOCAL_DEMO_HANDLE_DOMAIN, LOCAL_DEMO_PDS_PORT } from "./pds_config.js";
@@ -139,6 +143,9 @@ export function startLocalDemoPds(plcUrl: string, port: number) {
 }
 
 async function runFromCommandLine(): Promise<void> {
+	if (installNativeCrypto()) {
+		console.log(NATIVE_CRYPTO_NOTE);
+	}
 	// Only the demo's PDS, in a process of its own beside a running start_local.js
 	if (process.argv.includes("--demo-pds-only")) {
 		const { plcUrl } = LOCAL_IDENTITY_CONFIG;

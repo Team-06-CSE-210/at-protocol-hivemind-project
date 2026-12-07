@@ -108,7 +108,7 @@ sed -i "s/^PDS_JWT_SECRET=.*/PDS_JWT_SECRET=$(openssl rand -hex 16)/" pds.env
 sed -i "s/^PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=.*/PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=$(openssl ecparam --name secp256k1 --genkey --noout --outform DER | tail --bytes=+8 | head --bytes=32 | xxd --plain --cols 32)/" pds.env
 ```
 
-`PDS_HOSTNAME`, the port and the data folders are set by `docker-compose.yml`. `PDS_CRAWLERS` asks the Bluesky relay to crawl the PDS, which makes the demo's public records (profiles, feed declarations) visible there; empty it to keep them on this server.
+`PDS_HOSTNAME`, the port and the data folders are set by `docker-compose.yml`. `PDS_CRAWLERS` asks the Bluesky relay to crawl the PDS, which makes the demo's public records (profiles, feed declarations) visible there; empty it to keep them on this server. The PDS does its key exchanges and signature checks with Node's built-in crypto (`core/protocol/communication/native_crypto.ts`), 5 to 20 times faster than the JavaScript the PDS ships with; `HIVEMIND_NATIVE_CRYPTO=0` in `pds.env` turns that off.
 
 ## 4. The deployment's config
 

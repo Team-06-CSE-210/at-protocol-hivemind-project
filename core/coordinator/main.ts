@@ -15,6 +15,10 @@ import {
 } from "../protocol/communication/in_memory/at_gateway_localsim.js";
 import type { AtProtocolNetwork } from "../protocol/communication/in_memory/at_protocol_network.js";
 import {
+	installNativeCrypto,
+	NATIVE_CRYPTO_NOTE,
+} from "../protocol/communication/native_crypto.js";
+import {
 	PdsGateway,
 	PdsSpaceAuthority,
 } from "../protocol/communication/network/at_gateway_pds.js";
@@ -785,6 +789,9 @@ if (
 	process.argv[1] !== undefined &&
 	import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
+	if (installNativeCrypto()) {
+		console.log(NATIVE_CRYPTO_NOTE);
+	}
 	coordinatorConfigsFromArguments(process.argv.slice(2))
 		.then(main)
 		.catch((error) => {

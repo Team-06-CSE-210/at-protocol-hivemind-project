@@ -2,6 +2,10 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import path from "node:path";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
+import {
+	installNativeCrypto,
+	NATIVE_CRYPTO_NOTE,
+} from "../../core/protocol/communication/native_crypto.js";
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
 import { isEndPhase } from "../../core/protocol/interfaces/internal/task_phases.js";
 import type { Did } from "../../core/protocol/interfaces/internal/types.js";
@@ -115,6 +119,9 @@ function summary(values: number[]) {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 async function main(): Promise<void> {
+	if (installNativeCrypto()) {
+		console.error(NATIVE_CRYPTO_NOTE);
+	}
 	const config = { ...DEFAULT_DEMO_CONFIG, eventsPort: EVENTS_PORT };
 	const random = seededRandom(42);
 	const baseFleet = readJson<TaxiFleetConfig>(
