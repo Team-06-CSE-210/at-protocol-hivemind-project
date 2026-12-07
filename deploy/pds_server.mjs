@@ -6,6 +6,9 @@ import { envToCfg, envToSecrets, PDS, readEnv } from "@atproto/pds";
 // P-256 through node:crypto (core/protocol/communication/native_crypto.ts, copied here by
 // Dockerfile.pds; Node 24 loads it as TypeScript); HIVEMIND_NATIVE_CRYPTO=0 in pds.env turns it off
 import { installNativeCrypto, NATIVE_CRYPTO_NOTE } from "./native_crypto.ts";
+// Account databases kept open between requests (core/hivemind_pds/actor_db_pool.ts, copied here by
+// Dockerfile.pds); HIVEMIND_DB_POOL=0 in pds.env turns it off
+import { DB_POOL_NOTE, installActorDbPool } from "./actor_db_pool.ts";
 
 if (installNativeCrypto()) {
 	console.log(NATIVE_CRYPTO_NOTE);
@@ -13,6 +16,10 @@ if (installNativeCrypto()) {
 
 const env = readEnv();
 const pds = await PDS.create(envToCfg(env), envToSecrets(env));
+const pool = installActorDbPool(pds.ctx.actorStore);
+if (pool !== undefined) {
+	console.log(DB_POOL_NOTE);
+}
 
 // Caddy asks here before it gets a certificate on demand (Caddyfile): yes for the PDS itself and
 // for the handles of its accounts, no for anything else. The published PDS images serve this
@@ -49,6 +56,7 @@ await pds.start();
 console.log(`PDS listening on port ${env.port}`);
 
 process.on("SIGTERM", async () => {
+	await pool?.closeAll();
 	await pds.destroy();
 	process.exit(0);
 });
