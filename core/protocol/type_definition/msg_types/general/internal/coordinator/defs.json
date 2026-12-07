@@ -53,6 +53,42 @@
           "description": "Higher is better. Same scale as com.hivemind-network.coordinator.taskState#offerOption.score."
         }
       }
+    },
+    "roundCandidate": {
+      "type": "object",
+      "description": "One accepted offer in an assignment round (ADR-012): the agent that made it, and the values the ranking needs.",
+      "required": ["optionId", "agent", "values"],
+      "properties": {
+        "optionId": { "type": "string", "maxLength": 64 },
+        "agent": { "type": "string", "format": "did" },
+        "values": {
+          "type": "array",
+          "items": { "type": "ref", "ref": "#featureValue" },
+          "maxLength": 32
+        }
+      }
+    },
+    "roundTask": {
+      "type": "object",
+      "description": "A task whose collection has ended, with its candidates in its own ranked order, best first.",
+      "required": ["taskId", "candidates"],
+      "properties": {
+        "taskId": { "type": "string", "maxLength": 64 },
+        "candidates": {
+          "type": "array",
+          "items": { "type": "ref", "ref": "#roundCandidate" },
+          "maxLength": 1000
+        }
+      }
+    },
+    "roundAssignment": {
+      "type": "object",
+      "description": "Which offer of a task the round picked. Each agent appears at most once in a round's assignments.",
+      "required": ["taskId", "optionId"],
+      "properties": {
+        "taskId": { "type": "string", "maxLength": 64 },
+        "optionId": { "type": "string", "maxLength": 64 }
+      }
     }
   }
 }

@@ -43,6 +43,8 @@ export interface Zone {
 	operatorDids: string[];
 	// Private zones: whether the feed owner allows the rider to post requests into it
 	riderAllowed?: boolean;
+	// Whether the zone takes only rides that start and end in it (ADR-014)
+	coversWholeTask?: boolean;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -217,6 +219,12 @@ export interface Ride {
 	failureReason?: string;
 }
 
+// A new time scale and when it takes effect: at the next assignment round (ADR-012)
+export interface NextTimeScale {
+	timeScale: number;
+	at: string;
+}
+
 // The rider waits for a free taxi: after a request no taxi took (noOffers), the rider's app
 // requests the same ride again until a taxi takes it or offers come to choose from, no zone
 // covers the pickup, or the rider stops waiting (rider_app.ts, waitForTaxi)
@@ -352,6 +360,8 @@ export type DemoEvent =
 			steps: ProtocolStep[];
 			// Simulated seconds per real second
 			timeScale: number;
+			// A new time scale, waiting for the next assignment round
+			nextTimeScale?: NextTimeScale;
 			// Name of the route service, if any
 			routing?: string;
 			limits: CommandLimits;
@@ -371,7 +381,8 @@ export type DemoEvent =
 	| { type: "ride"; ride: Ride }
 	| { type: "coordinatorTask"; task: CoordinatorTask }
 	| { type: "step"; step: ProtocolStep }
-	| { type: "timeScale"; timeScale: number };
+	// The time scale now, and a new one that waits for the next assignment round, if any
+	| { type: "timeScale"; timeScale: number; next?: NextTimeScale };
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Commands

@@ -20,7 +20,12 @@
           "coverage": {
             "type": "union",
             "refs": ["com.hivemind-network.defs#geoCircle", "com.hivemind-network.defs#geoPolygon"],
-            "description": "A request is routed to this feed only if its routing points lie inside."
+            "description": "A request is routed to this feed only if its routing points lie inside (a ride: the pickup); with coversWholeTask, every place of the task must."
+          },
+          "coversWholeTask": {
+            "type": "boolean",
+            "default": false,
+            "description": "true: the feed takes only tasks whose every place lies inside its coverage (a ride: pickup and drop-off), e.g. a campus whose shuttles never leave it. false: only the routing points must lie inside."
           },
           "taskTypes": {
             "type": "array",

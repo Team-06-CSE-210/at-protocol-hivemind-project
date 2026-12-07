@@ -14,6 +14,7 @@ import type {
 	DemoCommand,
 	DemoEvent,
 	GeoPoint,
+	NextTimeScale,
 } from "../../demo/autonomous_taxi/demo_events";
 import { postCommand } from "../library/demo_commands";
 import { applyDemoEvent, EMPTY_DEMO_STATE } from "../library/demo_state";
@@ -163,6 +164,7 @@ export default function DemoView() {
 				routing={state.routing}
 				anomalies={state.anomalies}
 				timeScale={state.timeScale}
+				nextTimeScale={state.nextTimeScale}
 				timeScaleLimits={state.limits?.timeScale}
 				dark={dark}
 				onToggleDark={toggleDark}
@@ -311,6 +313,7 @@ function Header({
 	routing,
 	anomalies,
 	timeScale,
+	nextTimeScale,
 	timeScaleLimits,
 	dark,
 	onToggleDark,
@@ -320,21 +323,27 @@ function Header({
 	routing?: string;
 	anomalies: number;
 	timeScale: number;
+	// A new time scale the runner applies at the next assignment round
+	nextTimeScale?: NextTimeScale;
 	// What the runner takes; none before its first snapshot
 	timeScaleLimits?: Bounds;
 	dark: boolean;
 	onToggleDark(): void;
 	onTimeScale(timeScale: number): void;
 }) {
-	const [value, setValue] = useState(timeScale);
-	useEffect(() => setValue(timeScale), [timeScale]);
+	const [value, setValue] = useState(nextTimeScale?.timeScale ?? timeScale);
+	useEffect(
+		() => setValue(nextTimeScale?.timeScale ?? timeScale),
+		[timeScale, nextTimeScale],
+	);
+	useSecondTicker(nextTimeScale !== undefined);
 	// Send the value once it has stopped changing, however it changed (dragging, keys, a click on
 	// the track), so the header never shows a speed the runner did not get. The callback is read
 	// from a ref: the page re-renders on every taxi move, which would restart the wait
 	const onTimeScaleRef = useRef(onTimeScale);
 	onTimeScaleRef.current = onTimeScale;
 	useEffect(() => {
-		if (value === timeScale) {
+		if (value === (nextTimeScale?.timeScale ?? timeScale)) {
 			return;
 		}
 		const sending = setTimeout(
@@ -342,7 +351,7 @@ function Header({
 			TIME_SCALE_SETTLE_MS,
 		);
 		return () => clearTimeout(sending);
-	}, [value, timeScale]);
+	}, [value, timeScale, nextTimeScale]);
 	return (
 		<header className="app-header">
 			<div className="app-header__brand">
@@ -354,7 +363,20 @@ function Header({
 			<div className="app-header__controls">
 				<label className="slider-field slider-field--header">
 					<span>
-						Simulated time <strong>{value}× real time</strong>
+						Simulated time <strong>{timeScale}× real time</strong>
+						{/* A new speed starts with the next assignment round, so the offers of one
+						    round all count in the same simulated seconds */}
+						{nextTimeScale !== undefined && (
+							<>
+								, <strong>{nextTimeScale.timeScale}×</strong> from the next
+								assignment round in {secondsUntil(nextTimeScale.at)} s
+							</>
+						)}
+						{nextTimeScale === undefined && value !== timeScale && (
+							<>
+								, <strong>{value}×</strong> once let go
+							</>
+						)}
 					</span>
 					<input
 						type="range"
@@ -397,4 +419,21 @@ function Header({
 			</div>
 		</header>
 	);
+}
+
+// Whole seconds until a time, at least 0
+function secondsUntil(time: string): number {
+	return Math.max(0, Math.round((Date.parse(time) - Date.now()) / 1000));
+}
+
+// Render again every second while active, for a countdown
+function useSecondTicker(active: boolean): void {
+	const [, setTick] = useState(0);
+	useEffect(() => {
+		if (!active) {
+			return;
+		}
+		const timer = setInterval(() => setTick((tick) => tick + 1), 1000);
+		return () => clearInterval(timer);
+	}, [active]);
 }

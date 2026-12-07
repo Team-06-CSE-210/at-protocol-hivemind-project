@@ -13,10 +13,13 @@ import type { GeoPoint, Nsid } from "./types.js";
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 export interface RequestRouter {
-	// The feeds that accept the task type and whose coverage contains every routing point
+	// The feeds that accept the task type and whose coverage contains every routing point; a feed
+	// that covers whole tasks (coversWholeTask) must contain every service point too (ADR-014).
+	// Without service points, the routing points stand in for them
 	route(
 		taskType: Nsid,
 		routingPoints: GeoPoint[],
 		feeds: IndexedFeed[],
+		servicePoints?: GeoPoint[],
 	): Promise<IndexedFeed[]>;
 }

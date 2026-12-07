@@ -5,6 +5,7 @@ import {
 	DEFAULT_BILLING_CONFIG,
 } from "../../core/coordinator/config/billing_config.js";
 import { extraAssignmentFeeMinor } from "../../core/coordinator/library/billing_rules.js";
+import { nextRoundAt } from "../../core/coordinator/library/task_rules.js";
 import {
 	openProtocolLogFile,
 	type ProtocolLogFile,
@@ -530,7 +531,8 @@ async function main(): Promise<void> {
 		return;
 	}
 
-	// 4. With the page: rides on its command
+	// 4. With the page: rides on its command; changes that wait for the next round, by key
+	const scheduled = new Map<string, ReturnType<typeof setTimeout>>();
 	const context = {
 		world,
 		stream,
@@ -553,6 +555,24 @@ async function main(): Promise<void> {
 				.then(report)
 				.then(suggestRoadside)
 				.catch((error) => console.error("The ride failed:", error));
+		},
+		// The coordinator's rounds run at the multiples of the interval since 1970 (ADR-012)
+		nextRoundAt: () =>
+			config.assignmentIntervalMs > 0
+				? nextRoundAt(new Date(), config.assignmentIntervalMs)
+				: new Date(),
+		schedule: (key: string, at: Date, run: () => void) => {
+			clearTimeout(scheduled.get(key));
+			scheduled.set(
+				key,
+				setTimeout(
+					() => {
+						scheduled.delete(key);
+						run();
+					},
+					Math.max(0, at.getTime() - Date.now()),
+				),
+			);
 		},
 	};
 	stream.listen(
@@ -580,6 +600,7 @@ function zoneOf(feed: DemoFeed, world: DemoNetwork): Zone {
 		access,
 		ownerName: feed.ownerName,
 		answerWindowMs: declaration.answerWindowMs,
+		...(declaration.coversWholeTask === true ? { coversWholeTask: true } : {}),
 		operatorDids: world.operators
 			.filter(({ feeds }) => feeds.includes(feed.uri))
 			.map(({ did }) => did),

@@ -33,6 +33,7 @@ import {
 	fakeMatching,
 	fakeRouter,
 	fakeSigner,
+	NO_ROUNDS_TASKS_CONFIG,
 	OPERATOR,
 	RIDER,
 	registration,
@@ -81,7 +82,7 @@ async function startHarness(
 				reportError?.(error);
 			},
 		},
-		DEFAULT_TASKS_CONFIG,
+		NO_ROUNDS_TASKS_CONFIG,
 	);
 	await runner.start();
 	return { stores, spaces, clock, runner, errors };
@@ -179,6 +180,7 @@ describe("task runner: weighted ranking", () => {
 
 	test("a ranking that throws ends the task as failed instead of leaving it collecting", async (context) => {
 		const failingMatching: MatchingEngine = {
+			...fakeMatching,
 			rank: async () => {
 				throw new RankingInputError(
 					"Scoring criteria must have positive total weight",
@@ -208,6 +210,7 @@ describe("task runner: weighted ranking", () => {
 		const rankingError = new RankingInputError("Invalid scoring criteria");
 		const reportingError = new Error("Could not report ranking error");
 		const failingMatching: MatchingEngine = {
+			...fakeMatching,
 			rank: async () => {
 				throw rankingError;
 			},
@@ -238,6 +241,7 @@ describe("task runner: weighted ranking", () => {
 		const rankingError = new RankingInputError("Invalid scoring criteria");
 		const storageError = new Error("database offline");
 		const failingMatching: MatchingEngine = {
+			...fakeMatching,
 			rank: async () => {
 				throw rankingError;
 			},

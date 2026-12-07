@@ -50,7 +50,8 @@ export const MESSAGE_TYPES: MessageType[] = [
 		where: "Feed space of each matched zone",
 		readers:
 			"Taxis that follow the zone (only allowlisted ones for a private zone)",
-		purpose: "Calls for offers. One per matched zone, deleted once assigned.",
+		purpose:
+			"Calls for offers. One per matched zone, deleted once assigned. Written again with refine when the coordinator asks the taxis of the best quick estimates for precise offers.",
 		privacy:
 			"Carries a coarsened pickup and drop-off (about ±400 m) and no requester, so taxis can price the ride without learning who asked.",
 	},
@@ -60,7 +61,7 @@ export const MESSAGE_TYPES: MessageType[] = [
 		where: "Offer intake space",
 		readers: "Only the coordinator",
 		purpose:
-			"Accept with pickup ETA, price and vehicle, or decline with a reason.",
+			"Accept with pickup ETA, price and vehicle, or decline with a reason. First a quick estimate in straight lines; a taxi asked for a precise offer writes it again along the roads.",
 		privacy: "Neither the rider nor competing operators can read it.",
 	},
 	{

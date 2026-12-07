@@ -167,8 +167,17 @@ function describeRecord(
 			return action === "update" ? undefined : "published its agent profile";
 		case REQUEST:
 			return describeRequest(record);
-		case DISPATCH:
+		case DISPATCH: {
+			// Two-step offers (ADR-013): the dispatch is written again with the agents asked
+			const dispatch = hivemind.coordinator.dispatch.main.safeParse(record);
+			const asked = dispatch.success
+				? dispatch.value.refine?.agents
+				: undefined;
+			if (asked !== undefined) {
+				return `asked ${asked.map((agent) => names.nameOf(agent)).join(", ")} for a precise offer in ${zone ?? "a zone"}`;
+			}
 			return `called for offers in ${zone ?? "a zone"}, with the pickup coarsened`;
+		}
 		case OFFER:
 			return describeOffer(record);
 		case TASK_STATE: {
@@ -221,16 +230,18 @@ function describeOffer(record: unknown): string {
 	if (!offer.success) {
 		return "answered";
 	}
-	const { decision, declineReason, payload } = offer.value;
+	const { decision, declineReason, payload, precision } = offer.value;
 	if (decision !== "accept") {
 		return `declined (${declineReason ?? "no reason"})`;
 	}
+	// Two-step offers: a quick estimate first, a precise offer when asked
+	const kind = precision === "quick" ? "a quick estimate" : "an offer";
 	const terms = hivemind.mobility.ride.offer.safeParse(payload);
 	if (!terms.success) {
-		return "offered";
+		return `sent ${kind}`;
 	}
 	const { pickupEtaSeconds, price } = terms.value;
 	const minutes = Math.round(pickupEtaSeconds / SECONDS_PER_MINUTE);
 	const amount = (price.amountMinor / MINOR_UNITS_PER_UNIT).toFixed(2);
-	return `offered: pickup in ${minutes} min, ${amount} ${price.currency}`;
+	return `sent ${kind}: pickup in ${minutes} min, ${amount} ${price.currency}`;
 }

@@ -3,6 +3,7 @@ import type {
 	CommandLimits,
 	CoordinatorTask,
 	DemoEvent,
+	NextTimeScale,
 	Operator,
 	ProtocolStep,
 	Ride,
@@ -36,6 +37,8 @@ export interface DemoState {
 	// Anomalies on the protocol: in the snapshot's steps, and every one since
 	anomalies: number;
 	timeScale: number;
+	// A new time scale, waiting for the next assignment round
+	nextTimeScale?: NextTimeScale;
 	routing?: string;
 	// What the runner's commands may ask for; none until its first snapshot
 	limits?: CommandLimits;
@@ -76,6 +79,7 @@ export function applyDemoEvent(
 				steps,
 				anomalies: event.steps.filter(({ kind }) => kind === "anomaly").length,
 				timeScale: event.timeScale,
+				nextTimeScale: event.nextTimeScale,
 				routing: event.routing,
 				limits: event.limits,
 			};
@@ -120,7 +124,11 @@ export function applyDemoEvent(
 				anomalies: state.anomalies + (event.step.kind === "anomaly" ? 1 : 0),
 			};
 		case "timeScale":
-			return { ...state, timeScale: event.timeScale };
+			return {
+				...state,
+				timeScale: event.timeScale,
+				nextTimeScale: event.next,
+			};
 		// An event this page does not know, from a newer runner
 		default:
 			return state;

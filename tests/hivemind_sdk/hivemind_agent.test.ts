@@ -8,7 +8,6 @@ import {
 	type UnsignedAssignment,
 } from "../../core/coordinator/authentication/attestation_signer.js";
 import { DEFAULT_BILLING_CONFIG } from "../../core/coordinator/config/billing_config.js";
-import { DEFAULT_TASKS_CONFIG } from "../../core/coordinator/config/tasks_config.js";
 import { BillingRuntime } from "../../core/coordinator/runtime/billing.js";
 import { TaskRunner } from "../../core/coordinator/runtime/task_runner.js";
 import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
@@ -22,6 +21,7 @@ import type {
 	AgentOffer,
 	Assignment,
 	AtUri,
+	Dispatch,
 	TaskId,
 	TypedObject,
 } from "../../core/protocol/interfaces/internal/types.js";
@@ -49,6 +49,7 @@ import {
 	fakeMatching,
 	fakeRouter,
 	feedDeclaration,
+	NO_ROUNDS_TASKS_CONFIG,
 	OPERATOR,
 	PRIVATE_FEED,
 	RIDER,
@@ -129,6 +130,108 @@ test("replays an existing dispatch, writes a validated offer, and ignores repeat
 		world.taxi.watchSpace(world.intake, () => {}),
 		SpaceAccessDeniedError,
 	);
+});
+
+test("makes a quick accept precise when a dispatch's refine names the agent, once, under the same key", async (t) => {
+	let refined = 0;
+	const world = await harness({
+		self: TAXI_ONE,
+		// Methods that read their own object, as a class's would: onRefine is called on it
+		behavior: {
+			preciseSeconds: 240,
+			async onDispatch(dispatch: Dispatch): Promise<OfferAnswer> {
+				const { payload } = rideOffer(dispatch.taskId, 180);
+				assert.ok(payload);
+				return { decision: "accept", payload, precision: "quick" };
+			},
+			async onRefine(dispatch: Dispatch): Promise<OfferAnswer> {
+				refined++;
+				const { payload } = rideOffer(dispatch.taskId, this.preciseSeconds);
+				assert.ok(payload);
+				return { decision: "accept", payload };
+			},
+		} as AgentOfferRouterDependencies["behavior"] & { preciseSeconds: number },
+	});
+	t.after(() => world.router.stop());
+	const received: { rkey: string; offer: AgentOffer }[] = [];
+	const stop = await world.spaces.watchOfferIntake((change) => {
+		received.push({
+			rkey: change.rkey,
+			offer: hivemind.agent.offer.main.parse(change.record),
+		});
+	});
+	t.after(stop);
+	await world.router.start();
+	await world.publish();
+	await eventually(() => assert.equal(received.length, 1));
+	assert.equal(received[0].offer.precision, "quick");
+
+	// Past the quick offers' respondBy, the coordinator asks taxi two and taxi one
+	world.clock.advanceBy(31_000);
+	const asking: Dispatch = {
+		...world.dispatch,
+		refine: {
+			agents: [TAXI_TWO, TAXI_ONE],
+			respondBy: l.toDatetimeString(new Date(START.getTime() + 34_000)),
+		},
+	};
+	await world.publish(asking);
+	await eventually(() => assert.equal(received.length, 2));
+	assert.equal(received[1].rkey, received[0].rkey);
+	assert.equal(received[1].offer.precision, "precise");
+	assert.equal(
+		(received[1].offer.payload as { pickupEtaSeconds?: number })
+			.pickupEtaSeconds,
+		240,
+	);
+
+	// Asked again, it does not answer twice
+	await world.publish(asking);
+	await world.router.settled();
+	assert.equal(refined, 1);
+	assert.deepEqual(world.errors, []);
+});
+
+test("does not answer a refinement that names another agent, or whose respondBy has passed", async (t) => {
+	let refined = 0;
+	const world = await harness({
+		self: TAXI_ONE,
+		behavior: {
+			onDispatch: async (dispatch) => {
+				const { payload } = rideOffer(dispatch.taskId, 180);
+				assert.ok(payload);
+				return { decision: "accept", payload, precision: "quick" };
+			},
+			onRefine: async () => {
+				refined++;
+				return { decision: "decline", declineReason: "other" };
+			},
+		},
+	});
+	t.after(() => world.router.stop());
+	await world.router.start();
+	await world.publish();
+	await eventually(() => assert.equal(world.sent.length, 1));
+
+	await world.publish({
+		...world.dispatch,
+		refine: {
+			agents: [TAXI_TWO],
+			respondBy: l.toDatetimeString(new Date(START.getTime() + 34_000)),
+		},
+	});
+	world.clock.advanceBy(40_000);
+	await world.publish({
+		...world.dispatch,
+		refine: {
+			agents: [TAXI_ONE],
+			respondBy: l.toDatetimeString(new Date(START.getTime() + 34_000)),
+		},
+	});
+	await world.router.settled();
+	assert.equal(refined, 0);
+	assert.equal(world.sent.length, 1);
+	assert.deepEqual(world.errors, []);
 });
 
 test("routes a decline and withdraws it by deleting the offer", async (t) => {
@@ -1673,7 +1776,7 @@ test("HivemindAgent carries a won ride through the coordinator until completed e
 				errors.push(error);
 			},
 		},
-		DEFAULT_TASKS_CONFIG,
+		NO_ROUNDS_TASKS_CONFIG,
 	);
 	const statuses: string[] = [];
 	// The agent as an operator runs it: router and assignment runner wired by HivemindAgent

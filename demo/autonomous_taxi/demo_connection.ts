@@ -111,6 +111,10 @@ export async function connectInMemory(
 		{ onError: hooks.onError, onProtocolLog: hooks.onProtocolLog },
 		{
 			...DEFAULT_COORDINATOR_CONFIGS,
+			tasks: {
+				...DEFAULT_COORDINATOR_CONFIGS.tasks,
+				assignmentIntervalMs: config.assignmentIntervalMs,
+			},
 			observer: {
 				...DEFAULT_COORDINATOR_CONFIGS.observer,
 				includeRecords: true,
