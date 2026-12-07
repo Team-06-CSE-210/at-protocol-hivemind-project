@@ -1,147 +1,452 @@
 "use client";
 
 import "leaflet/dist/leaflet.css";
-import { latLng, latLngBounds } from "leaflet";
-import { useEffect, useRef } from "react";
+import {
+	divIcon,
+	type LatLngBoundsExpression,
+	type LatLngExpression,
+	type Map as LeafletMap,
+	type Marker as LeafletMarker,
+	latLng,
+	latLngBounds,
+	type Renderer,
+	svg,
+} from "leaflet";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	Circle,
 	CircleMarker,
 	MapContainer,
+	Marker,
 	Polygon,
 	Polyline,
 	TileLayer,
 	Tooltip,
 	useMap,
+	useMapEvents,
 } from "react-leaflet";
 import type {
+	CoordinatorTask,
 	Coverage,
 	GeoPoint,
 	Ride,
 	Taxi,
+	TaxiStatus,
 	Zone,
 } from "../../demo/autonomous_taxi/demo_events";
+import {
+	colorOf,
+	type DemoState,
+	placesLocked,
+	rideUnderWay,
+} from "../library/demo_state";
+import { E7, METERS_PER_DEGREE } from "../library/geo_points";
 import type { ViewConfig } from "../view_config";
 
-// The Leaflet map: zones (feed coverage), the taxis, and the rider's pickup and destination.
-// Leaflet needs the browser, so demo_view.tsx loads this file on the client only.
+// The Leaflet map: zones (feed coverage), the taxis in their operators' colours, and the rider's
+// pickup and drop-off. Before a ride both pins can be dragged; a click on the map itself moves
+// nothing. A place off the road gets a roadside point, where the taxi stops and its course begins
+// or ends. A place picked in the Ride tab comes into view.
+// While the coordinator collects offers, a line goes from the pickup to every taxi that got the
+// call: marching dashes until it answers, solid magenta for an offer, grey dots for a decline. A
+// click on a taxi shows it in the Operators tab. Leaflet needs the browser, so
+// demo_view.tsx loads this file on the client only.
+//
+// The page updates many times a second. A shape that did not move must reach Leaflet with the
+// very same coordinates array as before (toLatLng, lineOf): react-leaflet then leaves it alone.
+// Handed a new array, Leaflet draws the shape again, and while the map zooms that puts it out of
+// step with the base map until the zoom ends. A moving taxi, its course and the lines to it do
+// get new coordinates, so from the start to the end of a zoom the map is not updated at all
+// (DemoMap): the taxis stand still for that moment and then show where they are.
 // Used by: components/demo_view.tsx
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Constants
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// Coordinates are degrees times 10^7 (com.hivemind-network.defs#geoPoint)
-const E7 = 10_000_000;
-
-// Chart colours of the first demo: ink for zones, magenta for the rider and the serving taxi
-export const MAP_COLORS = {
+// Chart colours of the first demo: ink for feeds, magenta for the request and the serving taxi,
+// offer: the dashed halo around a taxi with an offer out; ring: around a free taxi. By day, and lighter by night,
+// when the base map is dark (globals.css)
+interface MapColors {
+	ink: string;
+	inkSoft: string;
+	magenta: string;
+	offer: string;
+	ring: string;
+}
+const DAY_COLORS: MapColors = {
 	ink: "#142630",
 	inkSoft: "#546872",
 	magenta: "#B0186E",
-	taxi: "#F2B705",
-	destination: "#142630",
+	offer: "#142630",
+	ring: "#FFFFFF",
+};
+const NIGHT_COLORS: MapColors = {
+	ink: "#E3EBEF",
+	inkSoft: "#A9B9C1",
+	magenta: "#F062B0",
+	offer: "#FFFFFF",
+	ring: "#10181D",
 };
 
 // Public feeds as dashed lines, private feeds as dotted "restricted area" lines
 const ZONE_DASH = { public: "7 6", private: "1 6" };
 
-// Space around the zones when the map zooms to them, in pixels
-const FIT_PADDING_PIXELS = 40;
+// The ring around a taxi: thin for a free taxi, solid magenta on the ride
+function ringOf(status: TaxiStatus, colors: MapColors) {
+	return status === "idle" || status === "offered"
+		? { color: colors.ring, weight: 2 }
+		: { color: colors.magenta, weight: 3 };
+}
+// A taxi with an offer out: a thin halo of few dashes, apart from the taxi, so it does not read
+// as the solid ring of a taxi on the ride
+const OFFER_HALO = { radius: 15, weight: 2, dashArray: "4 6" };
 
 // The serving taxi's course: solid along the roads, dashed where it is a straight line
-const ROAD_COURSE = { color: MAP_COLORS.magenta, weight: 4, opacity: 0.85 };
-const STRAIGHT_COURSE = {
-	color: MAP_COLORS.magenta,
-	weight: 3,
-	dashArray: "6 6",
+const ROAD_COURSE = { weight: 4, opacity: 0.85 };
+const STRAIGHT_COURSE = { weight: 3, dashArray: "6 6" };
+// A call for offers, from the pickup to a taxi: still open (marching dashes, globals.css),
+// answered with an offer, or declined
+const CALL_PENDING = {
+	weight: 2,
+	dashArray: "4 6",
+	opacity: 0.8,
+	className: "fanout-pending",
+};
+const CALL_OFFERED = { weight: 2.5, opacity: 0.9 };
+const CALL_DECLINED = {
+	color: "#8A979C",
+	weight: 1.5,
+	dashArray: "1 6",
+	lineCap: "round" as const,
 };
 
+// The rider at the pickup (a magenta ring) and the destination (a cross-hair), as on the first demo
+const PICKUP_ICON = divIcon({
+	className: "",
+	html: '<span class="rider-marker"></span>',
+	iconSize: [26, 26],
+	iconAnchor: [13, 13],
+});
+const DROPOFF_ICON = divIcon({
+	className: "",
+	html: '<span class="destination-marker"></span>',
+	iconSize: [22, 22],
+	iconAnchor: [11, 11],
+});
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Map
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-interface DemoMapProps {
-	zones: Zone[];
-	taxis: Taxi[];
-	ride?: Ride;
-	config: ViewConfig;
+// A pickup or a destination on the map: where the rider set it, and the roadside point the
+// taxi stops at when that lies off the road
+interface Stop {
+	pin: GeoPoint;
+	roadside?: GeoPoint;
+}
+interface Stops {
+	pickup: Stop;
+	dropoff: Stop;
 }
 
-export default function DemoMap({ zones, taxis, ride, config }: DemoMapProps) {
+// A ride's stop: the request carries the roadside point when the rider's own place lies off the
+// road, and the place itself otherwise
+function stopOf(riderPlace: GeoPoint | undefined, requested: GeoPoint): Stop {
+	return riderPlace === undefined
+		? { pin: requested }
+		: { pin: riderPlace, roadside: requested };
+}
+
+interface DemoMapProps {
+	state: DemoState;
+	// What the coordinator does with the current ride's task
+	task?: CoordinatorTask;
+	focusedZone?: string;
+	config: ViewConfig;
+	// Night mode: the dark base map, and lighter lines on it
+	dark: boolean;
+	// The taxi pointed out; a new token flies to it again
+	focusedTaxi?: { did: string; token: number };
+	// The pickup or the destination picked in the Ride tab; a new token flies to it again
+	focusedPlace?: { point: GeoPoint; token: number };
+	// A click on a taxi: show what is known about it
+	onSelectTaxi(did: string): void;
+	onPickup(point: GeoPoint): void;
+	onDropoff(point: GeoPoint): void;
+}
+
+// The map as the page uses it: while the map zooms (the wheel, or a flight to a taxi, a feed or
+// a place) it is not rendered again, and once more with the newest state when the zoom ends
+export default function DemoMap(props: DemoMapProps) {
+	const held = useRef(false);
+	const [, setTick] = useState(0);
+	const onZoom = useCallback((zooming: boolean) => {
+		const wasHeld = held.current;
+		held.current = zooming;
+		if (wasHeld && !zooming) {
+			setTick((tick) => tick + 1);
+		}
+	}, []);
+	return <HeldMap {...props} held={held} onZoom={onZoom} />;
+}
+
+interface HeldMapProps extends DemoMapProps {
+	// True from the start to the end of a zoom
+	held: { current: boolean };
+	onZoom(zooming: boolean): void;
+}
+
+const HeldMap = memo(PlainMap, (_, next) => next.held.current);
+
+function PlainMap({
+	state,
+	task,
+	focusedZone,
+	config,
+	dark,
+	focusedTaxi,
+	focusedPlace,
+	onSelectTaxi,
+	onPickup,
+	onDropoff,
+	onZoom,
+}: HeldMapProps) {
+	const { zones, taxis, ride, riderPlaces } = state;
+	// The layer all shapes are drawn on, kept at hand for ShapesInFlight
+	const shapes = useMemo(() => svg(), []);
+	const underWay = rideUnderWay(ride);
+	// The pins cannot be dragged while the places are fixed
+	const fixed = placesLocked(state);
+	const colors = dark ? NIGHT_COLORS : DAY_COLORS;
+	const suspended = new Set(
+		state.operators
+			.filter(({ status }) => status !== "active")
+			.map(({ did }) => did),
+	);
+	// Where the rider set the pickup and the destination (pin), and where the taxi stops for
+	// each when that lies off the road (roadside): the ride's own while it runs, the next
+	// ride's otherwise
+	const places: Stops | undefined =
+		underWay && ride !== undefined
+			? {
+					pickup: stopOf(ride.riderPickup, ride.pickup),
+					dropoff: stopOf(ride.riderDropoff, ride.dropoff),
+				}
+			: riderPlaces === undefined
+				? undefined
+				: {
+						pickup: {
+							pin: riderPlaces.pickup,
+							roadside: riderPlaces.pickupRoadside,
+						},
+						dropoff: {
+							pin: riderPlaces.dropoff,
+							roadside: riderPlaces.dropoffRoadside,
+						},
+					};
+	// Larger zones first, so smaller ones lie on top and stay easy to point at
+	const byArea = useMemo(
+		() => [...zones].sort((a, b) => areaOf(b.coverage) - areaOf(a.coverage)),
+		[zones],
+	);
+	const matched = new Set(task?.dispatchedZones ?? []);
+	// The operators whose taxis got the call for offers: those on a feed the request went to
+	const called = new Set(
+		zones
+			.filter(({ uri }) => matched.has(uri))
+			.flatMap(({ operatorDids }) => operatorDids),
+	);
+	const collecting =
+		ride?.phase === undefined ||
+		ride.phase === "collecting" ||
+		ride.phase === "awaitingSelection";
+
 	return (
-		<MapContainer
-			center={[...config.initialCenter]}
-			zoom={config.initialZoom}
-			className="demo-map"
-		>
-			<TileLayer url={config.tileUrl} attribution={config.tileAttribution} />
-			<FitToScene zones={zones} taxis={taxis} />
+		<>
+			<MapContainer
+				center={[...config.initialCenter]}
+				zoom={config.initialZoom}
+				className="demo-map"
+				renderer={shapes}
+			>
+				{/* Remounted with the mode: Leaflet reads a layer's attribution when it is added */}
+				{dark ? (
+					<>
+						<TileLayer
+							key="night"
+							url={config.nightTileUrl}
+							attribution={config.nightTileAttribution}
+							maxNativeZoom={config.nightMaxNativeZoom}
+						/>
+						<TileLayer
+							key="night-labels"
+							url={config.nightLabelsUrl}
+							maxNativeZoom={config.nightMaxNativeZoom}
+						/>
+					</>
+				) : (
+					<TileLayer
+						key="day"
+						url={config.tileUrl}
+						attribution={config.tileAttribution}
+					/>
+				)}
+				<FlyTo
+					point={taxis.find(({ did }) => did === focusedTaxi?.did)?.position}
+					token={focusedTaxi?.token}
+					zoom={config.taxiFocusZoom}
+				/>
+				<FlyTo
+					point={focusedPlace?.point}
+					token={focusedPlace?.token}
+					zoom={config.placeFocusZoom}
+				/>
+				<ShapesInFlight shapes={shapes} />
+				<ZoomWatch onZoom={onZoom} />
+				<FitToScene zones={zones} taxis={taxis} config={config} />
+				<FitToZone
+					zone={zones.find(({ uri }) => uri === focusedZone)}
+					paddingPixels={config.fitPaddingPixels}
+				/>
 
-			{zones.map((zone) => (
-				<ZoneShape key={zone.uri} zone={zone} />
-			))}
+				{byArea.map((zone) => (
+					<ZoneShape
+						colors={colors}
+						key={zone.uri}
+						zone={zone}
+						matched={matched.has(zone.uri)}
+						focused={zone.uri === focusedZone}
+					/>
+				))}
 
-			{ride && (
-				<>
-					<CircleMarker
-						center={toLatLng(ride.pickup)}
-						radius={8}
-						pathOptions={{ color: MAP_COLORS.magenta, weight: 3 }}
-					>
-						<Tooltip>Pickup</Tooltip>
-					</CircleMarker>
-					<CircleMarker
-						center={toLatLng(ride.dropoff)}
-						radius={8}
-						pathOptions={{
-							color: MAP_COLORS.destination,
-							fillColor: MAP_COLORS.destination,
-							fillOpacity: 0.6,
-						}}
-					>
-						<Tooltip>Destination</Tooltip>
-					</CircleMarker>
-				</>
-			)}
+				{underWay && collecting && places !== undefined && (
+					<CallsForOffers
+						pickup={places.pickup.roadside ?? places.pickup.pin}
+						taxis={taxis.filter(
+							({ operatorDid }) =>
+								called.has(operatorDid) && !suspended.has(operatorDid),
+						)}
+						task={task}
+						colors={colors}
+					/>
+				)}
 
-			<Course ride={ride} taxis={taxis} />
+				<Course ride={ride} taxis={taxis} color={colors.magenta} />
+				<PointedOut
+					taxi={taxis.find(({ did }) => did === focusedTaxi?.did)}
+					color={colors.magenta}
+				/>
 
-			{taxis.map((taxi) => {
-				const serving = taxi.did === ride?.assignedAgent;
-				return (
-					<CircleMarker
-						key={taxi.did}
-						center={toLatLng(taxi.position)}
-						radius={serving ? 10 : 8}
-						pathOptions={{
-							color: serving ? MAP_COLORS.magenta : "#FFFFFF",
-							weight: serving ? 3 : 2,
-							fillColor: MAP_COLORS.taxi,
-							fillOpacity: 1,
-						}}
-					>
-						<Tooltip>
-							{taxi.displayName} ({taxi.operatorName})
-						</Tooltip>
-					</CircleMarker>
-				);
-			})}
-		</MapContainer>
+				{taxis
+					.filter(({ status }) => status === "offered")
+					.map((taxi) => (
+						<CircleMarker
+							key={`${taxi.did}-offer`}
+							center={toLatLng(taxi.position)}
+							radius={OFFER_HALO.radius}
+							interactive={false}
+							pathOptions={{
+								color: colors.offer,
+								weight: OFFER_HALO.weight,
+								dashArray: OFFER_HALO.dashArray,
+								fill: false,
+							}}
+						/>
+					))}
+
+				{taxis.map((taxi) => {
+					const ring = ringOf(taxi.status, colors);
+					// A taxi of an operator that is not active reads no feed: faded
+					const off = suspended.has(taxi.operatorDid);
+					return (
+						<CircleMarker
+							key={taxi.did}
+							center={toLatLng(taxi.position)}
+							radius={taxi.status === "idle" ? 8 : 10}
+							pathOptions={{
+								color: ring.color,
+								weight: ring.weight,
+								fillColor: colorOf(state, taxi),
+								fillOpacity: off ? 0.3 : 1,
+								opacity: off ? 0.4 : 1,
+							}}
+							eventHandlers={{ click: () => onSelectTaxi(taxi.did) }}
+						>
+							<Tooltip>
+								{taxi.displayName} ({taxi.operatorName}):{" "}
+								{off ? "operator suspended" : taxi.status}
+							</Tooltip>
+						</CircleMarker>
+					);
+				})}
+
+				{places !== undefined && (
+					<>
+						<Roadside
+							stop={places.pickup}
+							label="Pickup at the roadside"
+							color={colors.magenta}
+						/>
+						<Roadside
+							stop={places.dropoff}
+							label="Drop-off at the roadside"
+							color={colors.ink}
+						/>
+						<DraggablePin
+							point={places.pickup.pin}
+							icon={PICKUP_ICON}
+							label="Rider (pickup)"
+							draggable={!fixed}
+							onMove={onPickup}
+						/>
+						<DraggablePin
+							point={places.dropoff.pin}
+							icon={DROPOFF_ICON}
+							label="Destination"
+							draggable={!fixed}
+							onMove={onDropoff}
+						/>
+					</>
+				)}
+			</MapContainer>
+			<Legend colors={colors} />
+		</>
 	);
 }
 
-// One zone: its coverage as a circle or polygon, named in a tooltip
-function ZoneShape({ zone }: { zone: Zone }) {
+// One zone: its coverage as a circle or polygon, named in a tooltip. A zone the current request
+// went to is outlined in magenta; the zone the Spaces tab points out is filled
+function ZoneShape({
+	zone,
+	colors,
+	matched,
+	focused,
+}: {
+	zone: Zone;
+	colors: MapColors;
+	matched: boolean;
+	focused: boolean;
+}) {
+	const isPrivate = zone.access === "private";
+	// Always a boundary line, never a solid shape: dashed or dotted by access, magenta when the
+	// request went there, heavier when pointed out. Zones nest, so only the one pointed out is
+	// filled; the others take no clicks inside
 	const pathOptions = {
-		color: MAP_COLORS.inkSoft,
-		weight: 1.5,
+		color: matched ? colors.magenta : isPrivate ? colors.ink : colors.inkSoft,
+		weight: focused ? 3 : matched || isPrivate ? 2 : 1.25,
 		dashArray: ZONE_DASH[zone.access],
-		fillColor: MAP_COLORS.ink,
-		fillOpacity: 0.04,
+		lineCap: "round" as const,
+		fill: focused,
+		fillColor: matched ? colors.magenta : colors.ink,
+		fillOpacity: 0.06,
 	};
 	const tooltip = (
-		<Tooltip sticky>
-			{zone.displayName}: {zone.access} zone
+		<Tooltip sticky direction="top" offset={[0, -6]} className="chart-tooltip">
+			<strong>{zone.displayName}</strong>
+			<br />
+			{isPrivate ? "Private feed" : "Public feed"} of {zone.ownerName}
+			<br />
+			Taxis answer within {(zone.answerWindowMs / 1000).toFixed(1)} s
 		</Tooltip>
 	);
 	const { coverage } = zone;
@@ -157,20 +462,205 @@ function ZoneShape({ zone }: { zone: Zone }) {
 		);
 	}
 	return (
-		<Polygon
-			positions={coverage.points.map(toLatLng)}
-			pathOptions={pathOptions}
-		>
+		<Polygon positions={lineOf(coverage.points)} pathOptions={pathOptions}>
 			{tooltip}
 		</Polygon>
 	);
+}
+
+// Where the taxi stops for a place that lies off the road: a small ring at the roadside, joined
+// to the rider's pin by the dotted way on foot
+function Roadside({
+	stop,
+	label,
+	color,
+}: {
+	stop: Stop;
+	label: string;
+	color: string;
+}) {
+	const { pin, roadside } = stop;
+	// The same line until one of its ends moves
+	const onFoot = useMemo(
+		() =>
+			roadside === undefined ? undefined : [toLatLng(pin), toLatLng(roadside)],
+		[pin, roadside],
+	);
+	if (stop.roadside === undefined || onFoot === undefined) {
+		return null;
+	}
+	return (
+		<>
+			<Polyline
+				positions={onFoot}
+				pathOptions={{ color, weight: 2, dashArray: "1 5", lineCap: "round" }}
+				interactive={false}
+			/>
+			<CircleMarker
+				center={toLatLng(stop.roadside)}
+				radius={6}
+				pathOptions={{ color, weight: 3, fillColor: "#FFFFFF", fillOpacity: 1 }}
+			>
+				<Tooltip className="chart-tooltip">{label}</Tooltip>
+			</CircleMarker>
+		</>
+	);
+}
+
+// A pickup or drop-off pin; dragged before a ride, it moves the place for the next ride
+function DraggablePin({
+	point,
+	icon,
+	label,
+	draggable,
+	onMove,
+}: {
+	point: GeoPoint;
+	icon: ReturnType<typeof divIcon>;
+	label: string;
+	draggable: boolean;
+	onMove(point: GeoPoint): void;
+}) {
+	const markerRef = useRef<LeafletMarker>(null);
+	return (
+		<Marker
+			ref={markerRef}
+			position={toLatLng(point)}
+			icon={icon}
+			draggable={draggable}
+			eventHandlers={{
+				dragend: () => {
+					const marker = markerRef.current;
+					if (marker !== null) {
+						const { lat, lng } = marker.getLatLng();
+						onMove(toGeoPoint(lat, lng));
+					}
+				},
+			}}
+		>
+			<Tooltip>
+				{label}
+				{draggable ? " (drag to move)" : ""}
+			</Tooltip>
+		</Marker>
+	);
+}
+
+// The maps in a flight (flyToPoint, flyToArea), until they land
+const flights = new WeakSet<LeafletMap>();
+
+// Fly the map to a point, at a zoom
+function flyToPoint(
+	map: LeafletMap,
+	point: LatLngExpression,
+	zoom: number,
+): void {
+	flights.add(map);
+	map.flyTo(point, zoom);
+}
+
+// Fly the map to an area, with space around it
+function flyToArea(
+	map: LeafletMap,
+	area: LatLngBoundsExpression,
+	paddingPixels: number,
+): void {
+	flights.add(map);
+	map.flyToBounds(area, { padding: [paddingPixels, paddingPixels] });
+}
+
+// Keeps the shapes at their size during a flight. Leaflet draws them once, for the zoom the
+// flight starts at, and enlarges that drawing with the map until the flight has landed: over a
+// flight of some zoom levels a taxi grows to many times its size. So in a flight the shapes are
+// drawn anew on every frame. Leaflet offers no call for that; these are the two steps it takes
+// itself when a zoom ends (Renderer._onZoomEnd, Renderer._update, Leaflet 1.9)
+function ShapesInFlight({ shapes }: { shapes: Renderer }) {
+	const map = useMap();
+	useEffect(() => {
+		const renderer = shapes as unknown as {
+			_onZoomEnd(): void;
+			_update(): void;
+		};
+		const draw = () => {
+			if (flights.has(map)) {
+				renderer._onZoomEnd();
+				renderer._update();
+			}
+		};
+		const landed = () => flights.delete(map);
+		map.on("move", draw);
+		map.on("moveend", landed);
+		return () => {
+			map.off("move", draw);
+			map.off("moveend", landed);
+		};
+	}, [map, shapes]);
+	return null;
+}
+
+// Tells when a zoom of the map starts and ends. A flight the viewer stops by dragging the map
+// ends without a zoom's end, only with the end of the drag: every move's end counts as well, and
+// none comes in the middle of a zoom
+function ZoomWatch({ onZoom }: { onZoom(zooming: boolean): void }) {
+	useMapEvents({
+		zoomstart: () => onZoom(true),
+		zoomend: () => onZoom(false),
+		moveend: () => onZoom(false),
+	});
+	return null;
+}
+
+// The calls for offers of the current request, one line per taxi that got one
+function CallsForOffers({
+	pickup,
+	taxis,
+	task,
+	colors,
+}: {
+	pickup: GeoPoint;
+	taxis: Taxi[];
+	task?: CoordinatorTask;
+	colors: MapColors;
+}) {
+	return taxis.map((taxi) => {
+		const offer = task?.offers.find(({ agent }) => agent === taxi.did);
+		const answer =
+			offer === undefined
+				? "pending"
+				: offer.decision === "accept"
+					? "offered"
+					: "declined";
+		const pathOptions =
+			answer === "pending"
+				? { ...CALL_PENDING, color: colors.magenta }
+				: answer === "offered"
+					? { ...CALL_OFFERED, color: colors.magenta }
+					: CALL_DECLINED;
+		// Remounted with the answer: Leaflet gives a line its class when it is added
+		return (
+			<Polyline
+				key={`${taxi.did}-${answer}`}
+				positions={[toLatLng(pickup), toLatLng(taxi.position)]}
+				pathOptions={pathOptions}
+				interactive={false}
+			/>
+		);
+	});
 }
 
 // The serving taxi's course: to the pickup, then with the rider to the destination. The runner
 // sends the course of each leg as the taxi drives it, along the roads or, where the route service
 // did not answer, in straight lines; the map cuts off what the taxi has driven and shows the credit
 // the route service asks for. Without a course from the runner, straight lines through the stops.
-function Course({ ride, taxis }: { ride?: Ride; taxis: Taxi[] }) {
+function Course({
+	ride,
+	taxis,
+	color,
+}: {
+	ride?: Ride;
+	taxis: Taxi[];
+	color: string;
+}) {
 	const taxi = taxis.find(({ did }) => did === ride?.assignedAgent);
 	// The taxi's last report (completed, failed) can come before the task's phase changes; the
 	// course is over then, so no straight lines either
@@ -193,7 +683,7 @@ function Course({ ride, taxis }: { ride?: Ride; taxis: Taxi[] }) {
 		return (
 			<Polyline
 				positions={points.map(toLatLng)}
-				pathOptions={STRAIGHT_COURSE}
+				pathOptions={{ ...STRAIGHT_COURSE, color }}
 			/>
 		);
 	}
@@ -208,7 +698,10 @@ function Course({ ride, taxis }: { ride?: Ride; taxis: Taxi[] }) {
 		<Polyline
 			key={course.onRoads ? "roads" : "straight"}
 			positions={ahead.map(toLatLng)}
-			pathOptions={course.onRoads ? ROAD_COURSE : STRAIGHT_COURSE}
+			pathOptions={{
+				...(course.onRoads ? ROAD_COURSE : STRAIGHT_COURSE),
+				color,
+			}}
 			{...(course.attribution === undefined
 				? {}
 				: { attribution: course.attribution })}
@@ -216,8 +709,17 @@ function Course({ ride, taxis }: { ride?: Ride; taxis: Taxi[] }) {
 	);
 }
 
-// Zoom to the zones and taxis once they arrive; later snapshots leave the user's view alone
-function FitToScene({ zones, taxis }: { zones: Zone[]; taxis: Taxi[] }) {
+// Zoom to the zones and taxis once they arrive; later snapshots leave the user's view alone. A
+// zone as large as a county would zoom out too far for the streets, so it is left out
+function FitToScene({
+	zones,
+	taxis,
+	config,
+}: {
+	zones: Zone[];
+	taxis: Taxi[];
+	config: ViewConfig;
+}) {
 	const map = useMap();
 	const fitted = useRef(false);
 	useEffect(() => {
@@ -227,24 +729,225 @@ function FitToScene({ zones, taxis }: { zones: Zone[]; taxis: Taxi[] }) {
 		fitted.current = true;
 		const bounds = latLngBounds([]);
 		for (const { coverage } of zones) {
-			bounds.extend(boundsOf(coverage));
+			if (areaOf(coverage) <= config.maxFitAreaSquareMeters) {
+				bounds.extend(boundsOf(coverage));
+			}
 		}
 		for (const { position } of taxis) {
 			bounds.extend(toLatLng(position));
 		}
 		map.fitBounds(bounds, {
-			padding: [FIT_PADDING_PIXELS, FIT_PADDING_PIXELS],
+			padding: [config.fitPaddingPixels, config.fitPaddingPixels],
 		});
-	}, [map, zones, taxis]);
+	}, [map, zones, taxis, config]);
 	return null;
+}
+
+// The zone the Spaces tab points out comes into view
+function FitToZone({
+	zone,
+	paddingPixels,
+}: {
+	zone?: Zone;
+	paddingPixels: number;
+}) {
+	const map = useMap();
+	const uri = zone?.uri;
+	const coverage = zone?.coverage;
+	// Once per zone pointed out, not on every update of its declaration (a new answer window)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a zone's coverage changes only with the zone
+	useEffect(() => {
+		if (uri !== undefined && coverage !== undefined) {
+			flyToArea(map, boundsOf(coverage), paddingPixels);
+		}
+	}, [map, uri, paddingPixels]);
+	return null;
+}
+
+// A pulsing ring around the taxi pointed out from the Operators tab; it follows the taxi
+function PointedOut({ taxi, color }: { taxi?: Taxi; color: string }) {
+	if (taxi === undefined) {
+		return null;
+	}
+	return (
+		<CircleMarker
+			center={toLatLng(taxi.position)}
+			radius={18}
+			interactive={false}
+			className="taxi-pointed-out"
+			pathOptions={{ color, weight: 4, fill: false }}
+		/>
+	);
+}
+
+// A taxi or a place picked in a tab comes into view in a flight, at least as close as the given
+// zoom
+function FlyTo({
+	point,
+	token,
+	zoom,
+}: {
+	point?: GeoPoint;
+	token?: number;
+	zoom: number;
+}) {
+	const map = useMap();
+	// Once per click (token), not on every move of a taxi
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the point at the click is the one to fly to
+	useEffect(() => {
+		if (token !== undefined && point !== undefined) {
+			flyToPoint(map, toLatLng(point), Math.max(map.getZoom(), zoom));
+		}
+	}, [map, token, zoom]);
+	return null;
+}
+
+// What the lines and the taxis' rings mean, one below the other as on the first demo: each line
+// drawn as the map draws it. The operators' colours are in the Operators tab
+function Legend({ colors }: { colors: MapColors }) {
+	return (
+		<aside className="map-legend" aria-label="Map legend">
+			<div className="map-legend__row">
+				<LegendLine color={colors.ink} dashArray={ZONE_DASH.private} round />
+				Private feed
+			</div>
+			<div className="map-legend__row">
+				<LegendLine color={colors.magenta} dashArray={ZONE_DASH.public} />
+				Feed the request was sent to
+			</div>
+			<div className="map-legend__row">
+				<LegendLine color={colors.magenta} />
+				Offer / plotted course
+			</div>
+			<div className="map-legend__row">
+				<LegendLine
+					color={CALL_DECLINED.color}
+					dashArray={CALL_DECLINED.dashArray}
+					round
+				/>
+				Declined
+			</div>
+			<div className="map-legend__row">
+				<LegendTaxi /> Free taxi
+			</div>
+			<div className="map-legend__row">
+				<LegendTaxi halo={colors.offer} /> Taxi with an offer out
+			</div>
+			<div className="map-legend__row">
+				<LegendTaxi ring={colors.magenta} /> Taxi on the ride
+			</div>
+		</aside>
+	);
+}
+
+// A line of the map, as long as the legend's samples are wide
+function LegendLine({
+	color,
+	dashArray,
+	round,
+}: {
+	color: string;
+	dashArray?: string;
+	round?: boolean;
+}) {
+	return (
+		<svg
+			className="map-legend__sample"
+			viewBox="0 0 28 10"
+			width="28"
+			height="10"
+			aria-hidden="true"
+		>
+			<line
+				x1="1"
+				y1="5"
+				x2="27"
+				y2="5"
+				stroke={color}
+				strokeWidth="2"
+				strokeDasharray={dashArray}
+				strokeLinecap={round ? "round" : undefined}
+			/>
+		</svg>
+	);
+}
+
+// A taxi as the map draws it: plain while free, with a dashed halo while its offer is out, with
+// a solid ring on the ride
+function LegendTaxi({ halo, ring }: { halo?: string; ring?: string }) {
+	return (
+		<svg
+			className="map-legend__sample map-legend__taxi"
+			viewBox="0 0 28 18"
+			width="28"
+			height="18"
+			aria-hidden="true"
+		>
+			{ring === undefined ? (
+				<circle cx="14" cy="9" r="4.5" />
+			) : (
+				<circle cx="14" cy="9" r="6" stroke={ring} strokeWidth="2.5" />
+			)}
+			{halo !== undefined && (
+				<circle
+					cx="14"
+					cy="9"
+					r="7.75"
+					fill="none"
+					stroke={halo}
+					strokeWidth="1.5"
+					strokeDasharray="2.6 2.6"
+				/>
+			)}
+		</svg>
+	);
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Helpers
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// The same point gives the same array, and the same list of points the same line, so a shape
+// that did not move is not drawn again (see the top of this file)
+const latLngs = new WeakMap<GeoPoint, [number, number]>();
+const lines = new WeakMap<GeoPoint[], [number, number][]>();
+
 export function toLatLng(point: GeoPoint): [number, number] {
-	return [point.latE7 / E7, point.lonE7 / E7];
+	let made = latLngs.get(point);
+	if (made === undefined) {
+		made = [point.latE7 / E7, point.lonE7 / E7];
+		latLngs.set(point, made);
+	}
+	return made;
+}
+
+function lineOf(points: GeoPoint[]): [number, number][] {
+	let line = lines.get(points);
+	if (line === undefined) {
+		line = points.map(toLatLng);
+		lines.set(points, line);
+	}
+	return line;
+}
+
+function toGeoPoint(lat: number, lng: number): GeoPoint {
+	return { latE7: Math.round(lat * E7), lonE7: Math.round(lng * E7) };
+}
+
+// Square meters a coverage spans, enough to order zones by size
+function areaOf(coverage: Coverage): number {
+	if (coverage.$type === "com.hivemind-network.defs#geoCircle") {
+		return Math.PI * coverage.radiusMeters ** 2;
+	}
+	const { points } = coverage;
+	const scale = Math.cos(((points[0]?.latE7 ?? 0) / E7) * (Math.PI / 180));
+	let twice = 0;
+	for (let index = 0; index < points.length; index++) {
+		const a = points[index];
+		const b = points[(index + 1) % points.length];
+		twice += (a.lonE7 * scale * b.latE7 - b.lonE7 * scale * a.latE7) / E7 / E7;
+	}
+	return (Math.abs(twice) / 2) * METERS_PER_DEGREE ** 2;
 }
 
 // Index of the first course point still ahead of the taxi: the end of the stretch it is on, the

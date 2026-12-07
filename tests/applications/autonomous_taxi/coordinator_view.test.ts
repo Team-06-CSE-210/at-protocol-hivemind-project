@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as hivemind from "../../../core/protocol/generated/com/hivemind-network.js";
+import type {
+	ObservedRecord,
+	ProtocolLogEntry,
+} from "../../../core/protocol/interfaces/internal/protocol_log.js";
+import type {
+	Did,
+	Nsid,
+	SpaceRef,
+} from "../../../core/protocol/interfaces/internal/types.js";
+import { CoordinatorView } from "../../../demo/autonomous_taxi/coordinator_view.js";
+import type {
+	CoordinatorTask,
+	TaxiStatus,
+} from "../../../demo/autonomous_taxi/demo_events.js";
+import {
+	BALBOA_PARK,
+	COORDINATOR,
+	DOWNTOWN_FEED,
+	decline,
+	LITTLE_ITALY,
+	RIDER,
+	rideOffer,
+	TAXI_ONE,
+	TAXI_TWO,
+	taskIdFor,
+} from "../../coordinator/fixtures.js";
+
+// The coordinator's view of the demo, fed the protocol log by hand: which zones a task went to,
+// the answers it got, and what each taxi is doing, from the records alone.
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Fixtures
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+const TASK = taskIdFor("ride");
+const AT = "2026-11-19T12:00:00.000Z";
+const FEED_SPACE = "downtown feed space" as SpaceRef;
+
+const OFFER = hivemind.agent.offer.$nsid;
+const PROGRESS = hivemind.agent.progress.$nsid;
+const DISPATCH = hivemind.coordinator.dispatch.$nsid;
+const TASK_STATE = hivemind.coordinator.taskState.$nsid;
+const ASSIGNMENT = hivemind.coordinator.assignment.$nsid;
+
+// A record of the task as the observer logs it
+function seen(
+	author: Did,
+	collection: Nsid,
+	record: object | undefined,
+	more: Partial<ObservedRecord> = {},
+): ObservedRecord {
+	return {
+		type: "record",
+		observedAt: AT,
+		place: "task",
+		action: "create",
+		author,
+		collection,
+		rkey: "self",
+		taskId: TASK,
+		...(record === undefined ? {} : { record }),
+		...more,
+	};
+}
+
+function taskState(phase: string): ObservedRecord {
+	return seen(COORDINATOR, TASK_STATE, {
+		$type: TASK_STATE,
+		phase,
+		updatedAt: AT,
+	});
+}
+
+function progress(agent: Did, status: string): ObservedRecord {
+	return seen(agent, PROGRESS, { $type: PROGRESS, status, createdAt: AT });
+}
+
+// The coordinator's assignment of the task to an agent; the view reads it, it does not verify it
+function assignment(agent: Did): ObservedRecord {
+	return seen(COORDINATOR, ASSIGNMENT, {
+		$type: ASSIGNMENT,
+		taskId: TASK,
+		agent,
+		requester: RIDER,
+		request: {
+			$type: "com.hivemind-network.mobility.ride#request",
+			pickup: LITTLE_ITALY,
+			dropoff: BALBOA_PARK,
+			passengers: 1,
+		},
+		terms: rideOffer(TASK, 120).payload,
+		issuedAt: AT,
+		attestation: {
+			keyId: `${COORDINATOR}#atproto`,
+			signature: new Uint8Array(64),
+		},
+	});
+}
+
+// A view, and what it reported: the task as last seen, each taxi's statuses in order, and the
+// agents assigned
+function watch() {
+	const seenBy = {
+		task: undefined as CoordinatorTask | undefined,
+		statuses: [] as [string, TaxiStatus][],
+		assigned: [] as string[],
+		over: [] as [string, string][],
+	};
+	const view = new CoordinatorView({
+		zoneOfSpace: (space) => (space === FEED_SPACE ? DOWNTOWN_FEED : undefined),
+		onTask: (task) => {
+			seenBy.task = task;
+		},
+		onAssignment: (agent) => seenBy.assigned.push(agent),
+		onTaxiStatus: (did, status) => seenBy.statuses.push([did, status]),
+		onRideOver: (taskId, agent) => seenBy.over.push([taskId, agent]),
+	});
+	const observe = (...entries: ProtocolLogEntry[]) => {
+		for (const entry of entries) {
+			view.observe(entry);
+		}
+	};
+	return { view, seenBy, observe };
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Tests
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+test("the fixture's assignment is one the lexicon takes", () => {
+	const parsed = hivemind.coordinator.assignment.main.safeParse(
+		assignment(TAXI_ONE).record,
+	);
+	assert.equal(parsed.success, true);
+});
+
+test("a call for offers adds the zone of its feed space, once", () => {
+	const { seenBy, observe } = watch();
+	const dispatch = { $type: DISPATCH };
+	observe(
+		seen(COORDINATOR, DISPATCH, dispatch, { place: "feed", space: FEED_SPACE }),
+		seen(COORDINATOR, DISPATCH, dispatch, { place: "feed", space: FEED_SPACE }),
+		// A space no zone of the demo belongs to
+		seen(COORDINATOR, DISPATCH, dispatch, {
+			place: "feed",
+			space: "another space" as SpaceRef,
+		}),
+	);
+
+	assert.deepEqual(seenBy.task?.dispatchedZones, [DOWNTOWN_FEED]);
+});
+
+test("an accept puts the taxi's offer out with its terms, a decline leaves the taxi free", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		seen(TAXI_ONE, OFFER, rideOffer(TASK, 120)),
+		seen(TAXI_TWO, OFFER, decline(TASK)),
+	);
+
+	assert.deepEqual(seenBy.statuses, [[TAXI_ONE, "offered"]]);
+	assert.deepEqual(seenBy.task?.offers, [
+		{
+			agent: TAXI_ONE,
+			decision: "accept",
+			pickupEtaSeconds: 120,
+			priceMinor: 1_450,
+			currency: "USD",
+		},
+		{ agent: TAXI_TWO, decision: "decline", declineReason: "busy" },
+	]);
+});
+
+test("a changed answer replaces the taxi's earlier one, a withdrawn one frees it", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		seen(TAXI_ONE, OFFER, rideOffer(TASK, 120)),
+		seen(TAXI_ONE, OFFER, rideOffer(TASK, 90), { action: "update" }),
+	);
+	assert.deepEqual(
+		seenBy.task?.offers.map(({ pickupEtaSeconds }) => pickupEtaSeconds),
+		[90],
+	);
+
+	observe(seen(TAXI_ONE, OFFER, undefined, { action: "delete" }));
+	assert.deepEqual(seenBy.task?.offers, []);
+	assert.deepEqual(seenBy.statuses, [
+		[TAXI_ONE, "offered"],
+		[TAXI_ONE, "idle"],
+	]);
+});
+
+test("the assignment makes one taxi assigned and frees the others that offered", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		seen(TAXI_ONE, OFFER, rideOffer(TASK, 120)),
+		seen(TAXI_TWO, OFFER, rideOffer(TASK, 300)),
+		assignment(TAXI_ONE),
+		taskState("assigned"),
+	);
+
+	assert.deepEqual(seenBy.assigned, [TAXI_ONE]);
+	assert.equal(seenBy.task?.assignedAgent, TAXI_ONE);
+	assert.equal(seenBy.task?.phase, "assigned");
+	assert.deepEqual(seenBy.statuses, [
+		[TAXI_ONE, "offered"],
+		[TAXI_TWO, "offered"],
+		[TAXI_ONE, "assigned"],
+		[TAXI_TWO, "idle"],
+	]);
+});
+
+test("the assigned taxi's reports say what it does, and its last one frees it", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		assignment(TAXI_ONE),
+		progress(TAXI_ONE, "accepted"),
+		progress(TAXI_ONE, "enRoute"),
+		progress(TAXI_ONE, "arrived"),
+		progress(TAXI_ONE, "inProgress"),
+		progress(TAXI_ONE, "completed"),
+	);
+
+	// "accepted" is the assigned taxi still: no change
+	assert.deepEqual(
+		seenBy.statuses.map(([, status]) => status),
+		["assigned", "enRoute", "arrived", "inProgress", "idle"],
+	);
+	// The taxi finished the ride itself: nothing to end
+	observe(taskState("completed"));
+	assert.deepEqual(seenBy.over, []);
+});
+
+test("a ride cancelled after the assignment frees its taxi, and a late report does not hold it again", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		assignment(TAXI_ONE),
+		progress(TAXI_ONE, "enRoute"),
+		taskState("cancelled"),
+		// Written before the taxi noticed the end
+		progress(TAXI_ONE, "arrived"),
+	);
+
+	assert.deepEqual(
+		seenBy.statuses.map(([, status]) => status),
+		["assigned", "enRoute", "idle"],
+	);
+	// The taxi is told, once, that the ride it is still on is over
+	assert.deepEqual(seenBy.over, [[TASK, TAXI_ONE]]);
+});
+
+test("entries that are no record of a task change nothing", () => {
+	const { view, seenBy, observe } = watch();
+	observe(
+		{
+			type: "timing",
+			observedAt: AT,
+			taskId: TASK,
+			milestone: "requested",
+			sinceRequestMs: 0,
+		},
+		// A record outside any task: a profile in a public repo
+		{ ...seen(TAXI_ONE, OFFER, rideOffer(TASK, 120)), taskId: undefined },
+	);
+
+	assert.equal(seenBy.task, undefined);
+	assert.deepEqual(seenBy.statuses, []);
+	assert.deepEqual(view.allTasks, []);
+});

@@ -3,9 +3,17 @@
 	"tickMs": 250,
 	"roadDistanceFactor": 1.3,
 	"offerReserveMs": 2000,
+	"boardingSeconds": 10,
+	"alightingSeconds": 10,
+	"cruise": {
+		"radiusMeters": 1200,
+		"tickMs": 500,
+		"speedFactor": 0.5,
+		"maxRounds": 60
+	},
 	"vehicles": [
 		{
-			"id": "taxi-1",
+			"id": "hivemind-1",
 			"displayName": "Hivemind Taxi 1",
 			"model": "Robotaxi R1",
 			"plate": "HM-001",
@@ -21,7 +29,7 @@
 			}
 		},
 		{
-			"id": "taxi-2",
+			"id": "hivemind-2",
 			"displayName": "Hivemind Taxi 2",
 			"model": "Robotaxi R1",
 			"plate": "HM-002",
@@ -37,10 +45,42 @@
 			}
 		},
 		{
-			"id": "van-3",
-			"displayName": "Hivemind Van 3",
-			"model": "Robovan V1",
+			"id": "hivemind-3",
+			"displayName": "Hivemind Taxi 3",
+			"model": "Robotaxi R1",
 			"plate": "HM-003",
+			"seats": 4,
+			"start": { "latE7": 327300000, "lonE7": -1171500000 },
+			"speedMetersPerSecond": 11,
+			"maxPickupDistanceMeters": 8000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 250,
+				"perKilometerMinor": 115,
+				"perMinuteMinor": 30
+			}
+		},
+		{
+			"id": "hivemind-4",
+			"displayName": "Hivemind Taxi 4",
+			"model": "Robotaxi R2",
+			"plate": "HM-004",
+			"seats": 4,
+			"start": { "latE7": 327680000, "lonE7": -1171300000 },
+			"speedMetersPerSecond": 12,
+			"maxPickupDistanceMeters": 8000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 300,
+				"perKilometerMinor": 105,
+				"perMinuteMinor": 32
+			}
+		},
+		{
+			"id": "pacific-1",
+			"displayName": "Pacific Van 1",
+			"model": "Robovan V1",
+			"plate": "PR-001",
 			"seats": 6,
 			"start": { "latE7": 328801000, "lonE7": -1172340000 },
 			"speedMetersPerSecond": 10,
@@ -50,6 +90,102 @@
 				"baseFareMinor": 350,
 				"perKilometerMinor": 140,
 				"perMinuteMinor": 35
+			}
+		},
+		{
+			"id": "pacific-2",
+			"displayName": "Pacific Van 2",
+			"model": "Robovan V1",
+			"plate": "PR-002",
+			"seats": 6,
+			"start": { "latE7": 328328000, "lonE7": -1172713000 },
+			"speedMetersPerSecond": 10,
+			"maxPickupDistanceMeters": 10000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 350,
+				"perKilometerMinor": 140,
+				"perMinuteMinor": 35
+			}
+		},
+		{
+			"id": "pacific-3",
+			"displayName": "Pacific Taxi 3",
+			"model": "Robotaxi P2",
+			"plate": "PR-003",
+			"seats": 4,
+			"start": { "latE7": 327714000, "lonE7": -1171569000 },
+			"speedMetersPerSecond": 11,
+			"maxPickupDistanceMeters": 12000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 200,
+				"perKilometerMinor": 130,
+				"perMinuteMinor": 28
+			}
+		},
+		{
+			"id": "pacific-4",
+			"displayName": "Pacific Taxi 4",
+			"model": "Robotaxi P2",
+			"plate": "PR-004",
+			"seats": 4,
+			"start": { "latE7": 326401000, "lonE7": -1170842000 },
+			"speedMetersPerSecond": 11,
+			"maxPickupDistanceMeters": 12000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 200,
+				"perKilometerMinor": 130,
+				"perMinuteMinor": 28
+			}
+		},
+		{
+			"id": "pacific-5",
+			"displayName": "Pacific Taxi 5",
+			"model": "Robotaxi P2",
+			"plate": "PR-005",
+			"seats": 4,
+			"start": { "latE7": 327920000, "lonE7": -1172330000 },
+			"speedMetersPerSecond": 11,
+			"maxPickupDistanceMeters": 12000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 200,
+				"perKilometerMinor": 125,
+				"perMinuteMinor": 28
+			}
+		},
+		{
+			"id": "triton-1",
+			"displayName": "Triton Shuttle 1",
+			"model": "Campus shuttle S1",
+			"plate": "TS-001",
+			"seats": 8,
+			"start": { "latE7": 328811000, "lonE7": -1172376000 },
+			"speedMetersPerSecond": 8,
+			"maxPickupDistanceMeters": 6000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 0,
+				"perKilometerMinor": 0,
+				"perMinuteMinor": 0
+			}
+		},
+		{
+			"id": "triton-2",
+			"displayName": "Triton Shuttle 2",
+			"model": "Campus shuttle S1",
+			"plate": "TS-002",
+			"seats": 8,
+			"start": { "latE7": 328690000, "lonE7": -1172200000 },
+			"speedMetersPerSecond": 8,
+			"maxPickupDistanceMeters": 6000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 0,
+				"perKilometerMinor": 0,
+				"perMinuteMinor": 0
 			}
 		}
 	]

@@ -11,8 +11,10 @@ import type {
 	Dispatch,
 	GeoPoint,
 } from "../../../core/protocol/interfaces/internal/types.js";
+import { type HomeArea, pointAt } from "./home_area.js";
 import {
 	durationOf,
+	joinRoads,
 	lengthOf,
 	NO_ROAD,
 	positionAt,
@@ -35,6 +37,7 @@ import {
 // (core/protocol/type_definition/task_types/taxi_ride.ts) is the coordinator's half; its extra
 // rules would reject a short ride whose pickup and dropoff were rounded onto the same point
 // in a dispatch.
+// Used by: demo_network.ts, demo_commands.ts (setTimeScale), run_demo.ts
 const ride = hivemind.mobility.ride;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -71,7 +74,30 @@ export interface TaxiFleetConfig {
 	// the time before that, else the offer is estimated in straight lines. Writing the offer is
 	// one record, well under a second also on a PDS, so 2000 leaves room.
 	offerReserveMs: number;
+	// Simulated seconds the taxi stands at the pickup while the riders get in, and at the dropoff
+	// while they get out
+	boardingSeconds: number;
+	alightingSeconds: number;
+	// How free taxis drive around while they wait for a ride; none: they stand still
+	cruise?: CruiseConfig;
 	vehicles: TaxiConfig[];
+}
+
+// A free taxi's round: from where it stands along the roads through two turning points and
+// back, driven to and fro until its next ride. One route request per round, so the route service
+// is asked once per taxi at the start and once after each ride, never while a round lasts. With
+// a home area, the turning points keep the taxi in its zones, and a taxi whose ride ended
+// outside drives back in first (home_area.ts)
+export interface CruiseConfig {
+	// Meters from the taxi to each turning point, as the crow flies
+	radiusMeters: number;
+	// Real milliseconds between two position updates on the round
+	tickMs: number;
+	// Share of the roads' own speed the taxi cruises at
+	speedFactor: number;
+	// Rounds all taxis together may ask the route service for in one run; after that a taxi
+	// stands where its ride ended
+	maxRounds: number;
 }
 
 export interface TaxiSimulationOptions {
@@ -79,6 +105,14 @@ export interface TaxiSimulationOptions {
 	tickMs: number;
 	roadDistanceFactor: number;
 	offerReserveMs: number;
+	// Simulated seconds at the pickup and at the dropoff; none: the taxi drives on at once
+	boardingSeconds?: number;
+	alightingSeconds?: number;
+	// Rounds while free (startCruising), with the count of rounds still allowed, which all
+	// taxis share; needs a router
+	cruise?: { config: CruiseConfig; budget: { roundsLeft: number } };
+	// The zones the taxi serves, which it stays in while it cruises; none: it cruises anywhere
+	home?: HomeArea;
 	// Injected so tests can run a whole ride without waiting
 	sleep?: (milliseconds: number) => Promise<void>;
 	now?: () => Date;
@@ -96,9 +130,22 @@ export interface TaxiSimulationOptions {
 // Taxi behavior
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// The ride the taxi is on was ended from outside (endRide): it stops where it is
+class RideOverError extends Error {}
+
 export class TaxiBehavior implements AgentBehavior {
 	private position: GeoPoint;
 	private busy = false;
+	// The task of the ride the taxi is carrying out, and whether that ride was ended meanwhile
+	private riding?: string;
+	private rideOver = false;
+	// simulation.timeScale at the start; setTimeScale changes it
+	private timeScale: number;
+	// Whether the taxi cruises while free, and the number of its current round: a round ends
+	// when another begins, a ride starts or the taxi stops
+	private cruises = false;
+	private round = 0;
+	private stopped = false;
 	private readonly sleep: (milliseconds: number) => Promise<void>;
 	private readonly now: () => Date;
 
@@ -107,6 +154,7 @@ export class TaxiBehavior implements AgentBehavior {
 		private readonly simulation: TaxiSimulationOptions,
 	) {
 		this.position = { ...taxi.start };
+		this.timeScale = simulation.timeScale;
 		this.sleep =
 			simulation.sleep ??
 			((milliseconds) =>
@@ -116,6 +164,34 @@ export class TaxiBehavior implements AgentBehavior {
 
 	get currentPosition(): GeoPoint {
 		return { ...this.position };
+	}
+
+	// Run the simulation at another speed from the next tick on, also in the middle of a leg.
+	// ETAs already reported keep the speed they were reported at.
+	setTimeScale(timeScale: number): void {
+		this.timeScale = timeScale;
+	}
+
+	// Drive rounds whenever free, from now on (simulation.cruise); without it, or without a
+	// router, the taxi stands still as before
+	startCruising(): void {
+		this.cruises = true;
+		this.cruise();
+	}
+
+	// Stop for good: no more rounds, e.g. when the demo ends
+	stop(): void {
+		this.stopped = true;
+	}
+
+	// The task ended before the taxi finished its ride (the rider cancelled): stop driving at the
+	// next tick and be free again. The agent client tells a behavior nothing of a task's end; the
+	// taxi would learn it only from its next report being refused, at the next stop. So whoever
+	// runs the taxi tells it (run_demo.ts, from the coordinator's protocol log)
+	endRide(taskId: string): void {
+		if (this.riding === taskId) {
+			this.rideOver = true;
+		}
 	}
 
 	// * * * * * * * * * * * * * * * * * *
@@ -225,6 +301,10 @@ export class TaxiBehavior implements AgentBehavior {
 		report: ProgressReporter,
 	): Promise<void> {
 		this.busy = true;
+		this.riding = assignment.taskId;
+		this.rideOver = false;
+		// The ride takes over from the round, from where the taxi is now
+		this.round++;
 		try {
 			const request = ride.request.parse(assignment.request);
 			await report({ status: "accepted", position: this.currentPosition });
@@ -245,6 +325,7 @@ export class TaxiBehavior implements AgentBehavior {
 			});
 			await this.drive(toPickup);
 			await report({ status: "arrived", position: this.currentPosition });
+			await this.stand(this.simulation.boardingSeconds ?? 0);
 
 			// Drive the passengers to the dropoff
 			this.showCourse([toDropoff]);
@@ -254,16 +335,23 @@ export class TaxiBehavior implements AgentBehavior {
 				eta: this.etaAfter(toDropoff),
 			});
 			await this.drive(toDropoff);
+			await this.stand(this.simulation.alightingSeconds ?? 0);
 			await report({ status: "completed", position: this.currentPosition });
 		} catch (error) {
-			await report({
-				status: "failed",
-				position: this.currentPosition,
-				note: String(error).slice(0, 300),
-			});
+			// A ride that was ended has nothing to report: its task is over and takes no report.
+			// That shows as a tick refused (RideOverError), or as a report the ended task refused
+			if (!this.rideOver) {
+				await report({
+					status: "failed",
+					position: this.currentPosition,
+					note: String(error).slice(0, 300),
+				});
+			}
 		} finally {
 			this.showCourse([]);
+			this.riding = undefined;
 			this.busy = false;
+			this.cruise();
 		}
 	}
 
@@ -273,6 +361,96 @@ export class TaxiBehavior implements AgentBehavior {
 	// * * * * * * * * * * * * * * * * * *
 	// Simulation
 	// * * * * * * * * * * * * * * * * * *
+
+	// One round while free: ask the router for a way through two turning points and back, then
+	// drive it to and fro. Ends when a ride starts, another round begins or the taxi stops; a
+	// round the router cannot give leaves the taxi standing. A taxi outside its home area drives
+	// back in first
+	private cruise(): void {
+		const { cruise, home } = this.simulation;
+		if (!this.cruises || cruise === undefined || this.busy || this.stopped) {
+			return;
+		}
+		const round = ++this.round;
+		const live = () => round === this.round && !this.busy && !this.stopped;
+		const drive = async () => {
+			const { radiusMeters, tickMs, speedFactor } = cruise.config;
+			// 1. Outside its zones (a ride ended there): back in first, at the roads' own speed.
+			//    Not a round, so not counted against the rounds' budget: a taxi never stays out
+			if (home !== undefined && !home.contains(this.position)) {
+				if (!(await this.driveBack(home, tickMs, live))) {
+					return;
+				}
+			}
+
+			// 2. A round through two turning points and back
+			if (cruise.budget.roundsLeft <= 0) {
+				return;
+			}
+			cruise.budget.roundsLeft--;
+			const bearing = Math.random() * 2 * Math.PI;
+			const [first, second] = home?.turningPoints(
+				this.position,
+				radiusMeters,
+			) ?? [
+				pointAt(this.position, radiusMeters, bearing),
+				pointAt(this.position, radiusMeters, bearing + (2 * Math.PI) / 3),
+			];
+			const legs = await this.askRouter([
+				this.position,
+				first,
+				second,
+				this.position,
+			]);
+			const way = Array.isArray(legs) ? joinRoads(legs) : undefined;
+			if (way === undefined) {
+				return;
+			}
+			const total = durationOf(way);
+			let at = 0;
+			let forward = true;
+			while (live()) {
+				await this.sleep(tickMs);
+				if (!live()) {
+					return;
+				}
+				const step = ((tickMs * this.timeScale) / 1000) * speedFactor;
+				at += forward ? step : -step;
+				if (at >= total || at <= 0) {
+					at = Math.min(total, Math.max(0, at));
+					forward = !forward;
+				}
+				this.position = positionAt(way, at);
+				this.simulation.onMove?.(this.currentPosition);
+			}
+		};
+		// The router never rejects; a round that fails otherwise only leaves the taxi standing
+		drive().catch(() => {});
+	}
+
+	// Drive from outside the home area to a point well inside it (HomeArea.wayBack): along the
+	// roads if the router answers, else straight at the taxi's speed. False if a ride or another
+	// round took over on the way (live)
+	private async driveBack(
+		home: HomeArea,
+		tickMs: number,
+		live: () => boolean,
+	): Promise<boolean> {
+		const target = home.wayBack(this.position);
+		const [way] = await this.plan([this.position, target]);
+		const total = durationOf(way);
+		let at = 0;
+		while (at < total) {
+			await this.sleep(tickMs);
+			if (!live()) {
+				return false;
+			}
+			at = Math.min(total, at + (tickMs * this.timeScale) / 1000);
+			this.position = positionAt(way, at);
+			this.simulation.onMove?.(this.currentPosition);
+		}
+		return live();
+	}
 
 	// The legs between the stops: along the roads if the router answers, else straight lines
 	// at the taxi's speed. A router that fails never fails the ride.
@@ -346,23 +524,47 @@ export class TaxiBehavior implements AgentBehavior {
 		};
 	}
 
-	// Drive one leg in ticks; each tick covers tickMs × timeScale simulated milliseconds, so
-	// every stretch takes the time its leg gives it. Ends exactly at the leg's end.
+	// Drive one leg in ticks, so every stretch takes the time its leg gives it and the leg the
+	// time the taxi said it would (etaAfter). Ends exactly at the leg's end. A new time scale
+	// takes effect at the next tick.
 	private async drive(leg: RoadRoute): Promise<void> {
-		const secondsPerTick =
-			(this.simulation.tickMs * this.simulation.timeScale) / 1000;
 		const totalSeconds = durationOf(leg);
 		for (
-			let elapsed = secondsPerTick;
+			let elapsed = await this.tick();
 			elapsed < totalSeconds;
-			elapsed += secondsPerTick
+			elapsed += await this.tick()
 		) {
 			this.position = positionAt(leg, elapsed);
 			this.simulation.onMove?.(this.currentPosition);
-			await this.sleep(this.simulation.tickMs);
 		}
 		this.position = { ...leg.points[leg.points.length - 1] };
 		this.simulation.onMove?.(this.currentPosition);
+	}
+
+	// Stand still for the given simulated seconds, in ticks, so a new time scale takes effect
+	// here too
+	private async stand(seconds: number): Promise<void> {
+		let elapsed = 0;
+		while (elapsed < seconds) {
+			elapsed += await this.tick();
+		}
+	}
+
+	// One tick of a ride: wait tickMs, then tell the simulated seconds that passed at the current
+	// time scale. By the clock, since a timer fires late, a little every time, and counted as
+	// tickMs each a ride of many ticks would take noticeably longer than its legs say; at least
+	// tickMs, for a clock that stands still (tests). Rejects once the ride was ended (endRide)
+	private async tick(): Promise<number> {
+		const before = this.now().getTime();
+		await this.sleep(this.simulation.tickMs);
+		if (this.rideOver) {
+			throw new RideOverError("the ride was ended");
+		}
+		const waitedMs = Math.max(
+			this.simulation.tickMs,
+			this.now().getTime() - before,
+		);
+		return (waitedMs * this.timeScale) / 1000;
 	}
 
 	// Tell the map the way still ahead: the legs' points in a row, and where the current leg ends
@@ -381,8 +583,7 @@ export class TaxiBehavior implements AgentBehavior {
 	// Wall-clock time of arrival in the demo after the leg, i.e. its simulated time divided by
 	// timeScale
 	private etaAfter(leg: RoadRoute): l.DatetimeString {
-		const realMilliseconds =
-			(durationOf(leg) * 1000) / this.simulation.timeScale;
+		const realMilliseconds = (durationOf(leg) * 1000) / this.timeScale;
 		return l.toDatetimeString(
 			new Date(this.now().getTime() + realMilliseconds),
 		);
