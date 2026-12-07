@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
 	CoordinatorTask,
 	DemoCommand,
@@ -607,7 +607,8 @@ function ActiveRide({
 	const options = ride.options.slice(0, shownOptions);
 	const { terms } = ride;
 	const onBoard = current === "onBoard";
-	const ahead = timesAhead(ride, timeScale);
+	const toNextStop = useSecondsToNextStop(ride.progressEta, timeScale);
+	const ahead = timesAhead(ride, toNextStop);
 
 	return (
 		<div className="active-ride">
@@ -911,21 +912,16 @@ function timeLeft(seconds: number | undefined): string {
 // Simulated seconds until the taxi is at the pickup (while it still drives there) and until the
 // rider is at the destination, from what the taxi itself said, so nothing asks a route service
 // again: the pickup time and the trip time of its offer (the assignment's terms), and, while it
-// drives, the arrival time of its latest report, which is in real time and so counted in
-// simulated seconds at the current time scale. Estimates: a time scale changed during a leg, or
-// a clock that differs from the runner's, shifts them
+// drives, the simulated seconds to its next stop (useSecondsToNextStop). Estimates: a clock that
+// differs from the runner's shifts them
 function timesAhead(
 	ride: Ride,
-	timeScale: number,
+	toNextStop: number | undefined,
 ): { toPickup?: number; toDestination: number } | undefined {
-	const { terms, progress, progressEta } = ride;
+	const { terms, progress } = ride;
 	if (terms === undefined) {
 		return undefined;
 	}
-	const toNextStop =
-		progressEta === undefined
-			? undefined
-			: (Math.max(0, Date.parse(progressEta) - Date.now()) / 1000) * timeScale;
 	switch (progress) {
 		case "arrived":
 			return { toDestination: terms.tripDurationSeconds };
@@ -967,6 +963,55 @@ function currentStep({ phase, progress }: Ride): RideStep | undefined {
 		return "collecting";
 	}
 	return phase === "awaitingSelection" ? "awaitingSelection" : undefined;
+}
+
+// Simulated seconds until the taxi's next stop. Its latest report gives a real arrival time,
+// worked out at the time scale of that moment. When the time scale changes during the leg, the
+// simulated time still to go is kept and counted down at the new scale from then on, so the
+// countdown neither runs out early (slower) nor jumps far ahead (faster). The anchor is updated
+// during render, the same way whatever renders twice. Only changes this page saw are counted:
+// a page loaded after one falls back to the report's time until the taxi's next report
+function useSecondsToNextStop(
+	progressEta: string | undefined,
+	timeScale: number,
+): number | undefined {
+	const anchor = useRef<{
+		eta: string;
+		secondsLeft: number;
+		atMs: number;
+		timeScale: number;
+	}>(undefined);
+	if (progressEta === undefined) {
+		anchor.current = undefined;
+		return undefined;
+	}
+	const nowMs = Date.now();
+	let current = anchor.current;
+	if (current === undefined || current.eta !== progressEta) {
+		// A new report: count from its arrival time, at the current scale
+		current = {
+			eta: progressEta,
+			secondsLeft:
+				(Math.max(0, Date.parse(progressEta) - nowMs) / 1000) * timeScale,
+			atMs: nowMs,
+			timeScale,
+		};
+	} else if (current.timeScale !== timeScale) {
+		// The scale changed: keep what was left, counted at the old scale until now
+		current = {
+			eta: progressEta,
+			secondsLeft: Math.max(
+				0,
+				current.secondsLeft -
+					((nowMs - current.atMs) / 1000) * current.timeScale,
+			),
+			atMs: nowMs,
+			timeScale,
+		};
+	}
+	anchor.current = current;
+	const { secondsLeft, atMs } = current;
+	return Math.max(0, secondsLeft - ((nowMs - atMs) / 1000) * timeScale);
 }
 
 // Render again every second, so the countdown to selectBy stays current
