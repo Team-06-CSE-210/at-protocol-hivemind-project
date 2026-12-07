@@ -280,7 +280,7 @@ Each task was assigned the moment its collection ended, to the best offer from a
 
 ## ADR-013: Two-step offers, within a budget the coordinator keeps
 
-Date: 2026-12-07. Status: proposed (feature/assignment-rounds).
+Date: 2026-12-07. Status: proposed (feature/assignment-rounds). Who answers a dispatch, and the last consequence (retries are not widened), are replaced by ADR-017 once that is accepted.
 
 ### Context
 
@@ -372,3 +372,28 @@ The Spaces beta (ADR-015) can push: an account that passes `notify {endpoint, to
 - The protocol observer no longer counts a dispatch that stays open while the requester selects as an anomaly.
 - The coordinator's XRPC server listens before the coordinator follows its first space (the space host calls back while it registers) and answers 503 `NotReady` to API calls until the coordinator runs.
 - A deployment needs the demo runner's notification route in Caddy (`deploy/Caddyfile`) and `--space-notify-url` on the runner's command line (`deploy/docker-compose.yml`); without the flag the demo polls as before.
+
+## ADR-017: Pre-filtered dispatch, in widening batches
+
+Date: 2026-12-07. Status: proposed (perf/prefiltered-dispatch).
+
+### Context
+
+Every agent of a matched feed answered every dispatch. With 40 taxis and 20 riders on one PDS, 1,092 of 1,277 answers were declines for being out of reach, and each answer is a write to the PDS, a notification and a read by the coordinator. At the target of 200 taxis and 150 riders that alone would outgrow the PDS. Two-step offers (ADR-013) already keep the costly look-ups to a few agents, but every agent still answers; the coordinator does not know who is near, or free.
+
+### Decision
+
+- **Agents report a coarse status.** `agent.status` (key `self`): `operationalStatus` (available, busy, charging, maintenance), a `position` rounded to about 500 m (the dispatches' grid, `coarse_location.ts`), and a `capacity` in a task type's terms (a ride: `mobility.ride#capacity`, its seats). Agents write it into the offer intake, which only the coordinator reads, at a fixed interval and whenever an assignment starts or ends. The SDK does this for a behavior that implements `AgentBehavior.status` (`hivemind_sdk/agent_status.ts`), at `AgentClientOptions.statusIntervalMs` (30 s by default), and reports busy while an assignment runs.
+- **The coordinator pre-filters.** It keeps the latest status of each agent in memory (`AgentStatusIndex`; older than `statusMaxAgeMs`, 10 min, counts as unknown). A new task's dispatches name the agents that may answer (`coordinator.dispatch#candidates`): the eligible agents not assigned elsewhere, those whose status says available ranked by the task type's `candidateScore` (a ride: distance to the pickup, with seats enough), then those without a status. Busy agents and those that do not fit are left out. An agent not named does not answer; the coordinator ignores it if it does. Collection ends early once every agent named has answered.
+- **Batches widen the search.** The first batch names `candidatesPerTask` agents (20; per task type in `candidatesPerTaskType`). If no agent takes the task, the next batch names `searchGrowthFactor` (2) times as many, keeps the earlier ones and their answers, and gets an answer window of its own, up to `searchBatches` (3). Then the task ends in `noOffers`. `taskState#search` (batch, batches, agents asked) lets the requester show that the search is widening, and in `noOffers` that the widest search found no one. A request with `widestSearch` starts at the last batch; the demo's rider uses it when keeping a request.
+- **The load decides how many.** The coordinator names at most `candidateBudgetPerMinute` (1,200; per task type in `candidateBudgetsPerMinute`) agents per minute and task type, counted with the load monitor of ADR-013. Past it the batches shrink, but never below `minCandidatesPerTask` (10, grown like the batches). The two-step refinement then asks the best few of those who answered, within its own budget, as before.
+- **The answer window outlasts a round.** With assignment rounds (ADR-012), the window is at least `minAnswerWindowRounds` (1.5) intervals, so an agent always has longer than the wait for the next round. A request's `maxWaitMs` still caps it.
+
+### Consequences
+
+- A dispatch costs at most its batch's answers, mostly from agents that can take it, instead of one answer per agent of the feed.
+- Agents learn when they are among the candidates of a task, and the coordinator learns roughly where each agent is, every interval. Neither learns more about the requester than before.
+- A batch that finds no taker adds an answer window to the wait; a task whose batches all fail takes up to three windows.
+- Statuses live in memory: after a restart the intake replays them, and agents without one are still asked, after those with one.
+- The protocol log leaves statuses out; they belong to no task and would make up most of it.
+- Status reports are writes too: at 200 agents every 30 s, about 7 a second. A deployment can lengthen the interval; the demo lengthens it as the simulation runs faster.
