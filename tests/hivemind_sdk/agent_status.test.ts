@@ -111,11 +111,17 @@ test("an agent that does not know its own DID answers no pre-filtered dispatch",
 // Status reports
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-test("the reporter writes a coarse status at once, then at each interval, and busy while an assignment runs", async () => {
+// A reporter whose waits the test ends one by one; look() runs one more look and resolves once
+// the reporter waits again
+function reporterWorld(failFirstWrites = 0) {
 	const written: AgentStatus[] = [];
-	let wrote = () => {};
+	const errors: unknown[] = [];
 	const waits: number[] = [];
-	// Each wait ends when the test says so, or when the reporter is woken
+	const world = {
+		nowMs: Date.parse("2026-12-07T12:00:00Z"),
+		position: { latE7: 327254321, lonE7: -1171683210 },
+	};
+	let failures = failFirstWrites;
 	let endWait = () => {};
 	let waiting = () => {};
 	const reporter = new AgentStatusReporter({
@@ -124,18 +130,24 @@ test("the reporter writes a coarse status at once, then at each interval, and bu
 				assert.equal(space, offerIntakeSpaceRef(COORDINATOR));
 				assert.equal(collection, hivemind.agent.status.$nsid);
 				assert.equal(rkey, "self");
+				if (failures > 0) {
+					failures--;
+					throw new Error("PDS unavailable");
+				}
 				written.push(hivemind.agent.status.main.parse(record));
-				wrote();
 			},
 		},
 		coordinator: COORDINATOR,
 		status: () => ({
 			operationalStatus: "available",
-			position: { latE7: 327254321, lonE7: -1171683210 },
+			position: world.position,
 			capacity: CAPACITY,
 		}),
 		intervalMs: () => 30_000,
-		onError: (error) => assert.fail(String(error)),
+		heartbeatMs: 300_000,
+		minMoveMeters: 1_000,
+		onError: (error) => errors.push(error),
+		now: () => new Date(world.nowMs),
 		sleep: (delayMs, signal) => {
 			waits.push(delayMs);
 			const wait = new Promise((resolve) => {
@@ -146,20 +158,37 @@ test("the reporter writes a coarse status at once, then at each interval, and bu
 			return wait;
 		},
 	});
-	// The next write, and the wait after it
-	const nextWrite = () =>
-		Promise.all([
-			new Promise<void>((resolve) => {
-				wrote = resolve;
-			}),
-			new Promise<void>((resolve) => {
-				waiting = resolve;
-			}),
-		]);
+	const nextWait = () =>
+		new Promise<void>((resolve) => {
+			waiting = resolve;
+		});
+	return {
+		world,
+		reporter,
+		written,
+		errors,
+		waits,
+		start: async () => {
+			const started = nextWait();
+			reporter.start();
+			await started;
+		},
+		// After the interval, or at once after a change the reporter is told of
+		look: async (after = 30_000, wake = () => endWait()) => {
+			world.nowMs += after;
+			const next = nextWait();
+			wake();
+			await next;
+		},
+	};
+}
 
-	let writing = nextWrite();
-	reporter.start();
-	await writing;
+test("the reporter writes a coarse status at once, then only what the pre-filter would notice, and busy while an assignment runs", async () => {
+	const { world, reporter, written, errors, waits, start, look } =
+		reporterWorld();
+
+	await start();
+	assert.equal(written.length, 1);
 	assert.deepEqual(written[0].position, {
 		latE7: 327250000,
 		lonE7: -1171700000,
@@ -168,27 +197,55 @@ test("the reporter writes a coarse status at once, then at each interval, and bu
 	assert.equal(written[0].operationalStatus, "available");
 	assert.deepEqual(written[0].capacity, CAPACITY);
 
-	// An assignment starts: reported at once, as busy
-	writing = nextWrite();
-	reporter.assignmentStarted();
-	await writing;
-	assert.equal(written[1].operationalStatus, "busy");
+	// The interval passes and nothing changed: nothing written
+	await look();
+	assert.equal(written.length, 1);
 
-	// The interval passes: the same, busy
-	writing = nextWrite();
-	endWait();
-	await writing;
+	// Moved about 300 m (one grid cell, 556 m as reported): still nothing
+	world.position = { latE7: 327281321, lonE7: -1171683210 };
+	await look();
+	assert.equal(written.length, 1);
+
+	// Moved about 1.3 km from what was last written: written
+	world.position = { latE7: 327374321, lonE7: -1171683210 };
+	await look();
+	assert.equal(written.length, 2);
+	assert.equal(written[1].position?.latE7, 327350000);
+
+	// An assignment starts: written at once, as busy
+	await look(0, () => reporter.assignmentStarted());
+	assert.equal(written.length, 3);
 	assert.equal(written[2].operationalStatus, "busy");
 
+	// Unchanged for five minutes: written again all the same
+	await look(270_000);
+	assert.equal(written.length, 3);
+	await look();
+	assert.equal(written.length, 4);
+	assert.equal(written[3].operationalStatus, "busy");
+
 	// The assignment ends: available again at once
-	writing = nextWrite();
-	reporter.assignmentEnded();
-	await writing;
-	assert.equal(waits.length, 4);
-	assert.equal(written[3].operationalStatus, "available");
+	await look(0, () => reporter.assignmentEnded());
+	assert.equal(written.length, 5);
+	assert.equal(written[4].operationalStatus, "available");
+
 	await reporter.stop();
 	assert.ok(waits.every((delayMs) => delayMs === 30_000));
-	assert.equal(written.length, 4);
+	assert.deepEqual(errors, []);
+});
+
+test("a status that failed to be written is tried again at the next look, changed or not", async () => {
+	const { reporter, written, errors, start, look } = reporterWorld(1);
+
+	await start();
+	assert.equal(written.length, 0);
+	assert.equal(errors.length, 1);
+
+	await look();
+	assert.equal(written.length, 1);
+	await look();
+	assert.equal(written.length, 1);
+	await reporter.stop();
 });
 
 test("HivemindAgent reports its behavior's status into the offer intake once it follows its feeds", async (t) => {
