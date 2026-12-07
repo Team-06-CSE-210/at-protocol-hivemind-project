@@ -253,7 +253,7 @@ export class FakeSpaceService implements SpaceService {
 	async setUpFeedSpace(feed: AtUri): Promise<SpaceRef> {
 		this.failIfAsked("setUpFeedSpace");
 		this.feedSpaces.add(feed);
-		return `at://${COORDINATOR}/space/com.hivemind-network.space.feed/${feed.length}`;
+		return `at:space/${COORDINATOR}/com.hivemind-network.space.feed/${feed.length}`;
 	}
 
 	async writeDispatch(feed: AtUri, dispatch: Dispatch): Promise<void> {

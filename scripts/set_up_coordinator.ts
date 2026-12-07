@@ -19,7 +19,6 @@
  */
 import { AtpAgent } from "@atproto/api";
 import { P256Keypair } from "@atproto/crypto";
-import { IdResolver } from "@atproto/identity";
 import { identityProblems } from "../core/coordinator/authentication/did_document.js";
 import { readSecrets } from "../core/coordinator/library/environment.js";
 import { coordinatorConfigsFromArguments } from "../core/coordinator/main.js";
@@ -30,6 +29,7 @@ import {
 } from "../core/hivemind_pds/coordinator_identity.js";
 import { createInviteCodes } from "../core/hivemind_pds/invites.js";
 import { DEFAULT_PDS_CONFIG } from "../core/hivemind_pds/pds_config.js";
+import { identityResolverFor } from "../core/protocol/communication/network/identity_resolver.js";
 import type { Did } from "../core/protocol/interfaces/internal/types.js";
 
 const USAGE =
@@ -108,7 +108,7 @@ try {
 const coordinator = agent.assertDid as Did;
 
 // 2. The DID entries, if the published document lacks them
-const didResolver = new IdResolver({ plcUrl: identity.plcUrl });
+const didResolver = identityResolverFor(identity.plcUrl);
 const problemsNow = async () =>
 	identityProblems(
 		await didResolver.did.resolve(coordinator, true),

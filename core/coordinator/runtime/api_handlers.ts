@@ -122,7 +122,7 @@ export class CoordinatorApiHandlers implements CoordinatorApi {
 	}
 
 	// * * * * * * * * * * * * * * * * * *
-	// checkUserAccess
+	// checkUserAccess: one half of com.atproto.managedspace.checkAccess (read or write)
 	// * * * * * * * * * * * * * * * * * *
 
 	async checkUserAccess(

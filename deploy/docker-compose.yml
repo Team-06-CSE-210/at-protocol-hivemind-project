@@ -1,4 +1,4 @@
-# The demo deployment on one server: the Hivemind PDS on the Spaces alpha, the coordinator, the
+# The demo deployment on one server: the Hivemind PDS on the Spaces public beta, the coordinator, the
 # demo runner and its map, and Caddy for HTTPS. deploy/_deploy.md walks through it; run docker
 # compose from this folder.
 name: hivemind
@@ -25,7 +25,7 @@ services:
     depends_on:
       - pds
 
-  # The Hivemind PDS: @atproto/pds from the lockfile (Dockerfile.pds), the same Spaces alpha as every
+  # The Hivemind PDS: @atproto/pds from the lockfile (Dockerfile.pds), the same Spaces public beta as every
   # other atproto package here (ADR-001). The published images speak a different Spaces API.
   # Runs as uid 1000, which must own data/pds. Its secrets are in pds.env (from
   # core/hivemind_pds/pds.env.example)

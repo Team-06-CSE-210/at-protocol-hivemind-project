@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AtpAgent } from "@atproto/api";
-import { type DidDocument, IdResolver, MemoryCache } from "@atproto/identity";
+import { type DidDocument, MemoryCache } from "@atproto/identity";
 import { logInCoordinator } from "../../core/coordinator/authentication/account_session.js";
 import { attestationKeyId } from "../../core/coordinator/authentication/did_document.js";
 import { systemClock } from "../../core/coordinator/library/clock.js";
@@ -18,6 +18,7 @@ import { DEFAULT_PDS_CONFIG } from "../../core/hivemind_pds/pds_config.js";
 import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
 import { AtProtocolNetwork } from "../../core/protocol/communication/in_memory/at_protocol_network.js";
 import { PdsGateway } from "../../core/protocol/communication/network/at_gateway_pds.js";
+import { identityResolverFor } from "../../core/protocol/communication/network/identity_resolver.js";
 import type { AtprotoGateway } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import type { AttestationVerifier } from "../../core/protocol/interfaces/internal/attestation.js";
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
@@ -227,10 +228,7 @@ export async function connectToPds(
 	environment: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<DemoConnection> {
 	const { identity, runtime, observer: observerConfig } = target.configs;
-	const didResolver = new IdResolver({
-		plcUrl: identity.plcUrl,
-		didCache: new MemoryCache(),
-	});
+	const didResolver = identityResolverFor(identity.plcUrl, new MemoryCache());
 
 	// 1. The coordinator, from its handle; its own process must be running
 	const coordinator = await coordinatorDidOf(identity.pdsUrl, identity);

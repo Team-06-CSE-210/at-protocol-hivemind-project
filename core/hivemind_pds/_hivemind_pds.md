@@ -2,7 +2,7 @@
 
 The PDS Hivemind runs itself. It hosts the coordinator's account, under which every Hivemind space lives (the coordinator is the authority of every space), and accounts of participants who have no PDS of their own. Participants with their own PDS never touch it.
 
-It is a stock atproto PDS on the frozen Spaces alpha (ADR-001); nothing here changes how a PDS works.
+It is a stock atproto PDS on the frozen Spaces public beta (`@atproto/pds` 0.6.4, ADR-015); nothing here changes how a PDS works.
 
 | File | Contents |
 | --- | --- |
@@ -32,4 +32,4 @@ The coordinator is `did:web:hivemind-network.com`. This PDS build only accepts a
 4. Run `scripts/did_document.ts` (it logs in and reads the PDS's keys) and serve its output as the new `did.json`. This replaces the bootstrap key.
 5. Call `com.atproto.server.activateAccount` as the account.
 
-Steps 1 to 3 and 5 follow the PDS code (`api/com/atproto/server/createAccount.js` of the frozen alpha). They have not been run against a deployed PDS yet.
+Steps 1 to 3 and 5 follow the PDS code (`api/com/atproto/server/createAccount.js` of the frozen alpha; unchanged in the beta). They have not been run against a deployed PDS yet.

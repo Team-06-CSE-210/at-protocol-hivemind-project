@@ -8,7 +8,7 @@ import type {
 
 // Who may read and write which Hivemind space: the roles of type_definition/policy_types/ as
 // functions. The handlers collect the facts from the stores; these functions only decide.
-// Used by: runtime/api_handlers.ts (checkUserAccess), runtime/task_runner.ts (routing, offers)
+// Used by: runtime/api_handlers.ts (checkUserAccess, behind checkAccess), runtime/task_runner.ts (routing, offers)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Roles
@@ -99,7 +99,7 @@ export function mayPostIntoFeed(
 // Managed spaces
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// The managed spaces checkUserAccess is asked about. Task spaces are member spaces: the PDS checks
+// The managed spaces checkAccess is asked about. Task spaces are member spaces: the PDS checks
 // their member list itself and never asks.
 export type ManagedSpaceAccessQuestion =
 	| {

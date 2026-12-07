@@ -30,7 +30,7 @@ import type { Clock } from "../library/clock.js";
 //
 // POST /xrpc/com.hivemind-network.coordinator.register        participants, via their PDS
 // POST /xrpc/com.hivemind-network.coordinator.setFeedMember   feed owners, via their PDS
-// GET  /xrpc/com.atproto.managedspace.checkUserAccess         the coordinator's own PDS only
+// GET  /xrpc/com.atproto.managedspace.checkAccess             the coordinator's own PDS only
 // GET  /.well-known/did.json                                  when a DID document is given
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -56,7 +56,7 @@ export interface RunningXrpcServer {
 const METHODS = {
 	register: "com.hivemind-network.coordinator.register",
 	setFeedMember: "com.hivemind-network.coordinator.setFeedMember",
-	checkUserAccess: "com.atproto.managedspace.checkUserAccess",
+	checkAccess: "com.atproto.managedspace.checkAccess",
 } as const satisfies Record<string, Nsid>;
 
 // Larger than any input the two procedures take
@@ -137,13 +137,11 @@ async function route(
 		return {};
 	}
 
-	// 3. The access check, asked by the authority's PDS, i.e. signed as the coordinator itself
-	if (method === "GET" && url.pathname === `/xrpc/${METHODS.checkUserAccess}`) {
-		const caller = await authenticate(
-			options,
-			request,
-			METHODS.checkUserAccess,
-		);
+	// 3. The access check, asked by the authority's PDS, i.e. signed as the coordinator itself:
+	//    may the repo read the space, and may it write. Without a repo (a syncer that is no
+	//    account) neither. clientId (the app's OAuth client) plays no part here
+	if (method === "GET" && url.pathname === `/xrpc/${METHODS.checkAccess}`) {
+		const caller = await authenticate(options, request, METHODS.checkAccess);
 		if (caller !== coordinator) {
 			throw new XrpcFailure(
 				403,
@@ -152,25 +150,19 @@ async function route(
 			);
 		}
 		const space = url.searchParams.get("space");
-		const user = url.searchParams.get("user");
-		const access = url.searchParams.get("access");
-		if (
-			space === null ||
-			user === null ||
-			(access !== "read" && access !== "write")
-		) {
-			throw new XrpcFailure(
-				400,
-				"InvalidRequest",
-				"space, user and access are required",
-			);
+		const repo = url.searchParams.get("repo");
+		if (space === null) {
+			throw new XrpcFailure(400, "InvalidRequest", "space is required");
 		}
-		const authorized = await api.checkUserAccess(
-			space as SpaceRef,
-			user as Did,
-			access as AccessKind,
+		if (repo === null) {
+			return { read: false, write: false };
+		}
+		const [read, write] = await Promise.all(
+			(["read", "write"] as const).map((access: AccessKind) =>
+				api.checkUserAccess(space as SpaceRef, repo as Did, access),
+			),
 		);
-		return { authorized };
+		return { read, write };
 	}
 
 	if (url.pathname.startsWith("/xrpc/")) {
