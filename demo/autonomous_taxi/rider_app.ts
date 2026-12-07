@@ -124,6 +124,10 @@ export class RiderApp {
 		private readonly config: DemoConfig,
 		private readonly router: RoadRouter | undefined,
 		private readonly hooks: RiderAppHooks,
+		// A wait of the config at the simulation's speed now (simulation/time_scale.ts); none: as
+		// configured
+		private readonly scaled: (intervalMs: number) => number = (intervalMs) =>
+			intervalMs,
 	) {}
 
 	// Whether the rider's places are fixed: while a request is checked or written, while its ride
@@ -308,19 +312,20 @@ export class RiderApp {
 		}
 	}
 
-	// The next request while waiting, after config.waitRetryMs
+	// The next request while waiting, after config.waitRetryMs at the simulation's speed
 	private scheduleTry(): void {
 		const waiting = this.waiting;
 		if (waiting === undefined) {
 			return;
 		}
-		const nextTryAt = new Date(Date.now() + this.config.waitRetryMs);
+		const waitMs = this.scaled(this.config.waitRetryMs);
+		const nextTryAt = new Date(Date.now() + waitMs);
 		waiting.timer = setTimeout(() => {
 			this.tryAgain().catch((error) => {
 				this.endWaiting();
 				this.hooks.onError?.(error);
 			});
-		}, this.config.waitRetryMs);
+		}, waitMs);
 		this.hooks.onWaiting?.({
 			since: waiting.since,
 			tries: waiting.tries,

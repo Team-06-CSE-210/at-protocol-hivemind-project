@@ -2,7 +2,9 @@ import type {
 	BillingPlan,
 	CommandLimits,
 	CoordinatorTask,
+	CrowdStats,
 	DemoEvent,
+	DemoSetup,
 	NextTimeScale,
 	Operator,
 	ProtocolStep,
@@ -42,6 +44,10 @@ export interface DemoState {
 	routing?: string;
 	// What the runner's commands may ask for; none until its first snapshot
 	limits?: CommandLimits;
+	// While the runner starts: how far it is
+	setup?: DemoSetup;
+	// The crowd of riders besides the page's, if there is one
+	crowd?: CrowdStats;
 }
 
 export const EMPTY_DEMO_STATE: DemoState = {
@@ -82,6 +88,8 @@ export function applyDemoEvent(
 				nextTimeScale: event.nextTimeScale,
 				routing: event.routing,
 				limits: event.limits,
+				setup: event.setup,
+				crowd: event.crowd,
 			};
 		}
 		case "zone":
@@ -98,8 +106,23 @@ export function applyDemoEvent(
 					operator.did === event.operator.did ? event.operator : operator,
 				),
 			};
-		case "taxiMoved":
-			return updateTaxi(state, event.did, { position: event.position });
+		// Many taxis at once: one new state for all of them
+		case "taxisMoved": {
+			const moved = new Map(
+				event.moves.map(({ did, position }) => [did, position]),
+			);
+			return {
+				...state,
+				taxis: state.taxis.map((taxi) => {
+					const position = moved.get(taxi.did);
+					return position === undefined ? taxi : { ...taxi, position };
+				}),
+			};
+		}
+		case "setup":
+			return { ...state, setup: event.setup };
+		case "crowd":
+			return { ...state, crowd: event.crowd };
 		case "taxiStatus":
 			return updateTaxi(state, event.did, { status: event.status });
 		case "taxiCourse":

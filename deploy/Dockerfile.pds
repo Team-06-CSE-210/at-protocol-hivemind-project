@@ -6,6 +6,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY deploy/pds_server.mjs ./
+COPY core/protocol/communication/native_crypto.ts ./
+COPY core/hivemind_pds/actor_db_pool.ts ./
 USER node
 EXPOSE 2583
 CMD ["node", "pds_server.mjs"]

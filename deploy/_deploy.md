@@ -15,13 +15,13 @@ How to run Hivemind on a server with a domain, so the taxi demo runs on a real n
 | `demo.env.example` | The demo runner's three secrets, and the optional Mapbox token, empty. |
 | `hivemind.example.json` | The deployment's config: the coordinator's (`main.js --config`) and the demo's (`demo.handleDomain`). Not secret. |
 
-The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `coordinator.env`, `demo.env`, `demo-access.txt`, `hivemind.json`), `data/` and `backup/` stay out of git (`.gitignore`).
+The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `demo-pds.env`, `coordinator.env`, `demo.env`, `demo-access.txt`, `hivemind.json`), the sites enabled in `sites/`, `data/` and `backup/` stay out of git (`.gitignore`).
 
 ## What is different from production
 
 - **The coordinator is a `did:plc`** on the Hivemind PDS, not `did:web:hivemind-network.com` (ADR-011). `scripts/set_up_coordinator.ts` creates its account and publishes its two DID entries; nothing has to be served at the domain's root.
 - **No payment service:** the coordinator runs with `billing.paymentRequired: false`, so operators are active when they register.
-- **The PDS's firehose** feeds the coordinator's index directly (`runtime.firehoseUrl`); no relay is needed, since every demo account lives on this PDS.
+- **The PDS's firehose** feeds the coordinator's index directly (`runtime.firehoseUrl`); no relay is needed, since every demo account lives on this PDS, or on the demo's own PDS, whose firehose the coordinator follows too (`runtime.moreFirehoseUrls`, A PDS for the demo's accounts).
 - **Spaces are followed by push** (ADR-016): the PDS calls the coordinator at `https://coordinator.example.org` and the demo runner at `https://demo.example.org` (`--space-notify-url` in `docker-compose.yml`) when a space they follow changes. Both URLs must be reachable from the server itself; Caddy passes the demo's two notification calls to the runner without the demo's password.
 
 ## Before you start
@@ -108,7 +108,7 @@ sed -i "s/^PDS_JWT_SECRET=.*/PDS_JWT_SECRET=$(openssl rand -hex 16)/" pds.env
 sed -i "s/^PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=.*/PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=$(openssl ecparam --name secp256k1 --genkey --noout --outform DER | tail --bytes=+8 | head --bytes=32 | xxd --plain --cols 32)/" pds.env
 ```
 
-`PDS_HOSTNAME`, the port and the data folders are set by `docker-compose.yml`. `PDS_CRAWLERS` asks the Bluesky relay to crawl the PDS, which makes the demo's public records (profiles, feed declarations) visible there; empty it to keep them on this server.
+`PDS_HOSTNAME`, the port and the data folders are set by `docker-compose.yml`. `PDS_CRAWLERS` asks the Bluesky relay to crawl the PDS, which makes the demo's public records (profiles, feed declarations) visible there; empty it to keep them on this server. The PDS does its key exchanges and signature checks with Node's built-in crypto (`core/protocol/communication/native_crypto.ts`), 5 to 20 times faster than the JavaScript the PDS ships with; `HIVEMIND_NATIVE_CRYPTO=0` in `pds.env` turns that off. It also keeps each account's database open between requests, with its statements prepared (`core/hivemind_pds/actor_db_pool.ts`); `HIVEMIND_DB_POOL=0` turns that off.
 
 ## 4. The deployment's config
 
@@ -185,7 +185,7 @@ The log ends with `Coordinator did:plc:... listening on port 2590`. A coordinato
 
 ## 9. An invite code for the demo accounts
 
-The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the first scenario (zone owner, operator, three taxis, rider), seventeen for the current one (two zone owners, three operators, eleven vehicles, rider). Twenty-five leave room for a larger fleet. A code that runs out stops the demo's setup; make a new one and put it in `demo.env`:
+The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the first scenario (zone owner, operator, three taxis, rider), seventeen for the current one (two zone owners, three operators, eleven vehicles, rider). Twenty-five leave room for a larger fleet. A larger demo (`HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD` in `demo.env`) needs one use per taxi and crowd rider more: about 360 for 200 taxis and 150 riders, so make that code with `"useCount": 400`. A code that runs out stops the demo's setup; make a new one and put it in `demo.env`:
 
 ```
 curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 25}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
@@ -232,6 +232,49 @@ docker compose restart demo
 Wait for `Waiting for the map` in `docker compose logs demo` (about 20 seconds) before opening the page.
 
 The hosted runner holds the demo accounts while it runs: stop it before the acceptance check or a run from a laptop (step 10). A deploy (Continuous deployment) starts it again.
+
+## A PDS for the demo's accounts (optional)
+
+One PDS is a single Node process and uses one core, however many the server has; with many taxis and riders it is the first thing to fill up (`docs/Load_Test.md`). A second PDS for the demo's accounts (taxis, riders, operators, zone owners) takes their writes, the reads of their records and their delegation tokens; the first keeps the coordinator, its spaces and their authorizations (ADR-019). Nothing changes until all of the steps below are done; a deploy without them runs one PDS as before.
+
+1. DNS: point `demo-pds.example.org` at the server, like the names of step 1. Its accounts' handles (`demo-rider.demo-pds.example.org`) need no records: the demo resolves them on the PDS itself.
+2. In `.env`, uncomment `DEMO_PDS_HOSTNAME` and `COMPOSE_PROFILES=demo-pds` and set the host name. The profile makes every `docker compose` command, the deploy's too, include the second PDS.
+3. Its settings and secrets, as in step 3, in a file of its own:
+   ```
+   cp ../core/hivemind_pds/pds.env.example demo-pds.env
+   ```
+   ```
+   sed -i "s/^PDS_ADMIN_PASSWORD=.*/PDS_ADMIN_PASSWORD=$(openssl rand -hex 16)/" demo-pds.env
+   ```
+   ```
+   sed -i "s/^PDS_JWT_SECRET=.*/PDS_JWT_SECRET=$(openssl rand -hex 16)/" demo-pds.env
+   ```
+   ```
+   sed -i "s/^PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=.*/PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=$(openssl ecparam --name secp256k1 --genkey --noout --outform DER | tail --bytes=+8 | head --bytes=32 | xxd --plain --cols 32)/" demo-pds.env
+   ```
+   Empty `PDS_CRAWLERS` there unless the demo's records should reach the Bluesky relay.
+4. Its data folder, and Caddy's site for it:
+   ```
+   mkdir -p data/demo-pds && chown 1000:1000 data/demo-pds
+   ```
+   ```
+   cp sites/demo-pds.caddy.example sites/demo-pds.caddy
+   ```
+5. Start it and check it answers:
+   ```
+   docker compose up -d demo-pds caddy
+   ```
+   ```
+   curl https://demo-pds.example.org/xrpc/_health
+   ```
+6. In `hivemind.json`: `"demo": { "handleDomain": "demo-pds.example.org", "pdsUrl": "https://demo-pds.example.org" }`, and in `"runtime"` `"moreFirehoseUrls": ["ws://demo-pds:2583"]`, so the coordinator indexes the demo's public records (feed declarations, agent profiles) from the second PDS's firehose, inside the server.
+7. An invite code from the second PDS for `demo.env` (`HIVEMIND_DEMO_INVITE_CODE`), as in step 9, with `PDS_ADMIN_PASSWORD` from `demo-pds.env` and its host name, and as many uses as the demo has accounts (`HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD`).
+8. Restart the coordinator and the demo:
+   ```
+   docker compose up -d coordinator demo
+   ```
+
+The demo creates its accounts anew on the second PDS; those on the first stay, unused. To go back, undo step 6 and remove the profile from `.env`.
 
 ## Continuous deployment
 

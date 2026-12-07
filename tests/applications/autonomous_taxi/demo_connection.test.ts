@@ -43,6 +43,37 @@ test("--network <file> reads the deployment's config file, the coordinator's and
 	assert.equal(target.handleDomain, "pds.example.com");
 });
 
+// ADR-019: the demo's accounts can live on a PDS of their own
+test("the demo's accounts go to a PDS of their own: locally with --demo-pds, in a deployment by demo.pdsUrl", async () => {
+	const local = await pdsTargetOf("local", { demoPds: true });
+	assert.equal(local.accountsPdsUrl, "http://localhost:2584");
+	assert.equal(local.handleDomain, "test2");
+	assert.equal(
+		local.configs.identity.pdsUrl,
+		LOCAL_COORDINATOR_CONFIGS.identity.pdsUrl,
+	);
+	assert.equal((await pdsTargetOf("local")).accountsPdsUrl, undefined);
+
+	const deployed = await pdsTargetOf(
+		configFile({
+			demo: {
+				handleDomain: "demo-pds.example.com",
+				pdsUrl: "https://demo-pds.example.com",
+			},
+		}),
+	);
+	assert.equal(deployed.accountsPdsUrl, "https://demo-pds.example.com");
+	assert.equal(deployed.handleDomain, "demo-pds.example.com");
+	await assert.rejects(
+		pdsTargetOf(
+			configFile({
+				demo: { handleDomain: "demo-pds.example.com", pdsUrl: 42 },
+			}),
+		),
+		DemoSetupError,
+	);
+});
+
 test("a config file without the demo's handle domain is refused", async () => {
 	await assert.rejects(
 		pdsTargetOf(

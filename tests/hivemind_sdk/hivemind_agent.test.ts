@@ -985,6 +985,55 @@ test("HivemindAgent.start rejects for a feed it cannot follow, after publishing 
 	await agent.stop();
 });
 
+test("a dispatch that names the winner closes the task for the router, and tells onClosed who won", async (t) => {
+	const closed: Array<[TaskId, string | undefined, string | undefined]> = [];
+	const world = await harness({
+		onClosed: (taskId, answer, winner) => {
+			closed.push([taskId, answer, winner]);
+		},
+	});
+	t.after(() => world.router.stop());
+	await world.router.start();
+	await world.publish();
+	await eventually(() => assert.equal(world.sent.length, 1));
+
+	// Closed by naming the winner (ADR-018), then deleted once the task ended: one onClosed
+	await world.coordinator.putSpaceRecord(
+		world.feed,
+		hivemind.coordinator.dispatch.$nsid,
+		world.dispatch.taskId,
+		l.asUnknown$TypedObject({
+			...world.dispatch,
+			assignedAgent: "did:plc:winner",
+		}),
+	);
+	await eventually(() => assert.equal(closed.length, 1));
+	await world.coordinator.deleteSpaceRecord(
+		world.feed,
+		hivemind.coordinator.dispatch.$nsid,
+		world.dispatch.taskId,
+	);
+	await world.router.settled();
+	assert.deepEqual(closed, [
+		[world.dispatch.taskId, "accept", "did:plc:winner"],
+	]);
+	// A dispatch already closed this way is never answered, even by an agent that sees it first
+	const late = taskIdFor("late");
+	await world.coordinator.putSpaceRecord(
+		world.feed,
+		hivemind.coordinator.dispatch.$nsid,
+		late,
+		l.asUnknown$TypedObject({
+			...world.dispatch,
+			taskId: late,
+			assignedAgent: "did:plc:winner",
+		}),
+	);
+	await world.router.settled();
+	assert.equal(world.sent.length, 1);
+	assert.equal(closed.length, 1);
+});
+
 test("tells onClosed once per forgotten task, and what the agent answered", async (t) => {
 	const closed: Array<[TaskId, string | undefined]> = [];
 	const world = await harness({
@@ -1685,6 +1734,39 @@ test("a declined task counts as lost when it closes, without a look at its task 
 	assert.deepEqual(world.lost, [world.taskId]);
 	assert.deepEqual(looked, []);
 	assert.deepEqual(world.errors, []);
+});
+
+// ADR-018: a dispatch closed by naming another agent tells the others that they lost
+test("an accepted task whose dispatch named another winner counts as lost, without a look at its task space", async (t) => {
+	const world = await assignmentHarness();
+	const looked: string[] = [];
+	const watch = world.taxi.watchSpace.bind(world.taxi);
+	world.taxi.watchSpace = async (space, onChange) => {
+		looked.push(space);
+		return watch(space, onChange);
+	};
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	world.runner.closed(world.taskId, "accept", "did:plc:someoneelse");
+	await world.runner.settled();
+	assert.deepEqual(world.lost, [world.taskId]);
+	assert.deepEqual(looked, []);
+	assert.deepEqual(world.errors, []);
+});
+
+test("an accepted task whose dispatch named the agent itself is carried out", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.assign();
+	world.runner.closed(world.taskId, "accept", world.taxi.did);
+	await world.runner.settled();
+	assert.equal(world.assignments.length, 1);
+	assert.deepEqual(world.lost, []);
 });
 
 test("does not look at a task the agent did not answer", async (t) => {

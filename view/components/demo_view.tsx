@@ -11,8 +11,10 @@ import {
 } from "react";
 import type {
 	Bounds,
+	CrowdStats,
 	DemoCommand,
 	DemoEvent,
+	DemoSetup,
 	GeoPoint,
 	NextTimeScale,
 } from "../../demo/autonomous_taxi/demo_events";
@@ -166,6 +168,7 @@ export default function DemoView() {
 				timeScale={state.timeScale}
 				nextTimeScale={state.nextTimeScale}
 				timeScaleLimits={state.limits?.timeScale}
+				crowd={state.crowd}
 				dark={dark}
 				onToggleDark={toggleDark}
 				onTimeScale={(timeScale) => send({ type: "setTimeScale", timeScale })}
@@ -186,6 +189,7 @@ export default function DemoView() {
 
 			<main className="workspace">
 				<div className="map-stage">
+					{state.setup !== undefined && <SetupProgress setup={state.setup} />}
 					<DemoMap
 						state={state}
 						task={task}
@@ -220,8 +224,9 @@ export default function DemoView() {
 					<div className="sidebar__content" role="tabpanel">
 						{!ready && (
 							<p className="empty-note">
-								Waiting for the demo runner. Start it with npm run demo in the
-								repository root.
+								{state.setup === undefined
+									? "Waiting for the demo runner. Start it with npm run demo in the repository root."
+									: "The demo runner is starting: the taxis and riders come online one by one."}
 							</p>
 						)}
 						{ready && tab === "ride" && (
@@ -315,6 +320,7 @@ function Header({
 	timeScale,
 	nextTimeScale,
 	timeScaleLimits,
+	crowd,
 	dark,
 	onToggleDark,
 	onTimeScale,
@@ -327,6 +333,8 @@ function Header({
 	nextTimeScale?: NextTimeScale;
 	// What the runner takes; none before its first snapshot
 	timeScaleLimits?: Bounds;
+	// The crowd of riders besides the page's, if the runner has one
+	crowd?: CrowdStats;
 	dark: boolean;
 	onToggleDark(): void;
 	onTimeScale(timeScale: number): void;
@@ -336,7 +344,6 @@ function Header({
 		() => setValue(nextTimeScale?.timeScale ?? timeScale),
 		[timeScale, nextTimeScale],
 	);
-	useSecondTicker(nextTimeScale !== undefined);
 	// Send the value once it has stopped changing, however it changed (dragging, keys, a click on
 	// the track), so the header never shows a speed the runner did not get. The callback is read
 	// from a ref: the page re-renders on every taxi move, which would restart the wait
@@ -361,22 +368,12 @@ function Header({
 				</span>
 			</div>
 			<div className="app-header__controls">
+				{/* The runner applies a new speed at the next assignment round, so the offers of
+				    one round all count in the same simulated seconds; the slider shows the speed
+				    asked for, and keeps its size whatever it shows */}
 				<label className="slider-field slider-field--header">
 					<span>
-						Simulated time <strong>{timeScale}× real time</strong>
-						{/* A new speed starts with the next assignment round, so the offers of one
-						    round all count in the same simulated seconds */}
-						{nextTimeScale !== undefined && (
-							<>
-								, <strong>{nextTimeScale.timeScale}×</strong> from the next
-								assignment round in {secondsUntil(nextTimeScale.at)} s
-							</>
-						)}
-						{nextTimeScale === undefined && value !== timeScale && (
-							<>
-								, <strong>{value}×</strong> once let go
-							</>
-						)}
+						Simulated time <strong>{value}× real time</strong>
 					</span>
 					<input
 						type="range"
@@ -390,6 +387,15 @@ function Header({
 				<span className="header-fact">
 					Routes: {routing ?? "straight lines"}
 				</span>
+				{crowd !== undefined && (
+					<span
+						className="header-fact"
+						title={`Besides the rider on this page, ${crowd.riders} riders ask for rides in the public zones, one after another. Of their ${crowd.requests} requests so far, ${crowd.assigned} got a taxi, ${crowd.completed} rides were completed, ${crowd.noOffers} found no taxi and ${crowd.otherEnds} ended otherwise.`}
+					>
+						Crowd: {crowd.riders} riders · {crowd.completed} of {crowd.requests}{" "}
+						rides done
+					</span>
+				)}
 				<span
 					className={`header-fact${anomalies > 0 ? " is-warn" : ""}`}
 					title="The coordinator checks every step against the rules of the protocol and logs a step that breaks one as an anomaly. Filter the inspector by Anomalies to see them."
@@ -421,19 +427,20 @@ function Header({
 	);
 }
 
-// Whole seconds until a time, at least 0
-function secondsUntil(time: string): number {
-	return Math.max(0, Math.round((Date.parse(time) - Date.now()) / 1000));
-}
-
-// Render again every second while active, for a countdown
-function useSecondTicker(active: boolean): void {
-	const [, setTick] = useState(0);
-	useEffect(() => {
-		if (!active) {
-			return;
-		}
-		const timer = setInterval(() => setTick((tick) => tick + 1), 1000);
-		return () => clearInterval(timer);
-	}, [active]);
+// While the runner starts: how many taxis and riders are online, over the map. Setting up an
+// account and its records takes a few calls to the PDS each, so a large demo needs a while
+function SetupProgress({ setup }: { setup: DemoSetup }) {
+	const done = setup.taxisReady + setup.ridersReady;
+	const total = setup.taxis + setup.riders;
+	return (
+		<div className="setup-progress" role="status">
+			<strong>Starting the demo: waiting for the agents</strong>
+			<span>
+				{setup.taxisReady} of {setup.taxis} taxis online
+				{setup.riders > 0 &&
+					` · ${setup.ridersReady} of ${setup.riders} riders registered`}
+			</span>
+			<progress max={Math.max(total, 1)} value={done} />
+		</div>
+	);
 }

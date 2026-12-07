@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { Coverage } from "../../../demo/autonomous_taxi/demo_events.js";
 import {
+	EDGE_MARGIN_METERS,
 	HomeArea,
 	pointAt,
 } from "../../../demo/autonomous_taxi/simulation/home_area.js";
 import { straightLineDistance } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 
-// Where a free taxi cruises: the edge score of its zones (0 at the centre, 1 on the border), the
-// turning points of a round, and the way back in. Pure geometry, no network.
+// Where a free taxi cruises: the flat edge score of its zones (1 deep inside, falling to 0 on the
+// border over the last kilometre, -1 outside), the turning points of a round, and the way back
+// in. Pure geometry, no network.
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Fixtures
@@ -37,6 +39,20 @@ const SQUARE: Coverage = {
 	points: SQUARE_CORNERS,
 };
 
+// An L: the square without its north-east quarter, so its middle lies on the border and the
+// north-east quarter is outside
+const L_SHAPE: Coverage = {
+	$type: "com.hivemind-network.defs#geoPolygon",
+	points: [
+		SQUARE_CORNERS[0],
+		{ latE7: DOWNTOWN.latE7 + 100_000, lonE7: DOWNTOWN.lonE7 },
+		DOWNTOWN,
+		{ latE7: DOWNTOWN.latE7, lonE7: DOWNTOWN.lonE7 + 100_000 },
+		SQUARE_CORNERS[2],
+		SQUARE_CORNERS[3],
+	],
+};
+
 // A repeatable stand-in for Math.random
 function seeded(seed: number): () => number {
 	let state = seed;
@@ -51,41 +67,59 @@ function seeded(seed: number): () => number {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 describe("home area: edge score", () => {
-	test("a circle scores 0 at its centre, 1 on its border, above 1 outside", () => {
+	test("a circle scores 1 deep inside, falling to 0 over the last kilometre, -1 outside", () => {
 		const area = new HomeArea([CIRCLE]);
 
-		assert.equal(area.edgeScore(DOWNTOWN), 0);
+		assert.equal(area.edgeScore(DOWNTOWN), 1);
+		assert.equal(area.edgeScore(pointAt(DOWNTOWN, 3_000, NORTH)), 1);
 		assert.ok(
-			Math.abs(area.edgeScore(pointAt(DOWNTOWN, 2_250, NORTH)) - 0.5) < 0.01,
+			Math.abs(area.edgeScore(pointAt(DOWNTOWN, 4_000, EAST)) - 0.5) < 0.01,
 		);
-		assert.ok(
-			Math.abs(area.edgeScore(pointAt(DOWNTOWN, 4_500, EAST)) - 1) < 0.01,
-		);
-		assert.ok(area.edgeScore(pointAt(DOWNTOWN, 9_000, EAST)) > 1.9);
+		assert.ok(Math.abs(area.edgeScore(pointAt(DOWNTOWN, 4_499, EAST))) < 0.01);
+		assert.equal(area.edgeScore(pointAt(DOWNTOWN, 9_000, EAST)), -1);
 		assert.equal(area.contains(pointAt(DOWNTOWN, 4_400, NORTH)), true);
 		assert.equal(area.contains(pointAt(DOWNTOWN, 4_700, NORTH)), false);
 	});
 
-	test("a polygon scores along the ray from the mean of its corners to its border", () => {
+	test("a polygon scores by the distance to its nearest edge", () => {
 		const area = new HomeArea([SQUARE]);
-		const northEdge = {
-			latE7: DOWNTOWN.latE7 + 100_000,
+		// The square's north edge is about 1.1 km north of downtown
+		const halfMarginInside = {
+			latE7:
+				DOWNTOWN.latE7 +
+				100_000 -
+				Math.round((EDGE_MARGIN_METERS / 2 / 111_320) * 1e7),
 			lonE7: DOWNTOWN.lonE7,
 		};
-		const halfwayEast = {
-			latE7: DOWNTOWN.latE7,
+
+		// The nearest edges, east and west, are about 937 m from downtown
+		assert.ok(Math.abs(area.edgeScore(DOWNTOWN) - 0.937) < 0.01);
+		assert.ok(Math.abs(area.edgeScore(halfMarginInside) - 0.5) < 0.01);
+		assert.ok(Math.abs(area.edgeScore(SQUARE_CORNERS[1])) < 0.01);
+		assert.equal(
+			area.edgeScore({
+				latE7: DOWNTOWN.latE7 + 120_000,
+				lonE7: DOWNTOWN.lonE7,
+			}),
+			-1,
+		);
+	});
+
+	test("a polygon that is not convex scores right in its notch", () => {
+		const area = new HomeArea([L_SHAPE]);
+		const inNotch = {
+			latE7: DOWNTOWN.latE7 + 50_000,
 			lonE7: DOWNTOWN.lonE7 + 50_000,
 		};
-		const corner = SQUARE_CORNERS[1];
+		const inLeg = {
+			latE7: DOWNTOWN.latE7 - 50_000,
+			lonE7: DOWNTOWN.lonE7 - 50_000,
+		};
 
-		assert.equal(area.edgeScore(DOWNTOWN), 0);
-		assert.ok(Math.abs(area.edgeScore(northEdge) - 1) < 1e-6);
-		assert.ok(Math.abs(area.edgeScore(halfwayEast) - 0.5) < 1e-6);
-		assert.ok(Math.abs(area.edgeScore(corner) - 1) < 1e-6);
-		assert.equal(
-			area.contains({ latE7: DOWNTOWN.latE7 + 120_000, lonE7: DOWNTOWN.lonE7 }),
-			false,
-		);
+		assert.equal(area.contains(inNotch), false);
+		assert.equal(area.contains(inLeg), true);
+		// The way back from the notch ends inside the L, not at its middle on the border
+		assert.ok(area.edgeScore(area.wayBack(inNotch)) >= 0.5);
 	});
 
 	test("with several zones, a point is as far inside as in the zone it lies deepest in", () => {
@@ -95,7 +129,7 @@ describe("home area: edge score", () => {
 			{ ...CIRCLE, center: uptown, radiusMeters: 2_000 } as Coverage,
 		]);
 
-		assert.equal(area.edgeScore(uptown), 0);
+		assert.equal(area.edgeScore(uptown), 1);
 		assert.equal(area.contains(pointAt(uptown, 1_000, EAST)), true);
 		assert.equal(area.contains(pointAt(DOWNTOWN, 10_000, NORTH)), false);
 	});
@@ -115,33 +149,36 @@ describe("home area: cruising", () => {
 		assert.ok(straightLineDistance(first, second) > 1_000);
 	});
 
-	test("near the border, both turning points lie well inside, whatever the draw", () => {
+	test("near the border, both turning points lie inside with a margin, whatever the draw", () => {
 		const area = new HomeArea([CIRCLE]);
 		const nearBorder = pointAt(DOWNTOWN, 4_300, EAST);
 
 		for (let seed = 1; seed <= 50; seed++) {
 			const points = area.turningPoints(nearBorder, 1_200, seeded(seed));
 			for (const point of points) {
-				assert.ok(area.edgeScore(point) <= 0.85, `seed ${seed}`);
+				assert.ok(area.edgeScore(point) >= 0.3, `seed ${seed}`);
 			}
 		}
 	});
 
-	test("a zone too small for the radius gets points toward its centre", () => {
+	test("a zone too small for the radius gets points toward its anchor", () => {
 		const area = new HomeArea([{ ...CIRCLE, radiusMeters: 300 } as Coverage]);
 		const start = pointAt(DOWNTOWN, 200, NORTH);
 		const [first, second] = area.turningPoints(start, 1_200, seeded(3));
 
-		assert.ok(area.edgeScore(first) < area.edgeScore(start));
+		assert.ok(
+			straightLineDistance(first, DOWNTOWN) <
+				straightLineDistance(start, DOWNTOWN),
+		);
 		assert.deepEqual(second, DOWNTOWN);
 	});
 
-	test("the way back from outside ends well inside, toward the centre", () => {
+	test("the way back from outside ends well inside, toward the anchor", () => {
 		const area = new HomeArea([CIRCLE]);
 		const outside = pointAt(DOWNTOWN, 7_000, EAST);
 		const back = area.wayBack(outside);
 
-		assert.ok(Math.abs(area.edgeScore(back) - 0.6) < 0.01);
-		assert.ok(straightLineDistance(back, outside) < 7_000);
+		assert.ok(area.edgeScore(back) >= 0.5);
+		assert.ok(straightLineDistance(back, outside) < 4_000);
 	});
 });

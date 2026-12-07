@@ -8,10 +8,10 @@ The main interface for building and simulating applications with the Hivemind pr
 | `hivemind_requester.ts` | `HivemindRequester` (`RequesterClient`): registers as requester and writes requests with `submitRequest`, which checks a request against the lexicon and its task type's module and writes it into the coordinator's request intake through the requester's own PDS. `request()` returns a `RequesterTask` (`TaskHandle`) that follows the task space. | done: K3 (#22), K6 (#40) |
 | `hivemind_organization.ts` | `HivemindOrganization` (`OrganizationClient`): registers as operator and enrolls agents through the coordinator's `register` procedure, declares feeds (`declareFeed`) and manages private allowlists (`setFeedMember`) | done: K1 (#37), K2 (#38) |
 | `hivemind_agent.ts` | `HivemindAgent` (`AgentClient`): publishes the agent's profile and runs `AgentOfferRouter`, which follows the feeds listed in the profile, asks `AgentBehavior.onDispatch`, writes offers and declines, withdraws offers, and declines the agent's other open tasks once it has won one (`declineOthers`). `AgentAssignmentRunner`: once an accepted task's collection ends, opens its task space, acts on a verified assignment through `AgentBehavior.onAssignment` and writes its progress, or calls `onLost` | profile and offers done: K1 (#37), K4 (#26); assignments: K5 (#39), run by `HivemindAgent` |
-| `agent_status.ts` | `AgentStatusReporter`: writes the behavior's `status()` into the offer intake as `agent.status` (ADR-017): at start, every `statusIntervalMs` (30 s by default) and whenever an assignment starts or ends; the position rounded to about 500 m, and busy while an assignment runs | run by `HivemindAgent` for a behavior with `status` |
+| `agent_status.ts` | `AgentStatusReporter`: writes the behavior's `status()` into the offer intake as `agent.status` (ADR-017): at start and whenever an assignment starts or ends; in between it looks every `statusIntervalMs` (30 s by default) and writes only what the coordinator's pre-filter would notice (another operational status or capacity, a position 1 km or more from the last one written), or after 5 min without a write. The position rounded to about 500 m, and busy while an assignment runs | run by `HivemindAgent` for a behavior with `status` |
 | `assignment_config.ts` | `AssignmentConfig`, `DEFAULT_ASSIGNMENT_CONFIG`: how long an agent looks for the task space of an accepted task (the access window), and the retries of verifications and progress writes | used by `AgentAssignmentRunner` |
 | `offer_routing_config.ts` | `OfferRoutingConfig`, `DEFAULT_OFFER_ROUTING_CONFIG`: bounded write retry count and delay | used by `AgentOfferRouter` |
-| `task_following_config.ts` | `TaskFollowingConfig`, `DEFAULT_TASK_FOLLOWING_CONFIG`: waits between attempts to follow a task space the requester cannot read yet | used by `RequesterTask` |
+| `task_following_config.ts` | `TaskFollowingConfig`, `DEFAULT_TASK_FOLLOWING_CONFIG`: the wait before the first attempt to follow a task space (500 ms: the coordinator has not opened it yet) and between attempts while the requester cannot read it | used by `RequesterTask` |
 
 ## Onboarding
 
@@ -128,11 +128,14 @@ won another task meanwhile declines instead. A behavior without `onRefine` answe
 from a router without `self`, is refused like an invalid accept: reported through `onError`, not
 written.
 
-Once every dispatch of a task is deleted and no decision or write is running, the router forgets
-the task, so a long-running agent keeps state only for open dispatches (`trackedTasks` counts
-them). A deleted dispatch does not come back, and a withdrawal after collection changes nothing.
-`onClosed` reports that point with what the intake may hold from the agent (an accept, a decline,
-or nothing), and `AgentAssignmentRunner.closed` checks an accepted task there for a win.
+A dispatch closes when the coordinator deletes it or names the agent the task went to
+(`assignedAgent`, ADR-018). Once every dispatch of a task is closed and no decision or write is
+running, the router forgets the task, so a long-running agent keeps state only for open dispatches
+(`trackedTasks` counts them). A closed dispatch does not open again (the delete that follows a
+named winner, or a replay of the closed record, changes nothing), and a withdrawal after
+collection changes nothing. `onClosed` reports that point with what the intake may hold from the
+agent (an accept, a decline, or nothing) and the winner if a dispatch named one, and
+`AgentAssignmentRunner.closed` decides there whether the agent won.
 
 Accepts need a payload that the task type's module accepts for the dispatch (`moduleForPayload`,
 then `parseOffer` against the dispatch's payload; coarsening keeps what that check reads). The
@@ -171,15 +174,17 @@ default it is a `DidAttestationVerifier` that resolves DID documents on the netw
 (`IdResolver` with a `MemoryCache`); a local network with made-up DIDs passes its own, as the
 tests do. `stop()` stops both and waits for an assignment being carried out.
 
-Once a task the agent accepted closes, the runner opens its task space. Access means the agent won;
-a refusal (`SpaceAccessDeniedError`) means it lost, and `onLost` is called (`task_lifecycle.md`,
-Who learns what). The coordinator deletes the dispatches before it adds the winner to the task
-space: in auto mode right away, in choose mode once the requester selects, within the
-coordinator's selection window (60 s by default), and it tries a failed write again after 1 s,
-doubling up to 1 min (ADR-007). A refusal is therefore tried again, waiting 1 s, doubling up to 8 s,
-for an access window of two minutes by default (`AssignmentConfig`), before it counts. A task the
-agent declined cannot be won: it counts as lost as soon as it closes, without a look at its task
-space. Access can come before the assignment record, which the runner then waits for.
+Once a task the agent accepted closes, the runner decides (`task_lifecycle.md`, Who learns what).
+A dispatch that named another agent as the winner means the agent lost: `onLost` is called without
+a look at the task space (ADR-018). One that named this agent means it won, and the runner opens
+the task space, which the coordinator let it into before it closed the dispatch. Without a named
+winner (dispatches deleted by a coordinator before ADR-018, or a closing update the feed replaced
+before the agent read it) the runner opens the task space once: access means the agent won, a
+refusal (`SpaceAccessDeniedError`) that it lost (ADR-016). Only a failure to reach the space host
+is tried again, waiting 1 s, doubling up to 8 s, for an access window of two minutes by default
+(`AssignmentConfig`). A task the agent declined cannot be won: it counts as lost as soon as it
+closes, without a look at its task space. Access can come before the assignment record, which the
+runner then waits for.
 
 Only an assignment record written by the coordinator is taken, once per task. The runner acts on it
 only if its attestation verifies against a trusted coordinator, it names this agent and this task,

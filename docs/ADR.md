@@ -383,7 +383,7 @@ Every agent of a matched feed answered every dispatch. With 40 taxis and 20 ride
 
 ### Decision
 
-- **Agents report a coarse status.** `agent.status` (key `self`): `operationalStatus` (available, busy, charging, maintenance), a `position` rounded to about 500 m (the dispatches' grid, `coarse_location.ts`), and a `capacity` in a task type's terms (a ride: `mobility.ride#capacity`, its seats). Agents write it into the offer intake, which only the coordinator reads, at a fixed interval and whenever an assignment starts or ends. The SDK does this for a behavior that implements `AgentBehavior.status` (`hivemind_sdk/agent_status.ts`), at `AgentClientOptions.statusIntervalMs` (30 s by default), and reports busy while an assignment runs.
+- **Agents report a coarse status.** `agent.status` (key `self`): `operationalStatus` (available, busy, charging, maintenance), a `position` rounded to about 500 m (the dispatches' grid, `coarse_location.ts`), and a `capacity` in a task type's terms (a ride: `mobility.ride#capacity`, its seats). Agents write it into the offer intake, which only the coordinator reads, at start and whenever an assignment starts or ends; in between, only what the pre-filter would notice: another operational status or capacity, or a position at least 1 km from the last one written, and otherwise after 5 min, well within `statusMaxAgeMs`. The SDK does this for a behavior that implements `AgentBehavior.status` (`hivemind_sdk/agent_status.ts`), looking every `AgentClientOptions.statusIntervalMs` (30 s by default), and reports busy while an assignment runs.
 - **The coordinator pre-filters.** It keeps the latest status of each agent in memory (`AgentStatusIndex`; older than `statusMaxAgeMs`, 10 min, counts as unknown). A new task's dispatches name the agents that may answer (`coordinator.dispatch#candidates`): the eligible agents not assigned elsewhere, those whose status says available ranked by the task type's `candidateScore` (a ride: distance to the pickup, with seats enough), then those without a status. Busy agents and those that do not fit are left out. An agent not named does not answer; the coordinator ignores it if it does. Collection ends early once every agent named has answered.
 - **Batches widen the search.** The first batch names `candidatesPerTask` agents (20; per task type in `candidatesPerTaskType`). If no agent takes the task, the next batch names `searchGrowthFactor` (2) times as many, keeps the earlier ones and their answers, and gets an answer window of its own, up to `searchBatches` (3). Then the task ends in `noOffers`. `taskState#search` (batch, batches, agents asked) lets the requester show that the search is widening, and in `noOffers` that the widest search found no one. A request with `widestSearch` starts at the last batch; the demo's rider uses it when keeping a request.
 - **The load decides how many.** The coordinator names at most `candidateBudgetPerMinute` (1,200; per task type in `candidateBudgetsPerMinute`) agents per minute and task type, counted with the load monitor of ADR-013. Past it the batches shrink, but never below `minCandidatesPerTask` (10, grown like the batches). The two-step refinement then asks the best few of those who answered, within its own budget, as before.
@@ -392,8 +392,54 @@ Every agent of a matched feed answered every dispatch. With 40 taxis and 20 ride
 ### Consequences
 
 - A dispatch costs at most its batch's answers, mostly from agents that can take it, instead of one answer per agent of the feed.
-- Agents learn when they are among the candidates of a task, and the coordinator learns roughly where each agent is, every interval. Neither learns more about the requester than before.
+- Agents learn when they are among the candidates of a task, and the coordinator learns roughly where each agent is, to within about a kilometre. Neither learns more about the requester than before.
 - A batch that finds no taker adds an answer window to the wait; a task whose batches all fail takes up to three windows.
 - Statuses live in memory: after a restart the intake replays them, and agents without one are still asked, after those with one.
 - The protocol log leaves statuses out; they belong to no task and would make up most of it.
-- Status reports are writes too: at 200 agents every 30 s, about 7 a second. A deployment can lengthen the interval; the demo lengthens it as the simulation runs faster.
+- Status reports are writes too: at 200 agents every 30 s, about 7 a second. Writing only changes cuts that to the agents that moved a kilometre or changed their status, and one heartbeat per agent every 5 min (perf/fewer-sqlite). A deployment can lengthen the interval; the demo lengthens it as the simulation runs faster.
+
+## ADR-018: The dispatch names the winner, so only the winner opens the task space
+
+Date: 2026-12-07. Status: proposed (perf/demo-at-scale). Changes how agents learn their outcome in ADR-016.
+
+### Context
+
+Under ADR-016 every agent that accepted a task looks at its task space once the dispatches close: it won if it is let in, and lost if it is refused. Each look costs the agent's PDS a signed delegation token and the space host a signed authorization, with a P-256 key exchange on both sides (ADR-015). Only one agent is let in; with batches of 20 candidates (ADR-017) about as many are refused. In the load test (`docs/Load_Test.md`) with 200 taxis and 150 riders these were the most frequent calls: 2,420 a minute, 1,039 of the authorizations refused, on a PDS that was already at its one core. The prototype's design (Preliminary Prototype Summary, steps 32 and 34) closed dispatches by rewriting them with the reason `assigned`, and losers still asked for the task space.
+
+Also, every state change of a task repeated every write of the earlier ones: the task space (whose creation then failed as existing), the requester's and the winner's membership, the assignment.
+
+### Decision
+
+- **Closing names the winner.** When a task is assigned (in choose mode once the requester selected), the coordinator rewrites each of its dispatches with `assignedAgent`, the agent it went to, after the winner joined the task space and the assignment was written. It deletes the dispatches once the task ends. A task that ends without an assignment (cancelled, no offers, expired, failed before an assignment) has its dispatches deleted at once, as before.
+- **Agents decide from the feed.** An agent that accepted and sees another agent named has lost, and does not ask for the task space. One that sees itself named opens the task space. A dispatch deleted without a name (a coordinator before this ADR, or an agent so far behind that the feed's later delete replaced the closing update before it read it) is handled as in ADR-016: look once, refused means lost.
+- **The protocol log checks it.** A dispatch that names a winner counts as closed; it must name the agent of the signed assignment (anomaly `wrongWinner`).
+- **Each state change makes only the writes it adds** (`TaskRecord.written`): the task space and its requester once, the assignment and the winner's membership once, the dispatches named once and deleted once. A restart publishes a running task in full again, as before (ADR-007).
+
+### Consequences
+
+- The losing agents' looks at the task space are gone: per task about two signed calls for each agent that accepted and lost. What the load test still saw refused (`docs/Load_Test.md`, a run that logged each refusal at 200 taxis and 150 riders) was mostly requesters waiting for their task space while the coordinator, under load, opened it late (85%), and agents that answered a task that then ended without an assignment (12%): its dispatches are deleted without a name, so each of them looks once, as in ADR-016. Closing those dispatches with an outcome before deleting them would spare these looks too.
+- One more write per dispatch of an assigned task (the closing update); the delete moves to the task's end, so a closed dispatch stays in its feed while the task runs.
+- **Every agent that reads the feed learns which agent won each task**, agents of other operators too; still nothing about the requester. Accepted for the demo. Later, the DID can give way to a tag only the winner recognises: for example an HMAC of the task ID under a secret the coordinator shares with each agent at enrollment (or derives by key agreement with the agent's key). Agents would compare the tag with their own, and could not tell who else won or link one task's winner to another's.
+- Repeated writes of earlier states are gone: the calls for task spaces and their members (`createSpace` that failed as existing, `putMembers`) fell from 7.8 to 2.5 per request in the load test.
+
+## ADR-019: The demo's accounts on a PDS of their own
+
+Date: 2026-12-07. Status: proposed (perf/demo-at-scale).
+
+### Context
+
+A PDS is one Node process and uses one core. In the demo deployment every account lives on one PDS: the coordinator, whose spaces it hosts, and the demo's zone owners, operators, taxis and riders. The load test (`docs/Load_Test.md`) found that PDS at its one core with 100 taxis and 75 riders on a machine whose cores are about three times faster than the demo server's, while the server's other cores stayed mostly idle. Most of its work is per account: each write to a space is stored, MAC'd and signed by the writer's PDS, each read of a writer's records is answered by the writer's PDS, and each delegation token comes from the account's own PDS. Only the authorizations, the space's writer list and the coordinator's own records stay with the space host.
+
+### Decision
+
+- **Optionally, a second PDS for the demo's accounts.** The demo's config names it (`demo.pdsUrl` in the deployment's `hivemind.json`; locally `run_demo.ts --network local --demo-pds`), and the demo creates and logs in to its accounts there. The coordinator, its account and its spaces stay on the first PDS.
+- **The coordinator follows both firehoses.** Feed declarations and agent profiles are public records of the demo's accounts; without a relay, the coordinator follows the second PDS's firehose besides the first (`runtime.moreFirehoseUrls`; the gateway's `firehoseService` takes several), as does the demo's protocol log.
+- **Off by default.** In the deployment the second PDS is a compose profile (`demo-pds`), its secrets an optional file (`demo-pds.env`) and its Caddy site a file to copy (`sites/demo-pds.caddy.example`; the Caddyfile imports `sites/*.caddy`, and a glob without matches is no error). A deploy without them runs one PDS as before. Locally, `start_local.ts --demo-pds` runs the second PDS in the same process, `--demo-pds-only` in a process of its own.
+
+### Consequences
+
+- Two cores for the PDS work instead of one; the space host's share (authorizations, writer lists, the coordinator's own writes) stays on the first.
+- One more service to run, back up and keep on the same beta (ADR-015): its own data folder, secrets, host name and invite codes.
+- The demo's accounts are created anew on the second PDS; those on the first stay unused.
+- Cross-PDS spaces are what the Spaces beta is built for, and the demo now uses them: a writer on one PDS in a space hosted by another.
+- The demo's handles on the second PDS are not resolvable from outside (no wildcard certificates); the demo resolves them on the PDS itself, and everything else uses DIDs.

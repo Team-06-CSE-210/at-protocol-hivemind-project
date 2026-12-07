@@ -53,3 +53,7 @@
 		}
 	}
 }
+
+# Further sites, one file each in sites/ (docker-compose.yml mounts it): the demo's own PDS, if it
+# has one (sites/demo-pds.caddy.example). A glob that matches nothing is no error
+import sites/*.caddy

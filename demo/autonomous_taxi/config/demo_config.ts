@@ -27,6 +27,12 @@ export interface DemoConfig {
 	readonly commandLimits: CommandLimits;
 	// Protocol steps a page that connects late receives in its first snapshot
 	readonly maxStepsInSnapshot: number;
+	// Real milliseconds the taxis' moves are gathered for before they go out to the pages as one
+	// event
+	readonly moveBatchMs: number;
+	// The crowd of riders besides the page's (crowd.ts, run_demo.ts --crowd): the mean real
+	// milliseconds a rider pauses between rides at the fleet's time scale
+	readonly crowdPauseMs: number;
 	// Coordinator tasks the runner keeps for a page that connects late: the latest ones, so a
 	// demo that runs for days does not keep every ride
 	readonly maxTasksInSnapshot: number;
@@ -103,6 +109,8 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 		passengers: { min: 1, max: 8 },
 	},
 	maxStepsInSnapshot: 500,
+	moveBatchMs: 250,
+	crowdPauseMs: 60_000,
 	maxTasksInSnapshot: 50,
 	selectionDelayMs: 2_000,
 	// Long enough for taxis to finish rides or move, short enough that the rider sees it try

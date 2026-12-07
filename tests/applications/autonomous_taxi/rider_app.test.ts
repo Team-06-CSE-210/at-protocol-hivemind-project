@@ -466,11 +466,16 @@ test("a rider who waits for a free taxi gets one once a taxi may answer again", 
 	}
 	assert.equal((await retries[0]).phase, "noOffers");
 
-	// 3. The operators pay again: a later request gets a taxi, and the waiting ends with it
+	// 3. The operators pay again: a later request gets a taxi, and the waiting ends with it. At this
+	//    speed the ride can be over before the rider first reads its task space, so the rider may
+	//    never see the assigned phase itself: the ride names its taxi either way
 	for (const { did } of world.operators) {
 		await world.setOperatorSuspended(did, false);
 	}
-	const assigned = await shown(rides, ({ phase }) => phase === "assigned");
+	const assigned = await shown(
+		rides,
+		({ assignedAgent }) => assignedAgent !== undefined,
+	);
 	assert.notEqual(assigned.taskId, rides[0].taskId);
 	const ride = await retries.at(-1);
 	assert.equal(ride?.phase, "completed");

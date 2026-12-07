@@ -8,6 +8,7 @@ import {
 } from "../../../demo/autonomous_taxi/demo_network.js";
 import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
 import {
+	callsByTaxi,
 	dispatchesOf,
 	expectedCalls,
 	milestonesOf,
@@ -34,12 +35,14 @@ test("the scenario's ride completes through the coordinator and the SDK", async 
 
 	// Onboarding went through the coordinator's calls, with the payment stand-in
 	assert.deepEqual(
-		ride.calls.map(({ summary }) => summary),
+		callsByTaxi(ride),
 		expectedCalls(ride, { paymentFirst: true }),
 	);
 
-	// The pickup lies in three overlapping public zones, so the call for offers went to each
-	assert.equal(dispatchesOf(ride), 3);
+	// The pickup lies in three public zones, but the drop-off leaves downtown, which like every
+	// public zone takes only rides that stay inside it (coversWholeTask): the call for offers went
+	// to the other two
+	assert.equal(dispatchesOf(ride), 2);
 
 	// A taxi of the fleet carried the ride out, and the rider saw its final report
 	assert.ok(ride.taxis.includes(ride.completed.assignedAgent as never));

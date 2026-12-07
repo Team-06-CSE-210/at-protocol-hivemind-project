@@ -2,17 +2,15 @@ import type { Coverage, GeoPoint } from "../demo_events.js";
 
 // Where a simulated taxi belongs while it has no ride: the zones its operator serves (the feed
 // declarations' coverage). A free taxi outside them drives back in before it cruises; one
-// inside cruises through turning points that keep it inside, pulled toward the centre the
-// closer it gets to the border.
+// inside cruises through turning points that keep it inside, pulled toward the zone's anchor the
+// closer it gets to the border. The taxi checks whether it is still inside every
+// CruiseConfig.homeCheckMs, not at every move.
 //
-// Cheap on purpose: an edge score per zone, from a distance or a few edge crossings, and a
-// handful of tries per round. No route request beyond the one each round makes anyway.
-//
-// Edge score: 0 at a zone's centre, 1 on its border, above 1 outside, measured along the ray
-// from the centre through the point. For a polygon the centre is the mean of its corners, so
-// the score is exact for polygons that are star-shaped around it (every convex one); San Diego's
-// county polygon is one. Distances are planar around each zone's centre, which is close enough
-// for zones of up to a hundred kilometres.
+// Edge score, flat: 1 deep inside a zone, falling linearly to 0 on its border over the last
+// EDGE_MARGIN_METERS, -1 outside. Cheap: one point-in-polygon test and the distance to each edge,
+// for a zone of any shape (the demo's zones are drawn by hand and not convex). Distances are
+// planar around each zone's middle, which is close enough for zones of up to a hundred
+// kilometres. No route request beyond the one each round makes anyway.
 // Used by: simulation/taxi_behavior.ts, demo_network.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -22,128 +20,153 @@ import type { Coverage, GeoPoint } from "../demo_events.js";
 const E7 = 10_000_000;
 // Meters per degree of latitude, and of longitude at the equator (WGS 84, rounded)
 const METERS_PER_DEGREE = 111_320;
-// Below this edge score a taxi cruises in every direction; from it to the border, the turning
-// points lean more and more toward the centre
-const FREE_SCORE = 0.5;
-// The highest edge score a turning point may have: a margin inside the border, since the roads
+// Over the last this many meters to the border the edge score falls from 1 to 0
+export const EDGE_MARGIN_METERS = 1_000;
+// The lowest edge score a turning point may have: a margin inside the border, since the roads
 // between two turning points bend
-const TURN_SCORE = 0.85;
-// Where the way back ends: this far out from the centre, measured as an edge score
-const BACK_SCORE = 0.6;
-// Tries to find two turning points inside before falling back to points toward the centre
+const TURN_SCORE = 0.3;
+// Where the way back ends: the first point toward the anchor with this edge score
+const BACK_SCORE = 0.5;
+// Tries to find two turning points inside before falling back to points toward the anchor
 const TURN_ATTEMPTS = 8;
+// Points tried on the way from a taxi to a zone's anchor, for the way back
+const BACK_STEPS = 24;
+// The anchor of a polygon: the best of a grid of this many points per side over its box
+const ANCHOR_GRID = 24;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Zones
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// A point in meters east (x) and north (y) of a zone's centre
+// A point in meters east (x) and north (y) of a zone's middle
 interface Planar {
 	x: number;
 	y: number;
 }
 
-// One zone: its centre, and the edge score of a point
+// One zone: a point well inside it (its anchor), and the edge score of a point
 class Zone {
-	readonly centre: GeoPoint;
-	// Meters per degree of longitude at the centre's latitude
+	readonly anchor: GeoPoint;
+	// The middle of the zone's box, which planar coordinates are measured from
+	private readonly middle: GeoPoint;
+	// Meters per degree of longitude at the middle's latitude
 	private readonly metersPerLonDegree: number;
-	// The polygon's corners around the centre; none for a circle
+	// The polygon's corners; none for a circle
 	private readonly corners?: Planar[];
 	private readonly radiusMeters?: number;
 
-	// A circle, or a polygon around the mean of its corners
 	constructor(coverage: Coverage) {
 		if (coverage.$type === "com.hivemind-network.defs#geoCircle") {
-			this.centre = coverage.center;
+			this.middle = coverage.center;
 			this.radiusMeters = coverage.radiusMeters;
 		} else {
-			const { points } = coverage;
-			this.centre = {
-				latE7: Math.round(
-					points.reduce((sum, { latE7 }) => sum + latE7, 0) / points.length,
-				),
-				lonE7: Math.round(
-					points.reduce((sum, { lonE7 }) => sum + lonE7, 0) / points.length,
-				),
+			const lats = coverage.points.map(({ latE7 }) => latE7);
+			const lons = coverage.points.map(({ lonE7 }) => lonE7);
+			this.middle = {
+				latE7: Math.round((Math.min(...lats) + Math.max(...lats)) / 2),
+				lonE7: Math.round((Math.min(...lons) + Math.max(...lons)) / 2),
 			};
 		}
 		this.metersPerLonDegree =
-			METERS_PER_DEGREE * Math.cos((this.centre.latE7 / E7) * (Math.PI / 180));
+			METERS_PER_DEGREE * Math.cos((this.middle.latE7 / E7) * (Math.PI / 180));
 		if (coverage.$type === "com.hivemind-network.defs#geoPolygon") {
 			this.corners = coverage.points.map((point) => this.planarOf(point));
 		}
+		this.anchor = this.findAnchor();
 	}
 
-	// 0 at the centre, 1 on the border, above 1 outside
+	// 1 deep inside, falling to 0 on the border over EDGE_MARGIN_METERS, -1 outside
 	scoreOf(point: GeoPoint): number {
-		const { x, y } = this.planarOf(point);
-		const distance = Math.hypot(x, y);
-		if (distance === 0) {
-			return 0;
-		}
+		const depth = this.depthOf(this.planarOf(point));
+		return depth < 0 ? -1 : Math.min(1, depth / EDGE_MARGIN_METERS);
+	}
+
+	// Meters from the point to the border; negative outside
+	depthOf({ x, y }: Planar): number {
 		if (this.radiusMeters !== undefined) {
-			return distance / this.radiusMeters;
+			return this.radiusMeters - Math.hypot(x, y);
 		}
-		const toBorder = this.borderAlong(x / distance, y / distance);
-		return toBorder === undefined
-			? Number.POSITIVE_INFINITY
-			: distance / toBorder;
-	}
-
-	// The point on the ray from the centre through the given point with the given edge score
-	pointAtScore(through: GeoPoint, score: number): GeoPoint {
-		const current = this.scoreOf(through);
-		if (current === 0) {
-			return { ...this.centre };
-		}
-		const share = score / current;
-		return {
-			latE7: Math.round(
-				this.centre.latE7 + (through.latE7 - this.centre.latE7) * share,
-			),
-			lonE7: Math.round(
-				this.centre.lonE7 + (through.lonE7 - this.centre.lonE7) * share,
-			),
-		};
-	}
-
-	// Bearing from the point to the centre, in radians clockwise from north
-	bearingToCentre(from: GeoPoint): number {
-		const { x, y } = this.planarOf(from);
-		return Math.atan2(-x, -y);
-	}
-
-	// Meters from the centre to the polygon's border along a unit direction; the nearest edge
-	// that the ray crosses
-	private borderAlong(dx: number, dy: number): number | undefined {
 		const corners = this.corners ?? [];
-		let nearest: number | undefined;
-		for (let index = 0; index < corners.length; index++) {
-			const a = corners[index];
-			const b = corners[(index + 1) % corners.length];
-			const ex = b.x - a.x;
-			const ey = b.y - a.y;
-			// Solve centre + t·d = a + s·e for t (along the ray) and s (along the edge)
-			const denominator = dx * ey - dy * ex;
-			if (denominator === 0) {
-				continue;
+		let inside = false;
+		let nearest = Number.POSITIVE_INFINITY;
+		for (let i = 0, j = corners.length - 1; i < corners.length; j = i++) {
+			const a = corners[i];
+			const b = corners[j];
+			if (
+				a.y > y !== b.y > y &&
+				x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x
+			) {
+				inside = !inside;
 			}
-			const t = (a.x * ey - a.y * ex) / denominator;
-			const s = (a.x * dy - a.y * dx) / denominator;
-			if (t > 0 && s >= 0 && s <= 1 && (nearest === undefined || t < nearest)) {
-				nearest = t;
-			}
+			nearest = Math.min(nearest, distanceToSegment({ x, y }, a, b));
 		}
-		return nearest;
+		return inside ? nearest : -nearest;
 	}
 
-	private planarOf(point: GeoPoint): Planar {
+	// Meters from the point to the zone, from outside: 0 inside
+	distanceFrom(point: GeoPoint): number {
+		return Math.max(0, -this.depthOf(this.planarOf(point)));
+	}
+
+	planarOf(point: GeoPoint): Planar {
 		return {
-			x: ((point.lonE7 - this.centre.lonE7) / E7) * this.metersPerLonDegree,
-			y: ((point.latE7 - this.centre.latE7) / E7) * METERS_PER_DEGREE,
+			x: ((point.lonE7 - this.middle.lonE7) / E7) * this.metersPerLonDegree,
+			y: ((point.latE7 - this.middle.latE7) / E7) * METERS_PER_DEGREE,
 		};
 	}
+
+	private geoOf({ x, y }: Planar): GeoPoint {
+		return {
+			latE7: Math.round(this.middle.latE7 + (y / METERS_PER_DEGREE) * E7),
+			lonE7: Math.round(this.middle.lonE7 + (x / this.metersPerLonDegree) * E7),
+		};
+	}
+
+	// The circle's centre; for a polygon the point of a grid over its box that lies farthest from
+	// the border, so the anchor is inside also where the polygon is not convex
+	private findAnchor(): GeoPoint {
+		const corners = this.corners;
+		if (corners === undefined) {
+			return { ...this.middle };
+		}
+		const xs = corners.map(({ x }) => x);
+		const ys = corners.map(({ y }) => y);
+		const minX = Math.min(...xs);
+		const maxX = Math.max(...xs);
+		const minY = Math.min(...ys);
+		const maxY = Math.max(...ys);
+		let best: Planar = { x: 0, y: 0 };
+		let bestDepth = Number.NEGATIVE_INFINITY;
+		for (let i = 0; i <= ANCHOR_GRID; i++) {
+			for (let j = 0; j <= ANCHOR_GRID; j++) {
+				const candidate = {
+					x: minX + ((maxX - minX) * i) / ANCHOR_GRID,
+					y: minY + ((maxY - minY) * j) / ANCHOR_GRID,
+				};
+				const depth = this.depthOf(candidate);
+				if (depth > bestDepth) {
+					best = candidate;
+					bestDepth = depth;
+				}
+			}
+		}
+		return this.geoOf(best);
+	}
+}
+
+// Meters from a point to the segment between a and b
+function distanceToSegment(p: Planar, a: Planar, b: Planar): number {
+	const dx = b.x - a.x;
+	const dy = b.y - a.y;
+	const lengthSquared = dx * dx + dy * dy;
+	const along =
+		lengthSquared === 0
+			? 0
+			: Math.max(
+					0,
+					Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared),
+				);
+	return Math.hypot(p.x - (a.x + along * dx), p.y - (a.y + along * dy));
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -161,70 +184,105 @@ export class HomeArea {
 		this.zones = coverages.map((coverage) => new Zone(coverage));
 	}
 
-	// The lowest edge score over the zones: how close the point is to leaving the area
+	// The highest edge score over the zones: 1 deep inside one of them, -1 outside all
 	edgeScore(point: GeoPoint): number {
-		return Math.min(...this.zones.map((zone) => zone.scoreOf(point)));
+		return Math.max(...this.zones.map((zone) => zone.scoreOf(point)));
 	}
 
 	// Inside one of the zones, or on its border
 	contains(point: GeoPoint): boolean {
-		return this.edgeScore(point) <= 1;
+		return this.edgeScore(point) >= 0;
 	}
 
-	// Where a taxi outside drives back to: toward the centre of the zone it is closest to
-	// leaving least, to a point well inside
+	// Where a taxi outside drives back to: on the way to the anchor of the zone it is nearest to,
+	// the first point with BACK_SCORE, so it ends well inside without crossing the whole zone
 	wayBack(from: GeoPoint): GeoPoint {
-		return this.homeOf(from).pointAtScore(from, BACK_SCORE);
+		const zone = this.nearestZone(from);
+		const { anchor } = zone;
+		for (let step = 1; step <= BACK_STEPS; step++) {
+			const share = step / BACK_STEPS;
+			const point = {
+				latE7: Math.round(from.latE7 + (anchor.latE7 - from.latE7) * share),
+				lonE7: Math.round(from.lonE7 + (anchor.lonE7 - from.lonE7) * share),
+			};
+			if (zone.scoreOf(point) >= BACK_SCORE) {
+				return point;
+			}
+		}
+		return { ...anchor };
 	}
 
-	// Two turning points for a round from where the taxi stands, radiusMeters away. Deep inside,
-	// in any direction, 120 degrees apart; from FREE_SCORE out to the border, leaning more and
-	// more toward the centre and closer together. A pair is taken only if both points lie well
-	// inside (TURN_SCORE); after TURN_ATTEMPTS, two points toward the centre. random: [0, 1)
+	// Two turning points for a round from where the taxi stands, radiusMeters away. Deep inside
+	// (edge score 1), in any direction, 120 degrees apart; nearer the border, leaning more and
+	// more toward the zone's anchor and closer together. A pair is taken only if both points have
+	// an edge score of at least TURN_SCORE; after TURN_ATTEMPTS, two points toward the anchor.
+	// random: [0, 1)
 	turningPoints(
 		from: GeoPoint,
 		radiusMeters: number,
 		random: () => number = Math.random,
 	): [GeoPoint, GeoPoint] {
 		const home = this.homeOf(from);
-		const pull = Math.min(
-			1,
-			Math.max(0, (home.scoreOf(from) - FREE_SCORE) / (1 - FREE_SCORE)),
-		);
-		const toCentre = home.bearingToCentre(from);
-		// All around without a pull; within 45 degrees either side of the centre at full pull
+		const pull = 1 - Math.max(0, home.scoreOf(from));
+		const toAnchor = bearingFrom(home, from, home.anchor);
+		// All around without a pull; within 45 degrees either side of the anchor at full pull
 		const spread = Math.PI * (1 - pull) + (Math.PI / 4) * pull;
 		const apart = ((2 * Math.PI) / 3) * (1 - pull) + (Math.PI / 3) * pull;
 		for (let attempt = 0; attempt < TURN_ATTEMPTS; attempt++) {
-			const bearing = toCentre + (random() * 2 - 1) * spread;
+			const bearing = toAnchor + (random() * 2 - 1) * spread;
 			const side = random() < 0.5 ? -1 : 1;
 			const first = pointAt(from, radiusMeters, bearing);
 			const second = pointAt(from, radiusMeters, bearing + side * apart);
 			if (
-				this.edgeScore(first) <= TURN_SCORE &&
-				this.edgeScore(second) <= TURN_SCORE
+				this.edgeScore(first) >= TURN_SCORE &&
+				this.edgeScore(second) >= TURN_SCORE
 			) {
 				return [first, second];
 			}
 		}
-		// A zone small for the radius, or a taxi at an odd corner: halfway to the centre, and
-		// the centre
-		return [home.pointAtScore(from, home.scoreOf(from) / 2), home.centre];
+		// A zone small for the radius, or a taxi at an odd corner: halfway to the anchor, and the
+		// anchor
+		const halfway = {
+			latE7: Math.round((from.latE7 + home.anchor.latE7) / 2),
+			lonE7: Math.round((from.lonE7 + home.anchor.lonE7) / 2),
+		};
+		return [halfway, { ...home.anchor }];
 	}
 
-	// The zone the point lies deepest in (lowest edge score)
+	// The zone the point lies deepest in (highest edge score); outside all, the nearest
 	private homeOf(point: GeoPoint): Zone {
 		let best = this.zones[0];
 		let bestScore = best.scoreOf(point);
 		for (const zone of this.zones.slice(1)) {
 			const score = zone.scoreOf(point);
-			if (score < bestScore) {
+			if (score > bestScore) {
 				best = zone;
 				bestScore = score;
 			}
 		}
+		return bestScore < 0 ? this.nearestZone(point) : best;
+	}
+
+	// The zone whose border is nearest the point (0 for one the point lies in)
+	private nearestZone(point: GeoPoint): Zone {
+		let best = this.zones[0];
+		let bestDistance = best.distanceFrom(point);
+		for (const zone of this.zones.slice(1)) {
+			const distance = zone.distanceFrom(point);
+			if (distance < bestDistance) {
+				best = zone;
+				bestDistance = distance;
+			}
+		}
 		return best;
 	}
+}
+
+// Bearing from one point to another in the zone's plane, in radians clockwise from north
+function bearingFrom(zone: Zone, from: GeoPoint, to: GeoPoint): number {
+	const a = zone.planarOf(from);
+	const b = zone.planarOf(to);
+	return Math.atan2(b.x - a.x, b.y - a.y);
 }
 
 // The point the given meters from another, in the direction of the bearing (radians, 0 north)
