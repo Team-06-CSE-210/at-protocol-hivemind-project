@@ -5,7 +5,7 @@ How to run Hivemind on a server with a domain, so the taxi demo runs on a real n
 | File | What it is |
 | --- | --- |
 | `docker-compose.yml` | The five services: `caddy` (HTTPS), `pds`, `coordinator`, `demo` (the demo runner) and `view` (its map), all but Caddy built from this repository. |
-| `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, and the demo behind a password. |
+| `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, and the demo behind a password, except the PDS's notifications to the demo runner (ADR-016). |
 | `Dockerfile.pds`, `pds_server.mjs` | The PDS's image: `@atproto/pds` from the lockfile, so it speaks the same Spaces public beta as the coordinator (`@atproto/pds` 0.6.4, ADR-015). A published atproto image of another version may speak a different Spaces API. `pds_server.mjs` also answers Caddy's `/tls-check`, which this `@atproto/pds` does not serve. |
 | `Dockerfile.coordinator` | The coordinator's image: builds the repository, keeps only what `main.js` needs. The demo runner uses it too. |
 | `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
@@ -22,6 +22,7 @@ The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Fi
 - **The coordinator is a `did:plc`** on the Hivemind PDS, not `did:web:hivemind-network.com` (ADR-011). `scripts/set_up_coordinator.ts` creates its account and publishes its two DID entries; nothing has to be served at the domain's root.
 - **No payment service:** the coordinator runs with `billing.paymentRequired: false`, so operators are active when they register.
 - **The PDS's firehose** feeds the coordinator's index directly (`runtime.firehoseUrl`); no relay is needed, since every demo account lives on this PDS.
+- **Spaces are followed by push** (ADR-016): the PDS calls the coordinator at `https://coordinator.example.org` and the demo runner at `https://demo.example.org` (`--space-notify-url` in `docker-compose.yml`) when a space they follow changes. Both URLs must be reachable from the server itself; Caddy passes the demo's two notification calls to the runner without the demo's password.
 
 ## Before you start
 
@@ -212,7 +213,7 @@ docker compose stop demo
 
 The first run creates the accounts; later runs log in to them. Earlier rides stay in the spaces and in the protocol log file, but not on the map.
 
-The demo can also run from a laptop (`npm run demo -- --network deploy/hivemind.json`, with the server's `hivemind.json`, and in `.env` the demo password of `demo.env` and the invite code), with the hosted runner stopped. Without the coordinator's password it shows only its own calls and cannot check the protocol (exit code 2).
+The demo can also run from a laptop (`npm run demo -- --network deploy/hivemind.json`, with the server's `hivemind.json`, and in `.env` the demo password of `demo.env` and the invite code), with the hosted runner stopped. Without the coordinator's password it shows only its own calls and cannot check the protocol (exit code 2). The PDS cannot reach a laptop, so its demo accounts poll their spaces (`DemoConfig.pdsPollIntervalMs`); leave out `--space-notify-url` there.
 
 ## 11. Host the demo
 
