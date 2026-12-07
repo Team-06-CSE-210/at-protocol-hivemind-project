@@ -33,7 +33,7 @@ The secrets always come from the environment (Secrets, below); `npm run coordina
 | `identity_config.ts` | account, PDS, PLC directory, did:web domain, service and key fragments |
 | `tasks_config.ts` | answer-window bounds, the selection window, the assigned agent's start window (ADR-010), the interval of assignment rounds (`assignmentIntervalMs`, 10 s; 0 for none; ADR-012) and the retry delays for failed writes (`library/task_rules.ts`) |
 | `billing_config.ts` | pricing (`library/billing_rules.ts`), and whether operators wait for a payment before they are active (`paymentRequired`; false without the payment service) |
-| `runtime_config.ts` | poll interval, firehose, XRPC port |
+| `runtime_config.ts` | how spaces are followed (`followSpaces`: push or poll, ADR-016), the notification URL, resync and poll intervals, firehose, XRPC port |
 | `data_config.ts` | database file |
 
 `identity_config.ts`, `runtime_config.ts` and `data_config.ts` also hold the local values (`LOCAL_*_CONFIG`) that `--local` uses.
@@ -64,7 +64,7 @@ Every phase change is stored first, marked as not yet published, and then publis
 | `anomaly` | a record that breaks a rule: `invalidRecord` (not its lexicon), `wrongWriter` (a role that may not write it there), `afterEnd` (a phase or progress after the end phase), `lateOffer` (dated at or after `respondBy`, or for an agent asked for a precise offer the refinement's), `agentBusy` (assigned while holding another active task, ADR-008), `dispatchLeftOpen` (still open after the task stopped collecting) |
 
 - **Where it runs.** `main()` starts one when `ObserverConfig.logFile` is set and appends the log there as JSON lines; it is off by default. The observer gets its own gateway without a revision store, so it reads every space from the start and its watches do not move the coordinator's. `startInMemoryCoordinator()` starts one when given `onProtocolLog`; the taxi demo shows the log on its map.
-- **Timing.** `sinceRequestMs` is measured on the observer's clock and is only as fine as its gateway: on a PDS each space is polled (2 s by default), on the in-memory network deliveries are immediate. Every record also carries its author's own timestamp (`writtenAt`), from which exact durations can be computed afterwards, on the authors' clocks.
+- **Timing.** `sinceRequestMs` is measured on the observer's clock and is only as fine as its gateway: on a PDS a change arrives once the space host notified it and it was read (or, polling, within 2 s by default), on the in-memory network deliveries are immediate. Every record also carries its author's own timestamp (`writtenAt`), from which exact durations can be computed afterwards, on the authors' clocks.
 - **Following spaces.** A task space or feed space the coordinator has not created yet refuses the observer; it tries again every `spaceRetryMs` until `spaceTimeoutMs`, and a task space at once when its first dispatch shows it exists. `whenFollowing(space)` resolves once a space is followed.
 - **Cross-space rules wait.** Spaces sync separately, so a dispatch's deletion, the dispatch that asks an agent for a precise offer, or an agent's previous end phase can arrive after the record that depends on it. `dispatchLeftOpen` and `agentBusy` are reported only after `crossSpaceGraceMs`, and so is a `lateOffer` from an agent not yet known to be asked (ADR-013).
 - **Personal data.** Requests and assignments carry exact pickups and dropoffs, so records stay out of the log unless `includeRecords` is on (the demo turns it on).
@@ -79,6 +79,8 @@ Every phase change is stored first, marked as not yet published, and then publis
 | `com.hivemind-network.coordinator.register` | requesters, operators, operators for their agents |
 | `com.hivemind-network.coordinator.setFeedMember` | owners of private feeds |
 | `com.atproto.managedspace.checkAccess` | the coordinator's own PDS, for both intakes and every feed space: may the account read, and may it write (ADR-015) |
+
+With `runtime.followSpaces` "push" (the default), the same server also answers the space host's notifications for the coordinator's `SpaceSync` (ADR-016): `com.atproto.space.confirmRegistration` and `com.atproto.space.notifySpaceUpdate`. They carry no service auth; the token in each body, which only the coordinator and the space host know, is the proof. The server therefore listens before the coordinator follows its first space, and answers the API's own calls with 503 `NotReady` until the coordinator runs.
 
 ## Identity
 

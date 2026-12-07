@@ -59,14 +59,22 @@ services:
 
   # The demo runner (demo/autonomous_taxi/run_demo.ts) on this deployment: sets up the demo
   # accounts, plays one ride when the first map connects, and serves the event stream the map
-  # follows. Its secrets (demo accounts, invite code, coordinator password) are in demo.env
+  # follows. Its secrets (demo accounts, invite code, coordinator password) are in demo.env. The
+  # PDS notifies it of changes in the demo accounts' spaces at the demo's host name, which Caddy
+  # passes to its port 8788 (ADR-016)
   demo:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.coordinator
     restart: unless-stopped
     env_file: ./demo.env
-    command: ["node", "dist/demo/autonomous_taxi/run_demo.js", "--network", "/config/hivemind.json"]
+    command:
+      - node
+      - dist/demo/autonomous_taxi/run_demo.js
+      - --network
+      - /config/hivemind.json
+      - --space-notify-url
+      - https://${DEMO_HOSTNAME:?set DEMO_HOSTNAME in deploy/.env}
     volumes:
       - ./hivemind.json:/config/hivemind.json:ro
       - ../demo/autonomous_taxi/config:/app/demo/autonomous_taxi/config:ro

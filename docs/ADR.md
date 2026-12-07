@@ -346,3 +346,29 @@ The beta also renamed and reshaped what the alpha had: credentials come from `au
 - The beta is meant for apps with real users; its API may still change, so the same rule as in ADR-001 holds: upgrade deliberately, not by following tags.
 - The PDS asks the coordinator's `checkAccess` for every credential and, for managed spaces, for every write it is notified of. It calls the coordinator through an SSRF-protected client, which refuses private addresses: the coordinator's service URL must be public (it is, behind Caddy), or the PDS must run in dev mode (the local network does).
 - Every account created on the alpha is gone from the deployment; the demo creates its accounts again.
+
+## ADR-016: Follow spaces by push, one registration and one read per process
+
+Date: 2026-12-07. Status: proposed (perf/space-push).
+
+### Context
+
+On a PDS every account polled every space it followed (`pollIntervalMs`): a listing of the writers per space and interval, and reads for each writer that moved on. An agent that accepted a task looked at the task space again every half second until it was let in or two minutes passed, each look two requests to the PDS (a delegation token, then `authorizeSpaceSync`). Measured on the demo with 20 taxis and 10 riders, this saturated the single PDS of the deployment; the goal is 200 taxis and 150 riders on a server with 4 cores and 8 GB.
+
+The Spaces beta (ADR-015) can push: an account that passes `notify {endpoint, token}` to `authorizeSpaceSync` is called with `com.atproto.space.notifySpaceUpdate` for each write to the space, after the space host checked the endpoint (`confirmRegistration`). The space host keeps one registration per endpoint and token, renewed with each authorization that carries it, and withdraws it when an authorization that carries it is refused.
+
+### Decision
+
+- **Push where the space host can reach us.** `SpaceSync` (`core/protocol/communication/network/space_sync.ts`) follows spaces for every account of one process: the coordinator (with its revision store), the demo runner (taxis, riders, protocol log). Per space it holds one registration, carried by one account that may read the space; each other account asks for its own credential without `notify`, as its access check. A change is read once, with any account that may read the space, and handed to every account of the process that follows it.
+- **Catching up.** A notification names the writer and the space's revision before it. A missing predecessor (after a 2 s grace for reordering), `registrationExpired` and a 60 s timer make the process list the space again. Polling remains for a process the space host cannot reach (`runtime.followSpaces` "poll"; the demo runner without `--space-notify-url`, e.g. on a laptop).
+- **Endpoints.** The coordinator answers on its XRPC server, at `identity.serviceUrl` unless `runtime.spaceNotifyUrl` says otherwise. The demo runner listens on `DemoConfig.spaceNotifyPort` (8788), which Caddy publishes at the demo's host name without its password; the server's runner is told that URL (`run_demo.ts --space-notify-url`, in `docker-compose.yml`), a runner elsewhere cannot be reached and polls. The token in each call is the proof; nothing else is answered there.
+- **An agent learns its outcome once, when the dispatches close.** The coordinator closes a task's dispatches only after the winner joined the task space, and in choose mode keeps them open while the requester selects, as the dispatch lexicon already describes ("deletes it when the task is assigned, cancelled or runs out of time"). An agent that accepted looks at the task space once its dispatches are gone: it won if it is let in, and lost if it is refused. Only a failure to reach the space host is tried again (`AssignmentConfig`).
+
+### Consequences
+
+- A change costs one notification and one read per process instead of one look per account and poll interval; an idle space costs a renewal per account every nine minutes and a listing per minute.
+- Agents no longer ask the PDS for a task space's credential twice a second for every task they offered on, but once.
+- A refused authorization that carried the target would cut off every account of the process; only one account at a time carries it.
+- The protocol observer no longer counts a dispatch that stays open while the requester selects as an anomaly.
+- The coordinator's XRPC server listens before the coordinator follows its first space (the space host calls back while it registers) and answers 503 `NotReady` to API calls until the coordinator runs.
+- A deployment needs the demo runner's notification route in Caddy (`deploy/Caddyfile`) and `--space-notify-url` on the runner's command line (`deploy/docker-compose.yml`); without the flag the demo polls as before.

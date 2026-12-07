@@ -19,6 +19,11 @@ import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_
 import { AtProtocolNetwork } from "../../core/protocol/communication/in_memory/at_protocol_network.js";
 import { PdsGateway } from "../../core/protocol/communication/network/at_gateway_pds.js";
 import { identityResolverFor } from "../../core/protocol/communication/network/identity_resolver.js";
+import { startSpaceNotificationServer } from "../../core/protocol/communication/network/space_notification_server.js";
+import {
+	SpaceNotificationReceiver,
+	SpaceSync,
+} from "../../core/protocol/communication/network/space_sync.js";
 import type { AtprotoGateway } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import type { AttestationVerifier } from "../../core/protocol/interfaces/internal/attestation.js";
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
@@ -50,6 +55,10 @@ export const DEMO_INVITE_CODE_VARIABLE = "HIVEMIND_DEMO_INVITE_CODE";
 // The local PDS of start_local.ts serves handles under .test
 const LOCAL_HANDLE_DOMAIN = "test";
 
+// The local PDS runs in dev mode, so it calls back the runner on this machine; {port} is the port
+// the runner's notification endpoint listens on (DemoConfig.spaceNotifyPort)
+const LOCAL_SPACE_NOTIFY_URL = "http://localhost:{port}";
+
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Connection
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -79,8 +88,8 @@ export interface DemoConnection {
 	// Whether a protocol observer runs, so that onProtocolLog sees every step; on a PDS only with
 	// the coordinator's password
 	observing: boolean;
-	// Wait between two looks at a space that refuses for now (a feed space being created, a task
-	// space before the assignment)
+	// Wait between two looks at a space that refuses for now (a feed space being created) or
+	// could not be reached
 	retryMs: number;
 	// The coordinator's assignment rounds (ADR-012): its tasks.assignmentIntervalMs; 0 without
 	// rounds. In memory the demo's own, on a PDS the deployment config's
@@ -193,6 +202,11 @@ export interface PdsTarget {
 	// Handles of the demo's accounts end in it: "test" on the local PDS, the PDS's host name
 	// (PDS_HOSTNAME) on a deployed one
 	handleDomain: string;
+	// Where the space host reaches the runner's notification endpoint (DemoConfig.spaceNotifyPort),
+	// so the demo's accounts follow spaces by push (ADR-016); {port} stands for the port it
+	// listens on. Without one they poll every DemoConfig.pdsPollIntervalMs. Not in the deployment's
+	// config: only the runner on the server can be reached (run_demo.ts --space-notify-url)
+	spaceNotifyUrl?: string;
 }
 
 export class DemoSetupError extends Error {}
@@ -204,6 +218,7 @@ export async function pdsTargetOf(network: string): Promise<PdsTarget> {
 		return {
 			configs: LOCAL_COORDINATOR_CONFIGS,
 			handleDomain: LOCAL_HANDLE_DOMAIN,
+			spaceNotifyUrl: LOCAL_SPACE_NOTIFY_URL,
 		};
 	}
 	const configs = await coordinatorConfigsFromArguments(["--config", network]);
@@ -230,6 +245,15 @@ export async function connectToPds(
 	const { identity, runtime, observer: observerConfig } = target.configs;
 	const didResolver = identityResolverFor(identity.plcUrl, new MemoryCache());
 
+	// 0. Push (ADR-016): one SpaceSync for every account of the runner, so each change of a space
+	//    is read once however many of them follow it; the PDS calls the notification endpoint.
+	//    Without a URL for it, every account polls every space it follows
+	const following = await followSpacesBy(target, config, hooks);
+	const spaceAccess = {
+		...(following.sync === undefined ? {} : { sync: following.sync }),
+		pollIntervalMs: config.pdsPollIntervalMs,
+	};
+
 	// 1. The coordinator, from its handle; its own process must be running
 	const coordinator = await coordinatorDidOf(identity.pdsUrl, identity);
 
@@ -254,7 +278,7 @@ export async function connectToPds(
 					agent,
 					didResolver,
 					firehoseService: runtime.firehoseUrl,
-					pollIntervalMs: config.pdsPollIntervalMs,
+					...spaceAccess,
 					onError: hooks.onError,
 				}),
 				coordinator,
@@ -305,7 +329,7 @@ export async function connectToPds(
 			gateway: new PdsGateway({
 				agent,
 				didResolver,
-				pollIntervalMs: config.pdsPollIntervalMs,
+				...spaceAccess,
 				onError: hooks.onError,
 			}),
 		};
@@ -352,6 +376,39 @@ export async function connectToPds(
 		},
 		stop: async () => {
 			observer?.stop();
+			await following.stop();
+		},
+	};
+}
+
+// The runner's SpaceSync and the endpoint the PDS calls it at, if the target names a URL for it
+async function followSpacesBy(
+	target: PdsTarget,
+	config: DemoConfig,
+	hooks: ConnectionHooks,
+): Promise<{ sync?: SpaceSync; stop(): Promise<void> }> {
+	if (target.spaceNotifyUrl === undefined) {
+		hooks.onNote?.(
+			`No --space-notify-url: the demo's accounts poll their spaces every ${config.pdsPollIntervalMs} ms`,
+		);
+		return { stop: async () => {} };
+	}
+	const notifications = new SpaceNotificationReceiver();
+	const server = await startSpaceNotificationServer(
+		notifications,
+		config.spaceNotifyPort,
+	);
+	const sync = new SpaceSync({
+		endpoint: target.spaceNotifyUrl.replace("{port}", String(server.port)),
+		notifications,
+		resyncIntervalMs: config.spaceResyncIntervalMs,
+		onError: hooks.onError,
+	});
+	return {
+		sync,
+		stop: async () => {
+			sync.stop();
+			await server.close();
 		},
 	};
 }

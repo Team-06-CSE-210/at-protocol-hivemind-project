@@ -714,9 +714,9 @@ export class AgentAssignmentRunner {
 		this.config = config;
 	}
 
-	// From AgentOfferRouterDependencies.onClosed: the task's collection ended. An accepted task is
-	// won if its task space opens within the access window, and lost if it stays refused; a
-	// declined one is lost now. A task the agent did not answer is none of its business
+	// From AgentOfferRouterDependencies.onClosed: the task's dispatches closed. An accepted task is
+	// won if its task space opens, and lost if it is refused; a declined one is lost now. A task
+	// the agent did not answer is none of its business
 	closed(taskId: TaskId, answer: OfferDecision | undefined): void {
 		if (this.stopped || answer === undefined || this.checking.has(taskId)) {
 			return;
@@ -774,9 +774,10 @@ export class AgentAssignmentRunner {
 		}
 	}
 
-	// Follow the task space, trying again while it is refused: the coordinator adds the winner
-	// when it assigns, which in choose mode waits for the requester's selection. A refusal through
-	// the whole access window means the task went to another agent
+	// Follow the task space once the task's dispatches closed. The coordinator closes them only
+	// after the winner joined the task space, and in choose mode not before the requester selected
+	// (ADR-016), so a refusal means the task went to another agent: no looking again. A failure to
+	// reach the space host is tried again, with waits doubling, through the access window
 	private async open(taskId: TaskId): Promise<void> {
 		const space = taskSpaceRef(this.dependencies.coordinator, taskId);
 		let waitedMs = 0;
@@ -798,16 +799,17 @@ export class AgentAssignmentRunner {
 				}
 				return;
 			} catch (error) {
+				if (error instanceof SpaceAccessDeniedError) {
+					this.checking.delete(taskId);
+					this.lose(taskId);
+					return;
+				}
 				const delayMs = this.retryDelay(
 					attempt,
 					this.config.maxAccessRetryDelayMs,
 				);
 				if (waitedMs + delayMs > this.config.accessWindowMs) {
 					this.checking.delete(taskId);
-					if (error instanceof SpaceAccessDeniedError) {
-						this.lose(taskId);
-						return;
-					}
 					throw error;
 				}
 				waitedMs += delayMs;

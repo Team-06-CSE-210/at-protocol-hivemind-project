@@ -226,6 +226,8 @@ export class FakeSpaceService implements SpaceService {
 	// Open dispatches, by "feed taskId"
 	readonly dispatches = new Map<string, Dispatch>();
 	readonly closedDispatches: string[] = [];
+	// Per assigned task: whether its dispatches were still open when the winner joined
+	readonly dispatchOpenAtAssign = new Map<TaskId, boolean>();
 	intakesSetUp = false;
 
 	private readonly requestListeners = new Set<ChangeListener>();
@@ -281,6 +283,17 @@ export class FakeSpaceService implements SpaceService {
 	async assign(taskId: TaskId, assignment: Assignment): Promise<void> {
 		this.failIfAsked("assign");
 		this.assignments.set(taskId, assignment);
+		this.dispatchOpenAtAssign.set(
+			taskId,
+			[...this.dispatches.keys()].some((key) => key.endsWith(` ${taskId}`)),
+		);
+	}
+
+	// Whether any dispatch of the task is open
+	hasOpenDispatch(taskId: TaskId): boolean {
+		return [...this.dispatches.keys()].some((key) =>
+			key.endsWith(` ${taskId}`),
+		);
 	}
 
 	async watchTaskSpace(

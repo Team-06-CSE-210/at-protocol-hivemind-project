@@ -23,25 +23,33 @@
 	reverse_proxy pds:2583
 }
 
-# The coordinator's XRPC server (#hivemind_coordinator): register, setFeedMember, and the PDS's
-# checkUserAccess calls
+# The coordinator's XRPC server (#hivemind_coordinator): register, setFeedMember, the PDS's
+# checkAccess calls, and its notifications of changes in the coordinator's spaces (ADR-016)
 {$COORDINATOR_HOSTNAME} {
 	reverse_proxy coordinator:2590
 }
 
 # The demo behind one password: the page, and the runner's event stream at /events for the first
 # page, which follows it directly. The current page reaches the runner through its own /runner
-# proxy (view/next.config.ts), so with it only the last handle is used
+# proxy (view/next.config.ts), so with it only the last handle is used.
+# Without the password: the two calls the PDS makes to the runner's notification endpoint
+# (ADR-016), which carry their own proof (a token only the runner and the PDS know)
 {$DEMO_HOSTNAME} {
-	basic_auth {
-		{$DEMO_USER} {$DEMO_PASSWORD_HASH}
-	}
-	handle /events {
-		reverse_proxy demo:8787 {
-			flush_interval -1
-		}
+	@spaceNotifications path /xrpc/com.atproto.space.confirmRegistration /xrpc/com.atproto.space.notifySpaceUpdate
+	handle @spaceNotifications {
+		reverse_proxy demo:8788
 	}
 	handle {
-		reverse_proxy view:3000
+		basic_auth {
+			{$DEMO_USER} {$DEMO_PASSWORD_HASH}
+		}
+		handle /events {
+			reverse_proxy demo:8787 {
+				flush_interval -1
+			}
+		}
+		handle {
+			reverse_proxy view:3000
+		}
 	}
 }

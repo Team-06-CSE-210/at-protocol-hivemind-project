@@ -202,8 +202,8 @@ export async function startDemoNetwork(
 	const feedByUri = new Map(feeds.map((feed) => [feed.uri, feed]));
 
 	// 2. The operators and their taxis (step 7, item 3): registration, then each taxi's profile, its
-	//    enrollment, its place on private feeds, and its feeds. A taxi looks at the task space of a
-	//    task it accepted every retryMs, so the winner starts soon
+	//    enrollment, its place on private feeds, and its feeds. A taxi tries a task space it could
+	//    not reach again after retryMs, so the winner starts soon
 	const assignmentConfig: AssignmentConfig = {
 		...DEFAULT_ASSIGNMENT_CONFIG,
 		retryDelayMs: connection.retryMs,

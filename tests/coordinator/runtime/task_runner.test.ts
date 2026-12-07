@@ -292,8 +292,10 @@ describe("task runner: auto mode", () => {
 		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 120)));
 		await settle(harness);
 
-		// 3. The faster pickup wins; the dispatch is closed and the assignment counted
+		// 3. The faster pickup wins; the dispatch is closed after the winner joined the task space
+		//    (ADR-016), and the assignment counted
 		assert.equal(spaces.phaseOf(taskId), "assigned");
+		assert.equal(spaces.dispatchOpenAtAssign.get(taskId), true);
 		assert.equal(spaces.lastState(taskId)?.assignedAgent, TAXI_TWO);
 		const assignment = spaces.assignments.get(taskId);
 		assert.equal(assignment?.agent, TAXI_TWO);
@@ -608,6 +610,28 @@ describe("task runner: choose mode", () => {
 		await advance(harness, DEFAULT_TASKS_CONFIG.selectionWindowMs);
 		assert.equal(harness.spaces.phaseOf(taskId), "expired");
 		assert.equal(harness.spaces.isWatched(taskId), false);
+		assert.equal(harness.spaces.hasOpenDispatch(taskId), false);
+	});
+
+	// An agent looks at the task space once its dispatches close: it won if the space opens
+	// (ADR-016). So they stay open while the requester selects and close after the winner joined
+	test("the dispatches stay open while the requester selects, and close once the winner joined", async () => {
+		const { harness, taskId } = await awaitingSelection("chooseclose");
+		assert.equal(harness.spaces.hasOpenDispatch(taskId), true);
+
+		const state = harness.spaces.lastState(taskId);
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(RIDER, "self", {
+				$type: "com.hivemind-network.requester.selection",
+				optionId: state?.options?.[0].optionId ?? "",
+				createdAt: "2026-11-19T12:00:05.000Z",
+			}),
+		);
+		await settle(harness);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+		assert.equal(harness.spaces.dispatchOpenAtAssign.get(taskId), true);
+		assert.equal(harness.spaces.hasOpenDispatch(taskId), false);
 	});
 });
 
