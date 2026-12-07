@@ -417,10 +417,10 @@ Also, every state change of a task repeated every write of the earlier ones: the
 
 ### Consequences
 
-- The losing agents' looks at the task space are gone: per task about two signed calls for each agent that accepted and lost.
+- The losing agents' looks at the task space are gone: per task about two signed calls for each agent that accepted and lost. What the load test still saw refused (`docs/Load_Test.md`, a run that logged each refusal at 200 taxis and 150 riders) was mostly requesters waiting for their task space while the coordinator, under load, opened it late (85%), and agents that answered a task that then ended without an assignment (12%): its dispatches are deleted without a name, so each of them looks once, as in ADR-016. Closing those dispatches with an outcome before deleting them would spare these looks too.
 - One more write per dispatch of an assigned task (the closing update); the delete moves to the task's end, so a closed dispatch stays in its feed while the task runs.
 - **Every agent that reads the feed learns which agent won each task**, agents of other operators too; still nothing about the requester. Accepted for the demo. Later, the DID can give way to a tag only the winner recognises: for example an HMAC of the task ID under a secret the coordinator shares with each agent at enrollment (or derives by key agreement with the agent's key). Agents would compare the tag with their own, and could not tell who else won or link one task's winner to another's.
-- Repeated writes of earlier states are gone: at 200/150, about four calls per request to the coordinator's PDS (`createSpace` that failed as existing, `putMembers`).
+- Repeated writes of earlier states are gone: the calls for task spaces and their members (`createSpace` that failed as existing, `putMembers`) fell from 7.8 to 2.5 per request in the load test.
 
 ## ADR-019: The demo's accounts on a PDS of their own
 
