@@ -18,6 +18,10 @@ export interface ObserverConfig {
 	readonly crossSpaceGraceMs: number;
 	// Keep following a task space this long after its end phase, to see records written late
 	readonly afterEndFollowMs: number;
+	// Follow the offer intake, to log every answer (the default). Each answer is then read once
+	// more than the coordinator reads it; the demo's runner with a crowd of riders turns it off,
+	// and its page takes a ride's offers from the options in the task state
+	readonly followOfferIntake?: boolean;
 }
 
 export const DEFAULT_OBSERVER_CONFIG: ObserverConfig = {

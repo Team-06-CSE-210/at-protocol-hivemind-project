@@ -222,9 +222,13 @@ async function main(): Promise<void> {
 		NETWORK === "memory"
 			? await connectInMemory(config, { onProtocolLog, onError })
 			: await connectToPds(
-					await pdsTargetOf(NETWORK, {
-						demoPds: process.argv.includes("--demo-pds"),
-					}),
+					{
+						...(await pdsTargetOf(NETWORK, {
+							demoPds: process.argv.includes("--demo-pds"),
+						})),
+						// As the runner with a crowd: the protocol log leaves out the offer intake
+						followOfferIntake: RIDERS === 0,
+					},
 					config,
 					{
 						onProtocolLog,

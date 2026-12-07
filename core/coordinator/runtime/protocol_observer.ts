@@ -126,8 +126,8 @@ export class ProtocolObserver {
 		this.onError = dependencies.onError ?? ((error) => console.error(error));
 	}
 
-	// Follow the public records, both intakes and the given feeds; task spaces and new feeds follow
-	// as their requests and declarations arrive
+	// Follow the public records, both intakes (the offer intake unless followOfferIntake is false)
+	// and the given feeds; task spaces and new feeds follow as their requests and declarations arrive
 	async start(): Promise<void> {
 		const { gateway, coordinator, feeds = [] } = this.dependencies;
 		this.stopWatches.add(
@@ -136,7 +136,9 @@ export class ProtocolObserver {
 			),
 		);
 		await this.follow(requestIntakeSpaceRef(coordinator));
-		await this.follow(offerIntakeSpaceRef(coordinator));
+		if (this.config.followOfferIntake !== false) {
+			await this.follow(offerIntakeSpaceRef(coordinator));
+		}
 		for (const feed of feeds) {
 			await this.follow(await feedSpaceRef(coordinator, feed));
 		}

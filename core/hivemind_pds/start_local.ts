@@ -17,6 +17,7 @@ import {
 	NATIVE_CRYPTO_NOTE,
 } from "../protocol/communication/native_crypto.js";
 import type { Did } from "../protocol/interfaces/internal/types.js";
+import { DB_POOL_NOTE, installActorDbPool } from "./actor_db_pool.js";
 import { publishCoordinatorIdentity as publishEntries } from "./coordinator_identity.js";
 import { LOCAL_DEMO_HANDLE_DOMAIN, LOCAL_DEMO_PDS_PORT } from "./pds_config.js";
 
@@ -41,6 +42,8 @@ export interface LocalHivemindPds {
 	coordinatorDid: Did;
 	// The coordinator account's session
 	coordinatorAgent: AtpAgent;
+	// Whether its account databases stay open between requests (actor_db_pool.ts)
+	dbPool: boolean;
 	// Adds #hivemind_attestation and #hivemind_coordinator to the coordinator's did:plc.
 	// serviceUrl: where the coordinator's XRPC server listens, e.g. http://localhost:2590
 	publishCoordinatorIdentity(
@@ -62,11 +65,13 @@ export async function startLocalHivemindPds(
 	coordinatorPassword: string,
 	{ pdsPort, plcPort, demoPdsPort }: LocalHivemindPdsPorts = {},
 ): Promise<LocalHivemindPds> {
-	// 1. PDS and PLC directory, and the demo's PDS beside them, its accounts' handles under .test2
+	// 1. PDS and PLC directory, and the demo's PDS beside them, its accounts' handles under .test2;
+	//    each keeps its account databases open between requests (actor_db_pool.ts)
 	const network = await TestNetworkNoAppView.create({
 		...(pdsPort === undefined ? {} : { pds: { port: pdsPort } }),
 		...(plcPort === undefined ? {} : { plc: { port: plcPort } }),
 	});
+	const pool = installActorDbPool(network.pds.ctx.actorStore);
 	let demoPds: TestPds | undefined;
 	if (demoPdsPort !== undefined) {
 		try {
@@ -80,6 +85,7 @@ export async function startLocalHivemindPds(
 	}
 	const close = async () => {
 		await demoPds?.close();
+		await pool?.closeAll();
 		await network.close();
 	};
 
@@ -127,19 +133,33 @@ export async function startLocalHivemindPds(
 		...(demoPds === undefined ? {} : { demoPdsUrl: demoPds.url }),
 		coordinatorDid,
 		coordinatorAgent: agent,
+		dbPool: pool !== undefined,
 		publishCoordinatorIdentity,
 		close,
 	};
 }
 
 // The demo's PDS alone, on the PLC directory of a running local Hivemind PDS: its accounts' handles
-// end in .test2. In this process (--demo-pds) or its own (--demo-pds-only), as the server runs it
-export function startLocalDemoPds(plcUrl: string, port: number) {
-	return TestPds.create({
+// end in .test2. In this process (--demo-pds) or its own (--demo-pds-only), as the server runs it,
+// its account databases kept open between requests too
+export async function startLocalDemoPds(
+	plcUrl: string,
+	port: number,
+): Promise<TestPds> {
+	const demoPds = await TestPds.create({
 		didPlcUrl: plcUrl,
 		port,
 		serviceHandleDomains: [`.${LOCAL_DEMO_HANDLE_DOMAIN}`],
 	});
+	const pool = installActorDbPool(demoPds.ctx.actorStore);
+	if (pool !== undefined) {
+		const close = demoPds.close.bind(demoPds);
+		demoPds.close = async () => {
+			await pool.closeAll();
+			await close();
+		};
+	}
+	return demoPds;
 }
 
 async function runFromCommandLine(): Promise<void> {
@@ -185,6 +205,9 @@ async function runFromCommandLine(): Promise<void> {
 	}
 
 	// 3. What the coordinator's identity config needs to point at this PDS
+	if (local.dbPool) {
+		console.log(DB_POOL_NOTE);
+	}
 	console.log(`PDS:         ${local.pdsUrl}`);
 	if (local.demoPdsUrl !== undefined) {
 		console.log(

@@ -3,7 +3,10 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { TID } from "@atproto/common-web";
 import { l } from "@atproto/lex";
-import { DEFAULT_OBSERVER_CONFIG } from "../../../core/coordinator/config/observer_config.js";
+import {
+	DEFAULT_OBSERVER_CONFIG,
+	type ObserverConfig,
+} from "../../../core/coordinator/config/observer_config.js";
 import { ManualClock } from "../../../core/coordinator/library/clock.js";
 import { ProtocolObserver } from "../../../core/coordinator/runtime/protocol_observer.js";
 import {
@@ -59,7 +62,7 @@ const CONFIG = {
 	afterEndFollowMs: GRACE_MS,
 };
 
-async function observedWorld() {
+async function observedWorld(config: ObserverConfig = CONFIG) {
 	const network = new AtProtocolNetwork();
 	network.registerService(coordinatorServiceId(COORDINATOR), {
 		checkUserAccess: async () => true,
@@ -83,7 +86,7 @@ async function observedWorld() {
 			clock,
 			onEntry: (entry) => entries.push(entry),
 		},
-		CONFIG,
+		config,
 	);
 	await observer.start();
 	const gatewayOf = (did: Did) => new LocalSimGateway(network, did);
@@ -266,6 +269,34 @@ test("logs every record of a ride and when each step was reached", async (t) => 
 	assert.ok(
 		world.entries.every(
 			(entry) => entry.type !== "record" || entry.record === undefined,
+		),
+	);
+});
+
+// The demo's runner with a crowd of riders: every answer would be read once more than the
+// coordinator reads it, so it leaves the offer intake alone and logs the rest of the ride
+test("without the offer intake, logs no answers and still follows the ride", async (t) => {
+	const world = await observedWorld({ ...CONFIG, followOfferIntake: false });
+	t.after(() => world.observer.stop());
+	const taskId = taskIdFor("nointake");
+
+	await openTask(world, taskId);
+	await answer(world, TAXI_ONE, taskId);
+	await world.settle(5);
+	await world.spaces.assign(taskId, assignment(taskId, TAXI_ONE));
+	await world.spaces.writeTaskState(taskId, state("assigned", TAXI_ONE));
+	await report(world, TAXI_ONE, taskId, "completed");
+	await world.spaces.writeTaskState(taskId, state("completed", TAXI_ONE));
+	await world.settle(GRACE_MS);
+
+	assert.deepEqual(world.anomalies(), []);
+	assert.deepEqual(
+		world.timings().map(({ milestone }) => milestone),
+		["requested", "collected", "assigned", "ended"],
+	);
+	assert.ok(
+		world.entries.every(
+			(entry) => entry.type !== "record" || entry.place !== "offerIntake",
 		),
 	);
 });

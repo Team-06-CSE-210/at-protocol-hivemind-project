@@ -218,6 +218,10 @@ export interface PdsTarget {
 	// listens on. Without one they poll every DemoConfig.pdsPollIntervalMs. Not in the deployment's
 	// config: only the runner on the server can be reached (run_demo.ts --space-notify-url)
 	spaceNotifyUrl?: string;
+	// Whether the protocol log reads the offer intake, every answer (the default). With a crowd
+	// the runner leaves it out (ObserverConfig.followOfferIntake): each answer would be read once
+	// more than the coordinator reads it, and the page shows the answers of its own rider only
+	followOfferIntake?: boolean;
 }
 
 export class DemoSetupError extends Error {}
@@ -332,6 +336,7 @@ export async function connectToPds(
 				...observerConfig,
 				includeRecords: true,
 				spaceRetryMs: config.networkRetryMs,
+				followOfferIntake: target.followOfferIntake ?? true,
 			},
 		);
 		await observer.start();
