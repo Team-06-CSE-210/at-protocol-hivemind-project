@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { P256Keypair } from "@atproto/crypto";
+import { MemoryCache } from "@atproto/identity";
 import { WeightedRanking } from "../../services/matching_service/weighted_ranking.js";
 import { CoverageRouting } from "../../services/routing_service/coverage_routing.js";
 import {
@@ -502,7 +503,10 @@ export async function startNetworkCoordinator(
 		attestationKeyHex,
 		attestationKeyId(coordinator, identity),
 	);
-	const didResolver = identityResolverFor(identity.plcUrl);
+	// DID documents are cached (an hour, then refreshed in the background): the PDS's checkAccess
+	// calls are signed as the coordinator, and each verification resolves its key; without a cache
+	// that is a request to the PLC directory per call. A failed verification refreshes the key
+	const didResolver = identityResolverFor(identity.plcUrl, new MemoryCache());
 	const published = await didResolver.did.resolve(coordinator, true);
 	const problems = identityProblems(published, identity, signer.publicDidKey());
 	if (problems.length > 0) {
