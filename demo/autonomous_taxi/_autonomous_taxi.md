@@ -6,7 +6,7 @@ One ride end to end (D1, #41), shown on the map in `view/` (D2, #21). `npm run d
 | --- | --- |
 | `run_demo.ts` | Entry point (`npm run demo`): sets up the network, serves the event stream, requests the ride and follows it through the rider's task handle, shows the protocol log |
 | `demo_connection.ts` | Where the participants act (`--network`): in memory, with `startInMemoryCoordinator` and its protocol observer in this process; or on a PDS, where the demo accounts log in (or are created) and an observer reads as the coordinator if its password is at hand |
-| `demo_network.ts` | The participants and their onboarding in the order of README steps 8 to 10, the same on either network: the zone (declared with `declareFeed`), the operator and its taxis (each a `HivemindAgent` that verifies its assignments against the coordinator's attestation key), the rider |
+| `demo_network.ts` | The participants and their onboarding in the order of README step 7 (items 2 to 4), the same on either network: the zone (declared with `declareFeed`), the operator and its taxis (each a `HivemindAgent` that verifies its assignments against the coordinator's attestation key), the rider |
 | `protocol_steps.ts` | The coordinator's protocol log in words, for the map and the terminal |
 | `demo_events.ts` | The event format between the runner and the map (type-only) |
 | `config/scenario.json` | The zone (a feed declaration), the operator, and the rider's pickup, dropoff, passengers and selection mode |
@@ -24,7 +24,7 @@ One ride end to end (D1, #41), shown on the map in `view/` (D2, #21). `npm run d
 | Option (`npm run demo -- …`) | What it does |
 | --- | --- |
 | `--network memory` | The default: everything in this process, on the in-memory network |
-| `--network local` | The local PDS (`npm run pds:local`) and the coordinator started with `npm run coordinator -- --local` (README, steps 5 to 11) |
+| `--network local` | The local PDS (`npm run pds:local`) and the coordinator started with `npm run coordinator -- --local` (README, steps 5 to 7) |
 | `--network <file>` | A deployed PDS and coordinator, from the deployment's config file (`deploy/hivemind.json`, `deploy/_deploy.md`) |
 | `--headless` | Runs the ride without waiting for a map and ends with it: exit code 0 if the ride completed and the protocol log shows no anomaly, 2 if it completed but the protocol log was off or did not show the ride's end in time, 1 otherwise |
 | `--log <file>` | Appends the protocol log to the file as JSON lines, records included (default: `DemoConfig.protocolLogFile`, none) |
