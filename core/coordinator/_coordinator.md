@@ -68,7 +68,7 @@ Every phase change is stored first, marked as not yet published, and then publis
 - **Following spaces.** A task space or feed space the coordinator has not created yet refuses the observer; it tries again every `spaceRetryMs` until `spaceTimeoutMs`, and a task space at once when its first dispatch shows it exists. `whenFollowing(space)` resolves once a space is followed.
 - **Cross-space rules wait.** Spaces sync separately, so a dispatch's deletion, the dispatch that asks an agent for a precise offer, or an agent's previous end phase can arrive after the record that depends on it. `dispatchLeftOpen` and `agentBusy` are reported only after `crossSpaceGraceMs`, and so is a `lateOffer` from an agent not yet known to be asked (ADR-013).
 - **Personal data.** Requests and assignments carry exact pickups and dropoffs, so records stay out of the log unless `includeRecords` is on (the demo turns it on).
-- **Not seen:** calls (`register`, `checkUserAccess`) are not records, and records the space host hides (writes without access) never reach anyone.
+- **Not seen:** calls (`register`, `checkAccess`) are not records, and records the space host hides (writes without access) never reach anyone.
 
 ## Calls
 
@@ -78,7 +78,7 @@ Every phase change is stored first, marked as not yet published, and then publis
 | --- | --- |
 | `com.hivemind-network.coordinator.register` | requesters, operators, operators for their agents |
 | `com.hivemind-network.coordinator.setFeedMember` | owners of private feeds |
-| `com.atproto.managedspace.checkUserAccess` | the coordinator's own PDS, for both intakes and every feed space |
+| `com.atproto.managedspace.checkAccess` | the coordinator's own PDS, for both intakes and every feed space: may the account read, and may it write (ADR-015) |
 
 ## Identity
 
@@ -86,7 +86,7 @@ The coordinator's DID document must carry two entries besides the PDS's own (ADR
 
 | Entry | Used by |
 | --- | --- |
-| `#hivemind_coordinator` | PDSes, to reach `checkUserAccess` before a write to a managed space lands |
+| `#hivemind_coordinator` | PDSes, to reach `checkAccess` before a write to a managed space lands |
 | `#hivemind_attestation` | agents, to verify an assignment's signature |
 
 `main()` checks both at startup and refuses to start if one is missing or outdated (`identityProblems` in `authentication/did_document.ts`).

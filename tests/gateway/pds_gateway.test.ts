@@ -1,21 +1,21 @@
 import { AtpAgent } from "@atproto/api";
 import { TestNetworkNoAppView } from "@atproto/dev-env";
-import { IdResolver } from "@atproto/identity";
 import {
 	PdsGateway,
 	PdsSpaceAuthority,
 } from "../../core/protocol/communication/network/at_gateway_pds.js";
+import { identityResolverFor } from "../../core/protocol/communication/network/identity_resolver.js";
 import { runGatewayContract } from "./gateway_contract.js";
 
 // The same contract against a real PDS and PLC directory, started in this process by
-// @atproto/dev-env (both on the frozen Spaces alpha). Takes about half a minute.
+// @atproto/dev-env (both on the frozen Spaces public beta). Takes about half a minute.
 
 // Polling fast keeps the test short; the default is 2 s
 const POLL_INTERVAL_MS = 100;
 
-runGatewayContract("PDS (frozen Spaces alpha)", async () => {
+runGatewayContract("PDS (frozen Spaces public beta)", async () => {
 	const network = await TestNetworkNoAppView.create({});
-	const didResolver = new IdResolver({ plcUrl: network.plc.url });
+	const didResolver = identityResolverFor(network.plc.url);
 	const backgroundErrors: unknown[] = [];
 
 	// Each account logs in with a password, as the demo's accounts do

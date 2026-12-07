@@ -1,12 +1,12 @@
 # Deploying the demo
 
-How to run Hivemind on a server with a domain, so the taxi demo runs on a real network: the Hivemind PDS on the Spaces alpha, the coordinator, the demo with its map behind a password, and HTTPS in front of all of them. The demo can also run from any machine with `npm run demo -- --network deploy/hivemind.json`. Once the server is set up, every push to `develop` that passes CI deploys itself (Continuous deployment, below).
+How to run Hivemind on a server with a domain, so the taxi demo runs on a real network: the Hivemind PDS on the Spaces public beta, the coordinator, the demo with its map behind a password, and HTTPS in front of all of them. The demo can also run from any machine with `npm run demo -- --network deploy/hivemind.json`. Once the server is set up, every push to `develop` that passes CI deploys itself (Continuous deployment, below).
 
 | File | What it is |
 | --- | --- |
 | `docker-compose.yml` | The five services: `caddy` (HTTPS), `pds`, `coordinator`, `demo` (the demo runner) and `view` (its map), all but Caddy built from this repository. |
 | `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, and the demo behind a password. |
-| `Dockerfile.pds`, `pds_server.mjs` | The PDS's image: `@atproto/pds` from the lockfile, so it speaks the same Spaces alpha as the coordinator (ADR-001). The published atproto images speak a different Spaces API, and the coordinator fails against them. `pds_server.mjs` also answers Caddy's `/tls-check`, which this `@atproto/pds` does not serve. |
+| `Dockerfile.pds`, `pds_server.mjs` | The PDS's image: `@atproto/pds` from the lockfile, so it speaks the same Spaces public beta as the coordinator (`@atproto/pds` 0.6.4, ADR-015). A published atproto image of another version may speak a different Spaces API. `pds_server.mjs` also answers Caddy's `/tls-check`, which this `@atproto/pds` does not serve. |
 | `Dockerfile.coordinator` | The coordinator's image: builds the repository, keeps only what `main.js` needs. The demo runner uses it too. |
 | `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
 | `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
@@ -30,6 +30,28 @@ The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Fi
 - On your own machine: this repository, built (`npm ci`, `npm run build`).
 
 Steps 1 to 11 run on the server, in the repository's `deploy/` folder. Each command is on its own line.
+
+## Moving from the Spaces alpha
+
+A server set up before ADR-015 runs the alpha. Its PDS data and the coordinator's database cannot move to the beta: space addresses changed (`at://…/space/…` became `at:space/…`) and so did the PDS's storage of spaces. Start over once, before the first deploy of the beta:
+
+1. Stop everything and keep a copy of what there was:
+   ```
+   docker compose down
+   ```
+   ```
+   tar czf ~/hivemind-alpha-backup.tgz data hivemind.json *.env
+   ```
+2. Remove the alpha's data: the PDS's folder and the coordinator's database volume.
+   ```
+   rm -rf data/pds
+   ```
+   ```
+   docker volume rm hivemind_coordinator-data
+   ```
+3. Build the new images, then follow steps 6 to 10 again: the PDS starts empty, step 7 creates the coordinator's account anew (a new `did:plc`), step 9 needs a new invite code, and the demo creates its accounts again.
+
+The `.env`, `pds.env`, `coordinator.env`, `demo.env` and `hivemind.json` files stay as they are.
 
 ## 1. DNS
 
@@ -126,7 +148,7 @@ docker compose up -d pds caddy
 curl https://pds.example.org/xrpc/_health
 ```
 
-The answer names the PDS's version. The repository's packages use `0.0.0-spaces-alpha-20261105160032` (ADR-001); if the PDS reports another version and a later step fails, look here first. The first request can take a few seconds while Caddy gets the certificate.
+The answer names the PDS's version. The repository's packages use `0.6.4` (ADR-015); if the PDS reports another version and a later step fails, look here first. The first request can take a few seconds while Caddy gets the certificate.
 
 The script of step 7 runs as root and may leave files in `data/pds` that the PDS cannot open; run the `chown` again after it.
 

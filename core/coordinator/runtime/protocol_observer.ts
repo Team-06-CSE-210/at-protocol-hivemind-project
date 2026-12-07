@@ -42,7 +42,7 @@ import {
 // which as the space authority may read every space, and reports it as a protocol log
 // (interfaces/internal/protocol_log.ts): every record, when each task reached its next step, and
 // records that break a rule of task_lifecycle.md. It only reads; the coordinator does not depend
-// on it. Calls (register, checkUserAccess) are not records, so it does not see them.
+// on it. Calls (register, checkAccess) are not records, so it does not see them.
 // Used by: main.ts (log file, when ObserverConfig.logFile is set), startInMemoryCoordinator (demo)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

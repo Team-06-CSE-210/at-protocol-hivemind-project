@@ -5,7 +5,7 @@ import type { IdentityConfig } from "../config/identity_config.js";
 // The coordinator's DID document (ADR-001, ADR-006). Besides what the PDS maintains for the account
 // (#atproto, #atproto_kem, #atproto_pds), it must carry two entries of Hivemind's own:
 // -> #hivemind_attestation: the public key agents verify assignments with
-// -> #hivemind_coordinator: the service a PDS calls for checkUserAccess on the managed spaces
+// -> #hivemind_coordinator: the service a PDS calls for checkAccess on the managed spaces
 //
 // Production (did:web): buildDidDocument() makes the document served at
 // https://<webDomain>/.well-known/did.json (scripts/did_document.ts).

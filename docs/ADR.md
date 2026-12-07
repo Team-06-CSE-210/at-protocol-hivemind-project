@@ -2,7 +2,7 @@
 
 ## ADR-001: Freeze atproto at the Spaces alpha of 2026-11-05
 
-Date: 2026-11-15. Status: accepted.
+Date: 2026-11-15. Status: accepted; superseded by ADR-015 once that is accepted.
 
 ### Context
 
@@ -322,3 +322,27 @@ Feeds are matched by their routing points: for a ride, the pickup. A ride from t
 - The rule is the feed owner's and holds for every agent on the feed, exactly, without agents having to judge rounded places.
 - A request whose places do not all lie in such a feed simply is not routed there; if no other feed covers it, it ends in `noCoverage`.
 - Feeds without the field behave as before.
+
+## ADR-015: Move to the Spaces public beta of 2026-12-04
+
+Date: 2026-12-07. Status: proposed (chore/spaces-beta).
+
+### Context
+
+Spaces left the alpha on 2026-12-01 (atproto.com, "Getting Ready for the Spaces Public Beta"). The beta can push: a reader that registers a notification endpoint when it asks for a credential (`com.atproto.space.authorizeSpaceSync` with `notify`) is called with `com.atproto.space.notifySpaceUpdate` for every write to the space. On the alpha every participant polls every space it follows, and the demo's measurements show that this alone saturates the one PDS of the deployment at 20 taxis and 10 riders. Push is the way to the scale the demo needs, and it exists only on the beta.
+
+The beta also renamed and reshaped what the alpha had: credentials come from `authorizeSpaceSync` (from the space host) instead of `getSpaceCredential`, the writer set from `listWriters` instead of `listRepos`, the managing app answers `com.atproto.managedspace.checkAccess` (read and write at once) instead of `checkUserAccess`, member spaces take members in batches (`putMembers`, `removeMembers`), MACs are requested with `Accept-Signature` (RFC 9421), and space addresses are `at:space/{authority}/{type}/{key}` instead of `at://{authority}/space/{type}/{key}`.
+
+### Decision
+
+- Every package that speaks the spaces protocol is pinned to the beta of 2026-12-04: `@atproto/pds` 0.6.4, `@atproto/space` 0.1.0, `@atproto/api` 0.33.1, `@atproto/dev-env` 0.8.3 (`dependencies`, `devDependencies` and `overrides`), the other `@atproto/*` packages to the versions those resolved to. `package-lock.json` stays committed; install with `npm ci`.
+- The move changes no behaviour: the gateway, the coordinator's access check and the space authority speak the beta's methods, the space address takes the beta's form, and everyone still polls. Push follows in its own change.
+- Node 24 is required (the beta's `@atproto/dev-env` uses `AsyncDisposableStack`); `.nvmrc` and `engines` already name it.
+- The beta's identity resolver refuses `http://` and private addresses by default. `identityResolverFor` (`core/protocol/communication/network/identity_resolver.ts`) lets a local `http://` PLC directory through and keeps the safe default for `https://`.
+- A server that ran the alpha starts over once (`deploy/_deploy.md`, Moving from the Spaces alpha): its PDS data and the coordinator's database do not carry over.
+
+### Consequences
+
+- The beta is meant for apps with real users; its API may still change, so the same rule as in ADR-001 holds: upgrade deliberately, not by following tags.
+- The PDS asks the coordinator's `checkAccess` for every credential and, for managed spaces, for every write it is notified of. It calls the coordinator through an SSRF-protected client, which refuses private addresses: the coordinator's service URL must be public (it is, behind Caddy), or the PDS must run in dev mode (the local network does).
+- Every account created on the alpha is gone from the deployment; the demo creates its accounts again.

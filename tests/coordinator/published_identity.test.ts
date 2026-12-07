@@ -5,7 +5,6 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { AtpAgent } from "@atproto/api";
 import { P256Keypair } from "@atproto/crypto";
-import { IdResolver } from "@atproto/identity";
 import { l } from "@atproto/lex";
 import {
 	identityProblems,
@@ -33,6 +32,7 @@ import {
 	PdsGateway,
 	PdsSpaceAuthority,
 } from "../../core/protocol/communication/network/at_gateway_pds.js";
+import { identityResolverFor } from "../../core/protocol/communication/network/identity_resolver.js";
 import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js";
 import {
 	type RecordChange,
@@ -64,7 +64,7 @@ import {
 } from "./fixtures.js";
 
 // The coordinator's DID entries on a real PDS and PLC directory (@atproto/dev-env, frozen Spaces
-// alpha): the coordinator refuses to start without them, and with them the PDS reaches the
+// public beta): the coordinator refuses to start without them, and with them the PDS reaches the
 // coordinator's XRPC server to decide who may use a managed space: requests to the request intake
 // (S1), offers to the offer intake (S2) and the dispatches agents read in a feed space (S3).
 // About half a minute.
@@ -167,7 +167,7 @@ describe("coordinator identity: published with a PLC update", () => {
 	let server: RunningXrpcServer;
 	let identity: IdentityConfig;
 	let attestationDidKey: string;
-	let didResolver: IdResolver;
+	let didResolver: ReturnType<typeof identityResolverFor>;
 	let intake: SpaceRef;
 	let offerIntake: SpaceRef;
 	let stores: CoordinatorStores;
@@ -181,7 +181,7 @@ describe("coordinator identity: published with a PLC update", () => {
 	before(async () => {
 		local = await startLocalHivemindPds(PASSWORD);
 		const coordinator = local.coordinatorDid;
-		didResolver = new IdResolver({ plcUrl: local.plcUrl });
+		didResolver = identityResolverFor(local.plcUrl);
 
 		// 1. The coordinator's XRPC server, recording each access decision it makes
 		stores = createMemoryStores(coordinator);

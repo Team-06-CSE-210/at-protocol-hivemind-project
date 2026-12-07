@@ -30,16 +30,16 @@ export const INTAKE_SPACE_KEY = "main";
 // Building and reading addresses
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// A space address is at://{authority DID}/space/{space type NSID}/{space key}
-const SPACE_REF_PATTERN =
-	/^at:\/\/(did:[a-z]+:[^/]+)\/space\/([^/]+)\/([^/]+)$/;
+// A space address is at:space/{authority DID}/{space type NSID}/{space key} (Spaces beta; the
+// alpha wrote at://{authority DID}/space/{space type NSID}/{space key})
+const SPACE_REF_PATTERN = /^at:space\/(did:[a-z]+:[^/]+)\/([^/]+)\/([^/]+)$/;
 
 export function formatSpaceRef(
 	authority: Did,
 	spaceType: Nsid,
 	spaceKey: string,
 ): SpaceRef {
-	return `at://${authority}/space/${spaceType}/${spaceKey}`;
+	return `at:space/${authority}/${spaceType}/${spaceKey}`;
 }
 
 export function parseSpaceRef(space: SpaceRef): {

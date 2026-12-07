@@ -1,5 +1,6 @@
-// The Hivemind PDS for the demo deployment: @atproto/pds at the frozen Spaces alpha every package
-// of this repository uses (ADR-001), started like services/pds/index.ts in bluesky-social/atproto.
+// The Hivemind PDS for the demo deployment: @atproto/pds at the frozen Spaces public beta every
+// package of this repository uses (0.6.4, ADR-015), started like services/pds/index.ts in
+// bluesky-social/atproto.
 // Settings and secrets come from the PDS_* environment variables (pds.env, docker-compose.yml).
 import { envToCfg, envToSecrets, PDS, readEnv } from "@atproto/pds";
 
@@ -8,7 +9,7 @@ const pds = await PDS.create(envToCfg(env), envToSecrets(env));
 
 // Caddy asks here before it gets a certificate on demand (Caddyfile): yes for the PDS itself and
 // for the handles of its accounts, no for anything else. The published PDS images serve this
-// route; @atproto/pds of this alpha does not, so without it no handle would get a certificate
+// route; @atproto/pds 0.6.4 does not, so without it no handle would get a certificate
 pds.app.get("/tls-check", async (request, response) => {
 	try {
 		const { domain } = request.query;

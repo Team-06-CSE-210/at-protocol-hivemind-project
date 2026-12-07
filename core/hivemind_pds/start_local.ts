@@ -12,7 +12,7 @@ import type { Did } from "../protocol/interfaces/internal/types.js";
 import { publishCoordinatorIdentity as publishEntries } from "./coordinator_identity.js";
 
 // Development only: a Hivemind PDS and a PLC directory in this process (@atproto/dev-env, on the
-// frozen Spaces alpha), with the coordinator's account and its DID entries (ADR-006). Production
+// frozen Spaces public beta), with the coordinator's account and its DID entries (ADR-006). Production
 // runs the official PDS with pds.env.example instead. Stops with Ctrl+C; nothing is kept.
 //
 // Run: HIVEMIND_ACCOUNT_PASSWORD=<choose one> HIVEMIND_ATTESTATION_KEY=<hex> \

@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { P256Keypair } from "@atproto/crypto";
-import { IdResolver } from "@atproto/identity";
 import { WeightedRanking } from "../../services/matching_service/weighted_ranking.js";
 import { CoverageRouting } from "../../services/routing_service/coverage_routing.js";
 import {
@@ -18,6 +17,7 @@ import {
 	PdsGateway,
 	PdsSpaceAuthority,
 } from "../protocol/communication/network/at_gateway_pds.js";
+import { identityResolverFor } from "../protocol/communication/network/identity_resolver.js";
 import type {
 	AtprotoGateway,
 	SpaceAuthority,
@@ -481,12 +481,12 @@ export async function startNetworkCoordinator(
 
 	// 2. The attestation key, and the DID document that must publish it with the coordinator
 	// service: without them agents cannot verify assignments, and PDSes deny every write to the
-	// managed spaces (their checkUserAccess call has nowhere to go)
+	// managed spaces (their checkAccess call has nowhere to go)
 	const signer = await P256AttestationSigner.fromPrivateKeyHex(
 		attestationKeyHex,
 		attestationKeyId(coordinator, identity),
 	);
-	const didResolver = new IdResolver({ plcUrl: identity.plcUrl });
+	const didResolver = identityResolverFor(identity.plcUrl);
 	const published = await didResolver.did.resolve(coordinator, true);
 	const problems = identityProblems(published, identity, signer.publicDidKey());
 	if (problems.length > 0) {
@@ -615,7 +615,7 @@ export interface InMemoryCoordinatorOptions {
 }
 
 // Start a coordinator on the in-memory network with the services main() uses, memory stores and a
-// fresh attestation key, and answer its calls (register, checkUserAccess) on that network.
+// fresh attestation key, and answer its calls (register, checkAccess) on that network.
 // For the demo and tests: nothing is kept, and the key is published nowhere, since the in-memory
 // network resolves no DID documents. All participants must use the same network object.
 export async function startInMemoryCoordinator(

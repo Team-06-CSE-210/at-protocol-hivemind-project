@@ -3,18 +3,17 @@ import { P256Keypair } from "@atproto/crypto";
 import { getDidKeyFromMultibase, type IdResolver } from "@atproto/identity";
 import { jsonToLex } from "@atproto/lexicon";
 import {
-	COMMIT_MAC_TYPE,
-	type Commit,
+	COMMIT_MAC_PROFILE,
 	createSpaceSigHeaders,
+	type Encapsulation,
 	encapsulate,
-	formatWantMacHeader,
-	MAC_HEADER,
-	parseMacHeader,
-	verifyCommitMac,
+	formatMacRequest,
+	type SpaceCommit,
+	verifyCommit,
 	verifyRepoStarFull,
-	WANT_MAC_HEADER,
 } from "@atproto/space";
 import { Firehose } from "@atproto/sync";
+import type { SpaceRefString } from "@atproto/syntax";
 import {
 	type AtprotoGateway,
 	type RecordChange,
@@ -33,13 +32,13 @@ import type {
 } from "../../interfaces/internal/types.js";
 import { authorityOf } from "../../protocol_config/space_definition.js";
 
-// Real gateway: talks to PDSes running the Spaces alpha pinned in package.json
-// (0.0.0-spaces-alpha-20261105160032). One instance per account.
+// Real gateway: talks to PDSes running the Spaces public beta pinned in package.json (@atproto/pds
+// 0.6.4, @atproto/space 0.1.0; ADR-015). One instance per account.
 //
 // Reading a space takes five steps, all hidden behind watchSpace:
 // 1. delegation token from the account's own PDS      (com.atproto.space.getDelegationToken)
-// 2. space credential from the authority              (com.atproto.space.getSpaceCredential)
-// 3. writer set from the space host                   (com.atproto.space.listRepos)
+// 2. space credential from the space host             (com.atproto.space.authorizeSpaceSync)
+// 3. writer set from the space host                   (com.atproto.space.listWriters)
 // 4. first sync of a writer: its whole repo, verified (com.atproto.space.getRepo)
 // 5. afterwards: its new operations, MAC-checked      (com.atproto.space.listRepoOps)
 // Every request after step 2 is signed with the P-256 key the credential is bound to.
@@ -48,7 +47,7 @@ import { authorityOf } from "../../protocol_config/space_definition.js";
 // Constants
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// The frozen alpha issues credentials valid for 600 s; renew a minute before they expire
+// The beta issues credentials valid for 600 s; renew a minute before they expire
 const CREDENTIAL_RENEWAL_MARGIN_MS = 60_000;
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
@@ -80,10 +79,12 @@ export interface PdsGatewayOptions {
 	onError?: (error: unknown) => void;
 }
 
-// Response shapes of the space methods used here (com.atproto.space.listRepos, listRepoOps)
+// Response shapes of the space methods used here (com.atproto.space.listWriters, listRepoOps).
+// A writer that left the writer set (repoRemoved) has no revision
 interface WriterEntry {
-	did: Did;
-	repoRev: string;
+	$type?: string;
+	repo: Did;
+	repoRev?: string;
 }
 
 interface OpEntry {
@@ -225,26 +226,34 @@ export class PdsGateway implements AtprotoGateway {
 				if (stopped) {
 					return;
 				}
+				// A writer that left the writer set writes nothing more that readers see
+				if (writer.repoRev === undefined) {
+					continue;
+				}
 				const lastRevision =
-					syncedRevisions.get(writer.did) ??
-					(await this.options.revisionStore?.get(space, writer.did));
+					syncedRevisions.get(writer.repo) ??
+					(await this.options.revisionStore?.get(space, writer.repo));
 				if (lastRevision === writer.repoRev) {
-					syncedRevisions.set(writer.did, writer.repoRev);
+					syncedRevisions.set(writer.repo, writer.repoRev);
 					continue;
 				}
 
 				// First sync of this writer: whole repo; afterwards: only new operations
 				const sync =
 					lastRevision === undefined
-						? await this.readWholeRepo(space, writer.did)
-						: await this.readOpsSince(space, writer.did, lastRevision);
+						? await this.readWholeRepo(space, writer.repo)
+						: await this.readOpsSince(space, writer.repo, lastRevision);
 				for (const change of sync.changes) {
 					if (!stopped) {
 						onChange(change);
 					}
 				}
-				syncedRevisions.set(writer.did, sync.revision);
-				await this.options.revisionStore?.set(space, writer.did, sync.revision);
+				syncedRevisions.set(writer.repo, sync.revision);
+				await this.options.revisionStore?.set(
+					space,
+					writer.repo,
+					sync.revision,
+				);
 			}
 		};
 
@@ -288,7 +297,7 @@ export class PdsGateway implements AtprotoGateway {
 			const response = await this.spaceRequest(
 				space,
 				authorityOf(space),
-				"com.atproto.space.listRepos",
+				"com.atproto.space.listWriters",
 				{ space, ...(cursor ? { cursor } : {}) },
 			);
 			const body = (await response.json()) as {
@@ -307,23 +316,24 @@ export class PdsGateway implements AtprotoGateway {
 		space: SpaceRef,
 		writer: Did,
 	): Promise<WriterSync> {
-		const { keyShare, sharedSecret } = await encapsulate(
-			await this.kemKeyOf(writer),
+		const encapsulation = await encapsulate(
+			(await this.kemKeyOf(writer)) as `did:key:${string}`,
 		);
 		const response = await this.spaceRequest(
 			space,
 			writer,
 			"com.atproto.space.getRepo",
 			{ space, repo: writer },
-			keyShare,
-		);
-		const mac = parseMacHeader(
-			response.headers.get(MAC_HEADER) ?? undefined,
-			COMMIT_MAC_TYPE,
+			encapsulation,
 		);
 		const { commit, records } = await verifyRepoStarFull(
 			[new Uint8Array(await response.arrayBuffer())],
-			{ space, repo: writer, sharedSecret, mac },
+			{
+				...encapsulation,
+				headers: response.headers,
+				space: space as SpaceRefString,
+				repo: writer,
+			},
 		);
 		return {
 			revision: commit.rev,
@@ -338,21 +348,22 @@ export class PdsGateway implements AtprotoGateway {
 		};
 	}
 
-	// A writer's operations since a revision. The final page carries the commit, checked by MAC.
-	// Not yet checked: that the operations add up to the commit's set hash (LtHash).
+	// A writer's operations since a revision. Every page carries the writer's current commit;
+	// the last page's is checked by MAC. Not yet checked: that the operations add up to the
+	// commit's set hash (LtHash).
 	private async readOpsSince(
 		space: SpaceRef,
 		writer: Did,
 		since: string,
 	): Promise<WriterSync> {
-		const kemKey = await this.kemKeyOf(writer);
+		const kemKey = (await this.kemKeyOf(writer)) as `did:key:${string}`;
 		const ops: OpEntry[] = [];
 		let cursor: string | undefined;
-		let commit: unknown;
-		let mac: Uint8Array | undefined;
-		let sharedSecret: Uint8Array | undefined;
+		let last:
+			| { commit: unknown; encapsulation: Encapsulation; headers: Headers }
+			| undefined;
 
-		// Page through until the page with the commit (a full page comes without one)
+		// Page through to the last page
 		do {
 			const encapsulation = await encapsulate(kemKey);
 			const response = await this.spaceRequest(
@@ -360,7 +371,7 @@ export class PdsGateway implements AtprotoGateway {
 				writer,
 				"com.atproto.space.listRepoOps",
 				{ space, repo: writer, since, ...(cursor ? { cursor } : {}) },
-				encapsulation.keyShare,
+				encapsulation,
 			);
 			const body = (await response.json()) as {
 				ops: OpEntry[];
@@ -369,24 +380,20 @@ export class PdsGateway implements AtprotoGateway {
 			};
 			ops.push(...body.ops);
 			cursor = body.cursor;
-			if (body.commit) {
-				commit = body.commit;
-				sharedSecret = encapsulation.sharedSecret;
-				mac = parseMacHeader(
-					response.headers.get(MAC_HEADER) ?? undefined,
-					COMMIT_MAC_TYPE,
-				);
-			}
-		} while (cursor && commit === undefined);
+			last = { commit: body.commit, encapsulation, headers: response.headers };
+		} while (cursor);
 
 		// The MAC proves the commit comes from the writer's PDS (keyed to its #atproto_kem)
-		if (commit === undefined || !mac || !sharedSecret) {
+		if (last?.commit === undefined) {
 			throw new Error(`No commit for ${writer} in ${space}`);
 		}
-		const verifiedCommit = jsonToLex(commit) as Commit;
-		if (!verifyCommitMac(sharedSecret, verifiedCommit, mac)) {
-			throw new Error(`MAC check failed for ${writer} in ${space}`);
-		}
+		const verifiedCommit = jsonToLex(last.commit) as SpaceCommit;
+		verifyCommit(verifiedCommit, {
+			...last.encapsulation,
+			headers: last.headers,
+			space: space as SpaceRefString,
+			repo: writer,
+		});
 
 		// cid null: delete. No value: replaced by a later operation, skip. prev null: create.
 		const changes: RecordChange[] = [];
@@ -509,16 +516,16 @@ export class PdsGateway implements AtprotoGateway {
 			throw asAccessDenied(xrpcErrorName(error)) ?? error;
 		}
 
-		// 2. The authority decides, and binds the credential to our P-256 key
+		// 2. The space host (the authority's PDS) decides, and binds the credential to our P-256 key
 		const authorityPds = await this.pdsOf(authorityOf(space));
 		const response = await fetch(
-			`${authorityPds}/xrpc/com.atproto.space.getSpaceCredential`,
+			`${authorityPds}/xrpc/com.atproto.space.authorizeSpaceSync`,
 			{
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
 					space,
-					credentialKid: (await this.credentialKey).did(),
+					credentialKey: (await this.credentialKey).did(),
 					delegationToken,
 				}),
 			},
@@ -531,7 +538,7 @@ export class PdsGateway implements AtprotoGateway {
 		if (!response.ok || !body.credential) {
 			throw (
 				asAccessDenied(body.error) ??
-				new Error(`getSpaceCredential failed: ${body.error} ${body.message}`)
+				new Error(`authorizeSpaceSync failed: ${body.error} ${body.message}`)
 			);
 		}
 		this.credentials.set(space, {
@@ -542,23 +549,25 @@ export class PdsGateway implements AtprotoGateway {
 	}
 
 	// GET on the PDS of `audience`: the authority for the space host, the writer for its repo.
-	// The audience is part of the signature, so a request cannot be replayed at another host.
+	// The audience is part of the signature, so a request cannot be replayed at another host. A
+	// read of a repo asks for a MAC over its commit, keyed by a fresh encapsulation
 	private async spaceRequest(
 		space: SpaceRef,
 		audience: Did,
 		method: string,
 		params: Record<string, string>,
-		wantMacKeyShare?: string,
+		macFor?: Encapsulation,
 	): Promise<Response> {
 		const credential = await this.credentialFor(space);
-		const headers: Record<string, string> = await createSpaceSigHeaders(
-			await this.credentialKey,
-			{ authorization: `Atproto-Space-Credential ${credential}`, audience },
-		);
-		if (wantMacKeyShare) {
-			headers[WANT_MAC_HEADER] = formatWantMacHeader(
-				COMMIT_MAC_TYPE,
-				wantMacKeyShare,
+		const { headers } = await createSpaceSigHeaders({
+			authorization: `Atproto-Space-Credential ${credential}`,
+			audience: audience as `did:${string}:${string}`,
+			keypair: await this.credentialKey,
+		});
+		if (macFor) {
+			headers["accept-signature"] = formatMacRequest(
+				COMMIT_MAC_PROFILE,
+				macFor.keyShare,
 			);
 		}
 		const host = await this.pdsOf(audience);
@@ -641,7 +650,7 @@ export class PdsSpaceAuthority implements SpaceAuthority {
 				skey: spaceKey,
 				policy,
 			});
-			return data.uri as SpaceRef;
+			return data.space as SpaceRef;
 		} catch (error) {
 			if (xrpcErrorName(error) === "SpaceAlreadyExists") {
 				throw new SpaceAlreadyExistsError(
@@ -657,18 +666,16 @@ export class PdsSpaceAuthority implements SpaceAuthority {
 		member: Did,
 		access: { read: boolean; write: boolean },
 	): Promise<void> {
-		await this.agent.com.atproto.memberspace.putMember({
+		await this.agent.com.atproto.memberspace.putMembers({
 			space,
-			did: member,
-			read: access.read,
-			write: access.write,
+			members: [{ did: member, read: access.read, write: access.write }],
 		});
 	}
 
 	async removeMember(space: SpaceRef, member: Did): Promise<void> {
-		await this.agent.com.atproto.memberspace.removeMember({
+		await this.agent.com.atproto.memberspace.removeMembers({
 			space,
-			did: member,
+			dids: [member],
 		});
 	}
 }

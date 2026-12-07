@@ -240,7 +240,7 @@ export function runStoresContract(
 		test("revisions are kept per space and writer", () =>
 			withStores(async ({ revisions }) => {
 				const space =
-					`at://${COORDINATOR}/space/com.hivemind-network.space.requestIntake/main` as const;
+					`at:space/${COORDINATOR}/com.hivemind-network.space.requestIntake/main` as const;
 				await revisions.set(space, RIDER, "rev1");
 				await revisions.set(space, RIDER, "rev2");
 				assert.equal(await revisions.get(space, RIDER), "rev2");

@@ -16,7 +16,7 @@ import { formatSpaceRef } from "../../protocol_config/space_definition.js";
 // Stands in for every PDS, the space hosts and the firehose at once, inside one process.
 // Each account talks to it through its own LocalSimGateway (at_gateway_localsim.ts).
 //
-// It copies the behaviour the frozen alpha showed in tests, so code written against it also
+// It copies the behaviour the frozen Spaces beta (and before it the alpha) showed in tests, so code written against it also
 // works against a real PDS:
 // - a write without write access is accepted but never reaches readers
 // - following a space replays its current records, then delivers new changes

@@ -6,7 +6,7 @@ import type { Did, FeedMember, Registration, SpaceRef } from "./types.js";
 // Carried by: core/coordinator/runtime/xrpc_server.ts (HTTP) and the in-memory network (tests)
 //
 // The methods themselves are defined in interfaces/external/coordinator/ (Hivemind's) and by
-// atproto (checkUserAccess). When a handler runs, the caller's DID is already verified.
+// atproto (checkUserAccess, served as com.atproto.managedspace.checkAccess). When a handler runs, the caller's DID is already verified.
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Types

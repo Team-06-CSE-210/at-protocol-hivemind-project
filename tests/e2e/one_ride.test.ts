@@ -3,7 +3,6 @@ import { createServer } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { AtpAgent } from "@atproto/api";
 import { P256Keypair } from "@atproto/crypto";
-import { IdResolver } from "@atproto/identity";
 import { l } from "@atproto/lex";
 import { LOCAL_IDENTITY_CONFIG } from "../../core/coordinator/config/identity_config.js";
 import { LOCAL_RUNTIME_CONFIG } from "../../core/coordinator/config/runtime_config.js";
@@ -18,6 +17,7 @@ import {
 	startLocalHivemindPds,
 } from "../../core/hivemind_pds/start_local.js";
 import { PdsGateway } from "../../core/protocol/communication/network/at_gateway_pds.js";
+import { identityResolverFor } from "../../core/protocol/communication/network/identity_resolver.js";
 import { SpaceAccessDeniedError } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import { taskSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import { DEFAULT_DEMO_CONFIG } from "../../demo/autonomous_taxi/config/demo_config.js";
@@ -30,7 +30,7 @@ import {
 } from "../applications/autonomous_taxi/scenario_ride.js";
 
 // T1 (#42): the release's acceptance check. One ride from request to completed on a real PDS and
-// PLC directory (@atproto/dev-env, frozen Spaces alpha) with every real part: the coordinator as
+// PLC directory (@atproto/dev-env, frozen Spaces public beta) with every real part: the coordinator as
 // main.js runs it (startNetworkCoordinator: its services, the XRPC server the PDS asks, the
 // identity check), and the demo's participants with the SDK clients and TaxiBehavior through
 // PdsGateway, onboarded as npm run demo -- --network local does. About half a minute.
@@ -148,7 +148,7 @@ describe("one ride on the local network", () => {
 		});
 		const gateway = new PdsGateway({
 			agent,
-			didResolver: new IdResolver({ plcUrl: local.plcUrl }),
+			didResolver: identityResolverFor(local.plcUrl),
 			pollIntervalMs: POLL_INTERVAL_MS,
 		});
 
