@@ -25,6 +25,7 @@ import {
 	pdsTargetOf,
 } from "./demo_connection.js";
 import type {
+	Coverage,
 	GeoPoint,
 	Invoice,
 	Operator,
@@ -49,9 +50,11 @@ import {
 	straightLineDistance,
 } from "./simulation/road_routes.js";
 import {
-	publicCoverages,
+	type SpawnZonesConfig,
 	scaledFleet,
 	seededRandom,
+	startsOnRoads,
+	weightedZones,
 } from "./simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 import { scaledIntervalMs } from "./simulation/time_scale.js";
@@ -89,6 +92,8 @@ import { scaledIntervalMs } from "./simulation/time_scale.js";
 
 const FLEET_FILE = "demo/autonomous_taxi/config/taxi_fleet.json";
 const SCENARIO_FILE = "demo/autonomous_taxi/config/scenario.json";
+// Where the demo at scale puts added taxis and the crowd's riders: each zone's share
+const SPAWN_FILE = "demo/autonomous_taxi/config/spawn_zones.json";
 // What the page shows for a place the address service knows no address near, or did not answer for
 const NO_ADDRESS = "No address found near this point";
 // The demo's size on a server, where the flags are fixed in docker-compose.yml: --taxis and --crowd
@@ -118,15 +123,19 @@ async function main(): Promise<void> {
 		fleet: readJson<TaxiFleetConfig>(FLEET_FILE),
 		scenario: readJson<DemoScenario>(SCENARIO_FILE),
 	};
-	const { fleet, scenario } =
+	const spawn = readJson<SpawnZonesConfig>(SPAWN_FILE);
+	const scaled =
 		taxiCount === undefined
-			? configured
+			? { ...configured, copies: [] }
 			: scaledFleet(
 					configured.fleet,
 					configured.scenario,
 					taxiCount,
+					weightedZones(configured.scenario, spawn.taxis),
 					seededRandom(1),
 				);
+	const { scenario, copies } = scaled;
+	let { fleet } = scaled;
 	const startedAt = Date.now();
 	const { pickup, dropoff } = scenario.rider;
 	// What operators pay: the coordinator's default plan, which the in-memory coordinator and the
@@ -323,6 +332,25 @@ async function main(): Promise<void> {
 		}
 	};
 
+	// The added taxis come in on the roads: each start moved onto the nearest road the route
+	// service finds, drawn again where that road is too far (scaled_fleet.ts)
+	if (router !== undefined && copies.length > 0) {
+		console.log(`Putting ${copies.length} added taxis on the roads`);
+		const zoneCoverages = new Map(
+			scenario.feedOwners.flatMap(({ feeds }) =>
+				feeds.map(({ rkey, declaration }) => [
+					rkey,
+					declaration.coverage as Coverage,
+				]),
+			),
+		);
+		fleet = await startsOnRoads(fleet, copies, router, {
+			maxOffRoadMeters: config.maxOffRoadMeters,
+			coverageOf: (zone) => zoneCoverages.get(zone),
+			random: seededRandom(2),
+		});
+	}
+
 	// 1. The network: the coordinator (here, or its own process on a PDS) with the protocol
 	//    observer, then everyone else
 	const connection = await connect(network, config, {
@@ -340,9 +368,9 @@ async function main(): Promise<void> {
 			{
 				onMove: (did, position: GeoPoint) => stream.moveTaxi(did, position),
 				onCourse: (did, points, onRoads, legEnd) => {
-					// Places on the roads for the crowd's rides
+					// Roads for the crowd's rides
 					if (onRoads) {
-						crowd?.notePlaces(points);
+						crowd?.noteRoads(points);
 					}
 					stream.send({
 						type: "taxiCourse",
@@ -421,7 +449,11 @@ async function main(): Promise<void> {
 			{
 				riders: crowdRiders,
 				pauseMs: config.crowdPauseMs,
-				zones: publicCoverages(scenario),
+				zones: weightedZones(scenario, spawn.riders),
+				// With a route service, rides stay near the roads the demo knows
+				...(router === undefined
+					? {}
+					: { roadReachMeters: config.maxOffRoadMeters }),
 			},
 			{
 				onStats: (stats) => stream.send({ type: "crowd", crowd: stats }),
@@ -430,6 +462,8 @@ async function main(): Promise<void> {
 			(intervalMs) =>
 				scaledIntervalMs(intervalMs, stream.timeScale, fleet.timeScale),
 		);
+		// The taxis start on roads (the added ones were put there): the first roads the crowd knows
+		crowd.noteRoads(fleet.vehicles.map(({ start }) => start));
 		await crowd.setUp(connection, world.coordinator, (ready) =>
 			progress({ ridersReady: ready }),
 		);

@@ -1,0 +1,12 @@
+{
+	"taxis": [
+		{ "zone": "san-diego-county", "parts": 5 },
+		{ "zone": "central-san-diego", "parts": 2 },
+		{ "zone": "downtown", "parts": 1 }
+	],
+	"riders": [
+		{ "zone": "central-san-diego", "parts": 2 },
+		{ "zone": "san-diego-county", "parts": 2 },
+		{ "zone": "downtown", "parts": 1 }
+	]
+}

@@ -54,6 +54,9 @@ export interface TaxiConfig {
 	plate: string;
 	seats: number;
 	start: GeoPoint;
+	// The zone (a feed's rkey in scenario.json) the taxi cruises in while free; none: all of its
+	// operator's zones. Copies of the demo at scale have one (spawn_zones.json, scaled_fleet.ts)
+	homeZone?: string;
 	speedMetersPerSecond: number;
 	maxPickupDistanceMeters: number;
 	pricing: {

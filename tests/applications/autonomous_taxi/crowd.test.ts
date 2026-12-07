@@ -11,9 +11,9 @@ import {
 	startDemoNetwork,
 } from "../../../demo/autonomous_taxi/demo_network.js";
 import {
-	publicCoverages,
 	scaledFleet,
 	seededRandom,
+	weightedZones,
 } from "../../../demo/autonomous_taxi/simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
 import { readDemoConfig } from "./scenario_ride.js";
@@ -31,10 +31,16 @@ test("the crowd's riders ride one after another, and every entry of their tasks 
 		fleet: await readDemoConfig<TaxiFleetConfig>("taxi_fleet.json"),
 		scenario: await readDemoConfig<DemoScenario>("scenario.json"),
 	};
+	// Downtown and central San Diego only: the riders' rides stay within the taxis' reach
+	const city = [
+		{ zone: "downtown", parts: 1 },
+		{ zone: "central-san-diego", parts: 2 },
+	];
 	const { fleet, scenario } = scaledFleet(
 		configured.fleet,
 		configured.scenario,
 		24,
+		weightedZones(configured.scenario, city),
 		seededRandom(1),
 	);
 	const errors: unknown[] = [];
@@ -73,8 +79,7 @@ test("the crowd's riders ride one after another, and every entry of their tasks 
 			{
 				riders: 3,
 				pauseMs: 10,
-				// Downtown and central San Diego: the copies' rides stay within their reach
-				zones: publicCoverages(scenario).slice(0, 2),
+				zones: weightedZones(scenario, city),
 				seed: 11,
 			},
 			{

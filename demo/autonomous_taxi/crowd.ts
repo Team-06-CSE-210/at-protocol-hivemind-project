@@ -9,16 +9,24 @@ import type {
 } from "../../core/protocol/interfaces/internal/types.js";
 import { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
 import type { DemoConnection } from "./demo_connection.js";
-import type { Coverage, CrowdStats, GeoPoint } from "./demo_events.js";
-import { rideIn, seededRandom } from "./simulation/scaled_fleet.js";
+import type { CrowdStats, GeoPoint } from "./demo_events.js";
+import { RoadCells } from "./simulation/road_cells.js";
+import {
+	drawZone,
+	rideIn,
+	seededRandom,
+	type WeightedZone,
+} from "./simulation/scaled_fleet.js";
 
 // A crowd of riders besides the page's rider: each its own account, asking for a ride in a public
 // zone, waiting for it to end, pausing, and asking again. They make the demo as busy as a city;
 // the page shows only how many there are and how their rides end, and the protocol log of the
 // page's rider alone (run_demo.ts). A ride no taxi took even at the widest search is kept, as a
 // request with widestSearch, by about half of them; the others give up and pause.
-// Rides go between places on the roads the taxis drove (notePlaces), so no request lies far from
-// a road; until enough are known, anywhere in the zone.
+// A ride's zone is drawn by the riders' shares (config/spawn_zones.json), its pickup is a uniform
+// random point of that zone and its drop-off lies 1 to 6 km away in it. With a route service both
+// lie within roadReachMeters of a road the demo knows (the taxis' starts and routes, noteRoads),
+// or the ride is drawn again; without one, the taxis drive straight lines and any point will do.
 // Used by: run_demo.ts (--crowd), scripts/load/load_driver.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -30,10 +38,6 @@ const RIDE_REQUEST_TYPE = "com.hivemind-network.mobility.ride#request";
 const ACCOUNT_PREFIX = "demo-crowd-";
 // Accounts set up at once
 const SETUP_CONCURRENCY = 8;
-// Places on the roads kept for rides; the newest replace the oldest
-const MAX_PLACES = 2_000;
-// Every this many points of a taxi's course one becomes a place
-const PLACE_SPACING = 25;
 // Share of riders who keep a request no taxi took even at the widest search
 const KEEP_SHARE = 0.5;
 // The crowd's tasks remembered, the newest
@@ -48,8 +52,11 @@ export interface CrowdConfig {
 	riders: number;
 	// Mean real milliseconds a rider pauses between two rides, at the fleet's time scale (scaled)
 	pauseMs: number;
-	// The zones rides lie in
-	zones: readonly Coverage[];
+	// The zones rides lie in, with their shares of the rides
+	zones: readonly WeightedZone[];
+	// With a route service: how far from a known road (noteRoads) a ride's ends may lie; none: any
+	// point (straight lines, or the load test's stand-in roads)
+	roadReachMeters?: number;
 	// Seed of the riders' random choices
 	seed?: number;
 }
@@ -71,7 +78,7 @@ export class Crowd {
 	private readonly clients: HivemindRequester[] = [];
 	// The riders' accounts
 	private readonly riders = new Set<string>();
-	private readonly places: GeoPoint[] = [];
+	private readonly roads = new RoadCells();
 	private readonly tasks = new Set<string>();
 	private readonly random: () => number;
 	private readonly stats: CrowdStats = {
@@ -114,14 +121,9 @@ export class Crowd {
 		}
 	}
 
-	// Places on the roads, from a taxi's course along the roads
-	notePlaces(points: readonly GeoPoint[]): void {
-		for (let index = 0; index < points.length; index += PLACE_SPACING) {
-			this.places.push(points[index]);
-		}
-		if (this.places.length > MAX_PLACES) {
-			this.places.splice(0, this.places.length - MAX_PLACES);
-		}
+	// Places on roads: the taxis' starts and their courses along the roads
+	noteRoads(points: readonly GeoPoint[]): void {
+		this.roads.note(points);
 	}
 
 	// The riders' accounts, registered as requesters; onReady after each
@@ -179,10 +181,19 @@ export class Crowd {
 	private async ride(client: HivemindRequester): Promise<void> {
 		await this.pause(this.random() * this.config.pauseMs);
 		let keep: { pickup: GeoPoint; dropoff: GeoPoint } | undefined;
+		const { roadReachMeters } = this.config;
+		const nearRoad =
+			roadReachMeters === undefined
+				? undefined
+				: (point: GeoPoint) => this.roads.near(point, roadReachMeters);
 		while (this.running) {
-			const { zones } = this.config;
-			const zone = zones[Math.floor(this.random() * zones.length)];
-			const ride = keep ?? rideIn(zone, this.random, this.places);
+			const zone = drawZone(this.config.zones, this.random);
+			const ride = keep ?? rideIn(zone.coverage, this.random, nearRoad);
+			// No ride near a known road yet (the taxis have not driven there): try again later
+			if (ride === undefined) {
+				await this.pause(this.config.pauseMs / 4);
+				continue;
+			}
 			let state: TaskState | undefined;
 			try {
 				state = await this.request(client, ride, keep !== undefined);

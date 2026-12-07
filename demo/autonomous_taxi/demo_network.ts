@@ -244,7 +244,7 @@ export async function startDemoNetwork(
 			const operatorFeeds = operatorConfig.feeds.map(
 				(rkey) => feedByRkey.get(rkey) as DemoFeed,
 			);
-			// Where the operator's taxis cruise while free: its zones
+			// Where the operator's taxis cruise while free: its zones, or a taxi's own (homeZone)
 			const home =
 				operatorFeeds.length === 0
 					? undefined
@@ -253,6 +253,15 @@ export async function startDemoNetwork(
 								({ declaration }) => declaration.coverage as Coverage,
 							),
 						);
+			const homeOf = (vehicle: TaxiConfig) => {
+				const own =
+					vehicle.homeZone === undefined
+						? undefined
+						: feedByRkey.get(vehicle.homeZone);
+				return own === undefined
+					? home
+					: new HomeArea([own.declaration.coverage as Coverage]);
+			};
 			const operator = await registerOperator(
 				connection,
 				operatorConfig,
@@ -272,6 +281,7 @@ export async function startDemoNetwork(
 					`${ACCOUNT_PREFIX}${vehicle.id}`,
 				);
 				names.set(taxi.did, vehicle.displayName);
+				const taxiHome = homeOf(vehicle);
 				const behavior = new TaxiBehavior(vehicle, {
 					timeScale: fleet.timeScale,
 					tickMs: fleet.tickMs,
@@ -282,7 +292,7 @@ export async function startDemoNetwork(
 					...(fleet.cruise === undefined
 						? {}
 						: { cruise: { config: fleet.cruise, budget: cruiseBudget } }),
-					...(home === undefined ? {} : { home }),
+					...(taxiHome === undefined ? {} : { home: taxiHome }),
 					onMove: (position) => hooks.onMove(taxi.did, position),
 					router,
 					onCourse: (points, onRoads, legEnd) =>

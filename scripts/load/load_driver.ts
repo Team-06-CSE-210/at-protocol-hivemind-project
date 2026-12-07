@@ -22,9 +22,10 @@ import {
 import { EventStream } from "../../demo/autonomous_taxi/event_stream.js";
 import { stepOf } from "../../demo/autonomous_taxi/protocol_steps.js";
 import {
-	publicCoverages,
+	type SpawnZonesConfig,
 	scaledFleet,
 	seededRandom,
+	weightedZones,
 } from "../../demo/autonomous_taxi/simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "../../demo/autonomous_taxi/simulation/taxi_behavior.js";
 import { StandInRouter } from "./load_scenario.js";
@@ -122,10 +123,16 @@ async function main(): Promise<void> {
 	const baseScenario = readJson<DemoScenario>(
 		"demo/autonomous_taxi/config/scenario.json",
 	);
+	// Taxis and riders where the demo at scale puts them (config/spawn_zones.json). The stand-in's
+	// roads are straight lines, so riders may ask from any point of their zone
+	const spawn = readJson<SpawnZonesConfig>(
+		"demo/autonomous_taxi/config/spawn_zones.json",
+	);
 	const { fleet, scenario } = scaledFleet(
 		baseFleet,
 		baseScenario,
 		TAXIS,
+		weightedZones(baseScenario, spawn.taxis),
 		random,
 	);
 	const router = new StandInRouter();
@@ -231,7 +238,7 @@ async function main(): Promise<void> {
 			onCourse: (did, points, onRoads, legEnd) => {
 				counters.courses++;
 				if (onRoads) {
-					crowd?.notePlaces(points);
+					crowd?.noteRoads(points);
 				}
 				send({
 					type: "taxiCourse",
@@ -297,7 +304,7 @@ async function main(): Promise<void> {
 		{
 			riders: RIDERS,
 			pauseMs: THINK_SECONDS * 1000,
-			zones: publicCoverages(scenario),
+			zones: weightedZones(scenario, spawn.riders),
 			seed: 1_000,
 		},
 		{

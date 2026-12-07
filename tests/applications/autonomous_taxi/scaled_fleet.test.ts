@@ -1,23 +1,35 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Coverage } from "../../../demo/autonomous_taxi/demo_events.js";
+import type {
+	Coverage,
+	GeoPoint,
+} from "../../../demo/autonomous_taxi/demo_events.js";
 import {
 	checkAccountNames,
 	type DemoScenario,
 } from "../../../demo/autonomous_taxi/demo_network.js";
-import { straightLineDistance } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
+import {
+	NO_ROAD,
+	type RoadRoute,
+	type RoadRouter,
+	straightLineDistance,
+} from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 import {
 	covers,
-	publicCoverages,
+	drawZone,
 	rideIn,
+	type SpawnZonesConfig,
 	scaledFleet,
 	seededRandom,
+	startsOnRoads,
+	weightedZones,
 } from "../../../demo/autonomous_taxi/simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
 import { readDemoConfig } from "./scenario_ride.js";
 
-// The demo at another size (--taxis, --crowd): the fleet grown from the scenario's vehicles, and
-// the crowd's random rides inside a zone.
+// The demo at another size (--taxis, --crowd): the fleet grown from the scenario's vehicles into
+// the zones of config/spawn_zones.json by their shares, the added taxis put on roads, and the
+// crowd's random rides inside a zone.
 
 const SQUARE: Coverage = {
 	$type: "com.hivemind-network.defs#geoPolygon",
@@ -33,17 +45,73 @@ async function demoConfigs() {
 	return {
 		fleet: await readDemoConfig<TaxiFleetConfig>("taxi_fleet.json"),
 		scenario: await readDemoConfig<DemoScenario>("scenario.json"),
+		spawn: await readDemoConfig<SpawnZonesConfig>("spawn_zones.json"),
 	};
 }
 
-test("a grown fleet keeps the scenario's vehicles and the campus's, and adds copies inside their operator's zones", async () => {
-	const { fleet, scenario } = await demoConfigs();
+function coveragesOf(scenario: DemoScenario): Map<string, Coverage> {
+	return new Map(
+		scenario.feedOwners.flatMap(({ feeds }) =>
+			feeds.map(({ rkey, declaration }) => [
+				rkey,
+				declaration.coverage as Coverage,
+			]),
+		),
+	);
+}
 
-	const scaled = scaledFleet(fleet, scenario, 60, seededRandom(1));
+test("spawn_zones.json gives the added taxis and the riders their zones' shares", async () => {
+	const { scenario, spawn } = await demoConfigs();
 
-	// About the size asked for: each public operator's share is rounded
+	const shares = (list: SpawnZonesConfig["taxis"]) =>
+		Object.fromEntries(
+			weightedZones(scenario, list).map(({ rkey, share }) => [rkey, share]),
+		);
+	assert.deepEqual(shares(spawn.taxis), {
+		"san-diego-county": 5 / 8,
+		"central-san-diego": 2 / 8,
+		downtown: 1 / 8,
+	});
+	assert.deepEqual(shares(spawn.riders), {
+		"central-san-diego": 2 / 5,
+		"san-diego-county": 2 / 5,
+		downtown: 1 / 5,
+	});
+	// A zone the scenario has no public feed for, or one without parts, is refused at start
+	assert.throws(() =>
+		weightedZones(scenario, [{ zone: "ucsd-campus", parts: 1 }]),
+	);
+	assert.throws(() => weightedZones(scenario, [{ zone: "nowhere", parts: 1 }]));
+	assert.throws(() =>
+		weightedZones(scenario, [{ zone: "downtown", parts: 0 }]),
+	);
+});
+
+test("zones are drawn by their shares", async () => {
+	const { scenario, spawn } = await demoConfigs();
+	const zones = weightedZones(scenario, spawn.riders);
+	const random = seededRandom(4);
+
+	const counts = new Map<string, number>();
+	for (let draw = 0; draw < 10_000; draw++) {
+		const { rkey } = drawZone(zones, random);
+		counts.set(rkey, (counts.get(rkey) ?? 0) + 1);
+	}
+	for (const { rkey, share } of zones) {
+		const drawn = (counts.get(rkey) ?? 0) / 10_000;
+		assert.ok(Math.abs(drawn - share) < 0.02, `${rkey}: ${drawn}`);
+	}
+});
+
+test("a grown fleet keeps every configured vehicle and adds copies to the zones by their shares", async () => {
+	const { fleet, scenario, spawn } = await demoConfigs();
+	const zones = weightedZones(scenario, spawn.taxis);
+
+	const scaled = scaledFleet(fleet, scenario, 100, zones, seededRandom(1));
+
+	// About the size asked for: each zone's share is rounded
 	const count = scaled.fleet.vehicles.length;
-	assert.ok(count >= 58 && count <= 62, `${count} taxis`);
+	assert.ok(count >= 98 && count <= 102, `${count} taxis`);
 	const ids = scaled.fleet.vehicles.map(({ id }) => id);
 	assert.equal(new Set(ids).size, ids.length);
 	// The configured vehicles stay as they are; the campus's operator gets no copies
@@ -57,81 +125,158 @@ test("a grown fleet keeps the scenario's vehicles and the campus's, and adds cop
 		({ name }) => name === "op-triton",
 	);
 	assert.deepEqual(triton?.vehicles, ["triton-1", "triton-2"]);
-	// A copy is named after its operator's vehicles and starts in one of the operator's zones
-	const zones = new Map(
-		scenario.feedOwners.flatMap(({ feeds }) =>
-			feeds.map(({ rkey, declaration }) => [
-				rkey,
-				declaration.coverage as Coverage,
-			]),
-		),
+	// The copies: 5 of 8 in the county, 2 in central San Diego, 1 downtown; each starts in its
+	// zone, cruises there, and belongs to an operator that serves it
+	const coverages = coveragesOf(scenario);
+	const added = scaled.fleet.vehicles.filter(({ id }) =>
+		scaled.copies.includes(id),
 	);
-	const pacific = scaled.scenario.operators.find(
-		({ name }) => name === "op-pacific",
-	);
-	assert.ok(pacific !== undefined && pacific.vehicles.length > 5);
+	assert.equal(added.length, count - fleet.vehicles.length);
+	const inZone = (zone: string) =>
+		added.filter(({ homeZone }) => homeZone === zone).length / added.length;
+	assert.ok(Math.abs(inZone("san-diego-county") - 5 / 8) < 0.02);
+	assert.ok(Math.abs(inZone("central-san-diego") - 2 / 8) < 0.02);
+	assert.ok(Math.abs(inZone("downtown") - 1 / 8) < 0.02);
+	for (const vehicle of added) {
+		assert.ok(vehicle.homeZone !== undefined);
+		assert.ok(
+			covers(coverages.get(vehicle.homeZone) as Coverage, vehicle.start),
+			`${vehicle.id} starts outside ${vehicle.homeZone}`,
+		);
+		const operator = scaled.scenario.operators.find(({ vehicles }) =>
+			vehicles.includes(vehicle.id),
+		);
+		assert.ok(operator?.feeds.includes(vehicle.homeZone));
+	}
 	const copy = scaled.fleet.vehicles.find(({ id }) => id === "pacific-6");
 	assert.equal(copy?.displayName, "Pacific Van 6");
-	for (const operator of scaled.scenario.operators) {
-		const own = new Set(
-			scenario.operators.find(({ name }) => name === operator.name)?.vehicles,
-		);
-		for (const id of operator.vehicles.filter((id) => !own.has(id))) {
-			const vehicle = scaled.fleet.vehicles.find(
-				(candidate) => candidate.id === id,
-			);
-			assert.ok(
-				vehicle !== undefined &&
-					operator.feeds.some((rkey) =>
-						covers(zones.get(rkey) as Coverage, vehicle.start),
-					),
-				`${id} starts outside its operator's zones`,
-			);
-		}
-	}
+	assert.equal(copy?.homeZone, "san-diego-county");
 	// Every account still fits in a PDS handle
 	assert.doesNotThrow(() => checkAccountNames(scaled.fleet, scaled.scenario));
 });
 
+test("a cut fleet keeps each public operator's first vehicles, and the campus's", async () => {
+	const { fleet, scenario, spawn } = await demoConfigs();
+
+	const scaled = scaledFleet(
+		fleet,
+		scenario,
+		6,
+		weightedZones(scenario, spawn.taxis),
+		seededRandom(1),
+	);
+
+	assert.deepEqual(scaled.copies, []);
+	assert.deepEqual(
+		scaled.scenario.operators.map(({ vehicles }) => vehicles),
+		[
+			["hivemind-1", "hivemind-2"],
+			["pacific-1", "pacific-2"],
+			["triton-1", "triton-2"],
+		],
+	);
+	assert.equal(scaled.fleet.vehicles.length, 6);
+});
+
 test("the same seed grows the same fleet, so runs of one size compare", async () => {
-	const { fleet, scenario } = await demoConfigs();
+	const { fleet, scenario, spawn } = await demoConfigs();
+	const zones = weightedZones(scenario, spawn.taxis);
 
 	assert.deepEqual(
-		scaledFleet(fleet, scenario, 40, seededRandom(3)),
-		scaledFleet(fleet, scenario, 40, seededRandom(3)),
+		scaledFleet(fleet, scenario, 40, zones, seededRandom(3)),
+		scaledFleet(fleet, scenario, 40, zones, seededRandom(3)),
 	);
 });
 
 test("a ride of the crowd lies inside its zone, 1 to 6 km long", () => {
 	const random = seededRandom(5);
 	for (let ride = 0; ride < 50; ride++) {
-		const { pickup, dropoff } = rideIn(SQUARE, random);
+		const found = rideIn(SQUARE, random);
+		assert.ok(found !== undefined);
+		const { pickup, dropoff } = found;
 		assert.ok(covers(SQUARE, pickup) && covers(SQUARE, dropoff));
 		const meters = straightLineDistance(pickup, dropoff);
 		assert.ok(meters >= 1_000 && meters <= 6_000, `${meters} m`);
 	}
 });
 
-test("with places on the roads known, a ride goes between two of them", () => {
+test("with a road check, a ride's ends lie near a road, or no ride is found", () => {
 	const random = seededRandom(9);
-	const places = [
-		{ latE7: 327_100_000, lonE7: -1_171_900_000 },
-		{ latE7: 327_300_000, lonE7: -1_171_900_000 },
-		{ latE7: 327_500_000, lonE7: -1_171_900_000 },
-		// Outside the zone: never a stop
-		{ latE7: 329_000_000, lonE7: -1_171_900_000 },
-	];
+	// A road along the square's western half
+	const nearRoad = (point: GeoPoint) => point.lonE7 < -1_171_500_000;
 
 	for (let ride = 0; ride < 20; ride++) {
-		const { pickup, dropoff } = rideIn(SQUARE, random, places);
-		assert.ok(places.slice(0, 3).includes(pickup));
-		assert.ok(places.slice(0, 3).includes(dropoff));
-		assert.notEqual(pickup, dropoff);
+		const found = rideIn(SQUARE, random, nearRoad);
+		assert.ok(found !== undefined);
+		assert.ok(nearRoad(found.pickup) && nearRoad(found.dropoff));
 	}
+	assert.equal(
+		rideIn(SQUARE, random, () => false),
+		undefined,
+	);
 });
 
-test("the crowd asks for rides in the public zones only", async () => {
-	const { scenario } = await demoConfigs();
+test("added taxis start on the nearest road, drawn again where it is too far", async () => {
+	const { fleet, scenario, spawn } = await demoConfigs();
+	const scaled = scaledFleet(
+		fleet,
+		scenario,
+		30,
+		weightedZones(scenario, spawn.taxis),
+		seededRandom(2),
+	);
+	const firstCopy = scaled.fleet.vehicles.find(({ id }) =>
+		scaled.copies.includes(id),
+	);
+	// A route service whose nearest road lies 100 m north of a point, 5 km off east of -116.9°
+	// (the county's wild east), and that finds no road at all for the first copy's start
+	const NORTH_E7 = 9_000;
+	const asked: GeoPoint[] = [];
+	const router: RoadRouter = {
+		async route(stops) {
+			const [start] = stops;
+			asked.push(start);
+			if (start === firstCopy?.start) {
+				return NO_ROAD;
+			}
+			const road = { latE7: start.latE7 + NORTH_E7, lonE7: start.lonE7 };
+			const leg: RoadRoute = {
+				points: [start, road, start],
+				secondsAt: [0, 10, 20],
+				metersAt: [0, 100, 200],
+				onRoads: true,
+				startToRoadMeters: start.lonE7 > -1_169_000_000 ? 5_000 : 100,
+				roadToEndMeters: 100,
+			};
+			return [leg];
+		},
+	};
+	const coverages = coveragesOf(scenario);
 
-	assert.equal(publicCoverages(scenario).length, 3);
+	const placed = await startsOnRoads(scaled.fleet, scaled.copies, router, {
+		maxOffRoadMeters: 500,
+		coverageOf: (zone) => coverages.get(zone),
+		random: seededRandom(3),
+	});
+
+	for (const [index, vehicle] of placed.vehicles.entries()) {
+		const before = scaled.fleet.vehicles[index];
+		// Only the copies move; one the service finds no road for stays where it was
+		if (!scaled.copies.includes(vehicle.id) || before === firstCopy) {
+			assert.deepEqual(vehicle, before);
+			continue;
+		}
+		// The others stand on a road: 100 m north of a start the service was asked for
+		assert.equal(vehicle.homeZone, before.homeZone);
+		assert.ok(
+			asked.some(
+				(point) =>
+					point.latE7 + NORTH_E7 === vehicle.start.latE7 &&
+					point.lonE7 === vehicle.start.lonE7,
+			),
+		);
+	}
+	// Starts in the wild east were drawn again: more requests than copies, four per copy at most
+	assert.ok(asked.length > scaled.copies.length);
+	assert.ok(asked.length <= scaled.copies.length * 4);
 });
