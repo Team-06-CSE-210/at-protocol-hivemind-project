@@ -22,6 +22,8 @@ export interface DemoState {
 	zones: Zone[];
 	taxis: Taxi[];
 	ride?: Ride;
+	// Why the rider's app did not request the ride, if it did not
+	refusal?: string;
 	steps: ListedStep[];
 	// Key of the next step that arrives
 	nextStepKey: number;
@@ -46,7 +48,7 @@ export function applyDemoEvent(
 ): DemoState {
 	switch (event.type) {
 		case "snapshot": {
-			const { zones, taxis, ride, steps } = event;
+			const { zones, taxis, ride, refusal, steps } = event;
 			const listed = steps
 				.slice(-maxSteps)
 				.map((step, key) => ({ ...step, key }));
@@ -54,6 +56,7 @@ export function applyDemoEvent(
 				zones,
 				taxis,
 				ride,
+				refusal,
 				steps: listed,
 				nextStepKey: listed.length,
 				anomalies: steps.filter(({ kind }) => kind === "anomaly").length,
@@ -66,6 +69,15 @@ export function applyDemoEvent(
 					taxi.did === event.did ? { ...taxi, position: event.position } : taxi,
 				),
 			};
+		case "taxiCourse":
+			return {
+				...state,
+				taxis: state.taxis.map((taxi) =>
+					taxi.did === event.did ? { ...taxi, course: event.course } : taxi,
+				),
+			};
+		case "rideRefused":
+			return { ...state, refusal: event.reason };
 		case "ride":
 			return { ...state, ride: event.ride };
 		case "step":

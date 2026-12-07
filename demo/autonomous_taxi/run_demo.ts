@@ -39,6 +39,13 @@ import {
 	startDemoNetwork,
 } from "./demo_network.js";
 import { stepOf } from "./protocol_steps.js";
+import {
+	NO_ROAD,
+	OsrmRoadRouter,
+	type RoadRouter,
+	routeServiceOf,
+	stopsFarFromRoad,
+} from "./simulation/road_routes.js";
 import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 
 // D1 (#41): one ride end to end, streamed to the map (D2, view/). The coordinator, the SDK clients
@@ -55,6 +62,9 @@ import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 // The ride starts when the first map connects to the event stream. With --headless it starts at
 // once, and the process ends with the ride: exit code 0 if the ride completed without anomalies.
 // With --log the protocol log is appended to the file as JSON lines (DemoConfig.protocolLogFile).
+// The taxis follow the roads with a route service of DemoConfig.roadRouting (Mapbox with
+// MAPBOX_ACCESS_TOKEN in .env, else FOSSGIS's public OSRM), and drive in straight lines where it
+// cannot answer.
 // Used by: npm run demo (package.json)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -65,6 +75,14 @@ const FLEET_FILE = "demo/autonomous_taxi/config/taxi_fleet.json";
 const SCENARIO_FILE = "demo/autonomous_taxi/config/scenario.json";
 const RIDE_REQUEST_TYPE = "com.hivemind-network.mobility.ride#request";
 
+// What the rider's app says when a stop has no road near it, by stop: pickup, dropoff
+const NO_ROAD_NEAR = [
+	"No available road found near pickup location",
+	"No available road found near drop-off location",
+];
+// ... and when both lie near roads that do not connect (one on an island, say)
+const NO_ROAD_BETWEEN = "No road connects the pickup and drop-off locations";
+
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Demo state and event stream
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -74,6 +92,7 @@ interface DemoState {
 	zones: Zone[];
 	taxis: Map<string, Taxi>;
 	ride?: Ride;
+	refusal?: string;
 	steps: ProtocolStep[];
 }
 
@@ -134,6 +153,13 @@ class EventStream {
 			if (taxi !== undefined) {
 				taxi.position = event.position;
 			}
+		} else if (event.type === "taxiCourse") {
+			const taxi = this.state.taxis.get(event.did);
+			if (taxi !== undefined) {
+				taxi.course = event.course;
+			}
+		} else if (event.type === "rideRefused") {
+			this.state.refusal = event.reason;
 		} else if (event.type === "ride") {
 			this.state.ride = event.ride;
 		} else if (event.type === "step") {
@@ -146,12 +172,13 @@ class EventStream {
 
 	// The current state as one event; only the latest steps, so it stays small
 	private snapshot(): DemoEvent {
-		const { zones, taxis, ride, steps } = this.state;
+		const { zones, taxis, ride, refusal, steps } = this.state;
 		return {
 			type: "snapshot",
 			zones,
 			taxis: [...taxis.values()],
 			...(ride === undefined ? {} : { ride }),
+			...(refusal === undefined ? {} : { refusal }),
 			steps: steps.slice(-this.config.maxStepsInSnapshot),
 		};
 	}
@@ -166,15 +193,28 @@ class EventStream {
 // The ride
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// Request the ride and follow it through the rider's task handle until it ends
+// Request the ride and follow it through the rider's task handle until it ends. Like a rider's
+// app, it first checks that the pickup and the dropoff lie near a road; if one does not, it does
+// not request the ride, tells the maps why, and resolves with undefined.
 async function runRide(
 	world: DemoNetwork,
 	scenario: DemoScenario,
 	config: DemoConfig,
 	stream: EventStream,
 	onTask: (taskId: string) => void,
-): Promise<Ride> {
+	router: RoadRouter | undefined,
+): Promise<Ride | undefined> {
 	const { pickup, dropoff, passengers, selectionMode } = scenario.rider;
+	const refusal = await roadRefusalOf(
+		router,
+		[pickup, dropoff],
+		config.maxOffRoadMeters,
+	);
+	if (refusal !== undefined) {
+		console.log(`[rider app] ${refusal}`);
+		stream.send({ type: "rideRefused", reason: refusal });
+		return undefined;
+	}
 	// Checked with the ride lexicon here; the SDK checks it again with the task type's module
 	const payload = hivemind.mobility.ride.request.parse({
 		$type: RIDE_REQUEST_TYPE,
@@ -232,6 +272,60 @@ async function runRide(
 		});
 		task.onProgress((progress) => update({ progress: progress.status }));
 	});
+}
+
+// Why the rider's app does not request a ride: a stop (pickup, dropoff) farther than
+// maxOffRoadMeters from any road the router finds, or no road joining the two. When the service
+// answers that no road joins them, the app asks for each stop alone to tell whether one lies too
+// far off. Without a router, or when it does not answer, the app cannot tell and requests the
+// ride; the taxis then drive in straight lines.
+async function roadRefusalOf(
+	router: RoadRouter | undefined,
+	stops: [GeoPoint, GeoPoint],
+	maxOffRoadMeters: number,
+): Promise<string | undefined> {
+	if (router === undefined) {
+		return undefined;
+	}
+	const legs = await router.route(stops);
+	if (legs === undefined) {
+		return undefined;
+	}
+	const far =
+		legs === NO_ROAD
+			? await stopsFarAlone(router, stops, maxOffRoadMeters)
+			: stopsFarFromRoad(legs, maxOffRoadMeters);
+	if (far === undefined) {
+		return undefined;
+	}
+	if (far.length === 0) {
+		return legs === NO_ROAD ? NO_ROAD_BETWEEN : undefined;
+	}
+	return far.map((stop) => NO_ROAD_NEAR[stop]).join(". ");
+}
+
+// The stops, by index, that lie farther than maxMeters off the road, each asked for alone as a
+// route from the stop to itself; undefined if none is too far and the router did not answer for
+// one of them, so the app cannot tell
+async function stopsFarAlone(
+	router: RoadRouter,
+	stops: GeoPoint[],
+	maxMeters: number,
+): Promise<number[] | undefined> {
+	const far: number[] = [];
+	let unknown = false;
+	for (const [index, stop] of stops.entries()) {
+		const alone = await router.route([stop, stop]);
+		if (alone === undefined) {
+			unknown = true;
+		} else if (
+			alone === NO_ROAD ||
+			stopsFarFromRoad(alone, maxMeters).length > 0
+		) {
+			far.push(index);
+		}
+	}
+	return far.length === 0 && unknown ? undefined : far;
 }
 
 // Choose mode: the rider takes the best-ranked option after a short look at the options
@@ -355,6 +449,27 @@ async function main(): Promise<void> {
 	};
 	const reportError = (error: unknown) => console.error("Demo error:", error);
 
+	// The route service the taxis and the rider's app share: one pace for all their requests
+	const routing = routeServiceOf(config.roadRouting, process.env);
+	const router =
+		routing === undefined
+			? undefined
+			: new OsrmRoadRouter(routing.service, {
+					...(routing.accessToken === undefined
+						? {}
+						: { accessToken: routing.accessToken }),
+					onError: (error) =>
+						console.error(
+							"Route service (taxis drive in straight lines):",
+							error,
+						),
+				});
+	console.log(
+		routing === undefined
+			? "Routes: none, taxis drive in straight lines"
+			: `Routes: ${routing.service.name}`,
+	);
+
 	// 1. The network: the coordinator (here, or its own process on a PDS) with the protocol
 	//    observer, then everyone else
 	const connection = await connect(network, config, {
@@ -372,10 +487,28 @@ async function main(): Promise<void> {
 			{
 				onMove: (did, position: GeoPoint) =>
 					stream.send({ type: "taxiMoved", did, position }),
+				onCourse: (did, points, onRoads, legEnd) =>
+					stream.send({
+						type: "taxiCourse",
+						did,
+						...(points.length === 0
+							? {}
+							: {
+									course: {
+										points,
+										onRoads,
+										legEnd,
+										...(onRoads && routing !== undefined
+											? { attribution: routing.service.attribution }
+											: {}),
+									},
+								}),
+					}),
 				onCall: (call) =>
 					show({ at: new Date().toISOString(), kind: "call", ...call }),
 				onError: reportError,
 			},
+			router,
 		);
 	} catch (error) {
 		await connection.stop();
@@ -426,10 +559,21 @@ async function main(): Promise<void> {
 		return observedEnds.has(taskId);
 	};
 
-	// 3. The ride: when the first map connects, or at once without one
+	// 3. The ride: when the first map connects, or at once without one. Undefined when the
+	//    rider's app did not request it (no road near a stop)
 	const ride = async () => {
 		rideStarted = true;
-		const ended = await runRide(world, scenario, config, stream, onRideTask);
+		const ended = await runRide(
+			world,
+			scenario,
+			config,
+			stream,
+			onRideTask,
+			router,
+		);
+		if (ended === undefined) {
+			return undefined;
+		}
 		const observed = await untilObservedEnd(ended.taskId);
 		const checked = observed
 			? `anomalies on the protocol: ${anomalies}`
@@ -440,12 +584,19 @@ async function main(): Promise<void> {
 		return { ended, observed };
 	};
 	if (headless) {
-		const { ended, observed } = await ride();
+		const result = await ride();
 		await world.stop();
 		await protocolLog?.close();
-		// 0: completed and checked without anomaly; 2: completed, not checked; 1: anything else
+		// 0: completed and checked without anomaly; 2: completed, not checked; 1: anything else,
+		// a ride the rider's app did not request too
 		process.exitCode =
-			ended.phase !== "completed" || anomalies > 0 ? 1 : observed ? 0 : 2;
+			result === undefined ||
+			result.ended.phase !== "completed" ||
+			anomalies > 0
+				? 1
+				: result.observed
+					? 0
+					: 2;
 		return;
 	}
 	let started = false;

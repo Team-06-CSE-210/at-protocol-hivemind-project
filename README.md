@@ -153,7 +153,7 @@ Press Ctrl+C in each terminal, starting with the map and the demo, then the coor
 
 ## Keys and passwords
 
-The coordinator has two secrets, both read from environment variables only (`core/coordinator/config/environment_config.ts`). The demo adds two of its own:
+The coordinator has two secrets, both read from environment variables only (`core/coordinator/config/environment_config.ts`). The demo adds three of its own:
 
 | Variable | What it is |
 | --- | --- |
@@ -161,6 +161,7 @@ The coordinator has two secrets, both read from environment variables only (`cor
 | `HIVEMIND_ATTESTATION_KEY` | private P-256 key (hex) that signs assignments; its public half is published in the coordinator's DID document |
 | `HIVEMIND_DEMO_PASSWORD` | password of the demo's accounts on a PDS (`--network`) |
 | `HIVEMIND_DEMO_INVITE_CODE` | only for a PDS that requires invite codes: one code with enough uses for every demo account (`deploy/_deploy.md`, step 9) |
+| `MAPBOX_ACCESS_TOKEN` | optional: a Mapbox account's public token; the demo's taxis then take their routes from Mapbox, with live traffic, instead of the public OSRM service (`demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads) |
 
 Locally:
 
