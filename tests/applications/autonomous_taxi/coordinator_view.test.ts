@@ -329,3 +329,39 @@ test("entries that are no record of a task change nothing", () => {
 	assert.deepEqual(seenBy.statuses, []);
 	assert.deepEqual(view.allTasks, []);
 });
+
+test("the view keeps the newest thousand tasks, however many it has seen", () => {
+	const { view } = watch();
+	// 1,005 tasks that have ended, each seen through one task state: the five oldest are forgotten
+	const ids = Array.from({ length: 1_005 }, (_, index) =>
+		taskIdFor(`ride${String(index).padStart(4, "0")}`),
+	);
+	for (const taskId of ids) {
+		view.observe({ ...taskState("noOffers"), taskId });
+	}
+
+	assert.deepEqual(
+		view.allTasks.map(({ taskId }) => taskId),
+		ids.slice(5),
+	);
+});
+
+test("a ride still under way is kept past the cap, so its end still frees its taxi", () => {
+	const { view, seenBy, observe } = watch();
+	// The oldest task of all: a ride that lasts while more than a thousand others come and go
+	observe(assignment(TAXI_ONE), progress(TAXI_ONE, "enRoute"));
+	const ids = Array.from({ length: 1_005 }, (_, index) =>
+		taskIdFor(`ride${String(index).padStart(4, "0")}`),
+	);
+	for (const taskId of ids) {
+		view.observe({ ...taskState("noOffers"), taskId });
+	}
+	// The cap holds, at the cost of the oldest ended tasks; the ride is still there
+	assert.equal(view.allTasks.length, 1_000);
+	assert.equal(view.allTasks[0].taskId, TASK);
+	assert.equal(view.allTasks[0].assignedAgent, TAXI_ONE);
+
+	observe(taskState("cancelled"));
+	assert.deepEqual(seenBy.over, [[TASK, TAXI_ONE]]);
+	assert.equal(seenBy.statuses.at(-1)?.[1], "idle");
+});

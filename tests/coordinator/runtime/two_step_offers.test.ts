@@ -163,6 +163,43 @@ describe("two-step offers", () => {
 		assert.deepEqual(harness.errors, []);
 	});
 
+	test("the taxi nearby is asked for the precise offer, not one far away that is a few cents cheaper", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const taskId = taskIdFor("refinenear");
+		harness.spaces.pushRequest(created(RIDER, "r-near", rideRequest(taskId)));
+		await harness.runner.settled();
+		// Taxi one is 3 min away. Taxi two is 29 min away, 47 cents cheaper and 93 s faster on the
+		// trip: with each value scaled between the batch's best and worst, those two small
+		// advantages were worth all of the price's and the trip's weight, as much as the 26 min
+		const near = offer(taskId, 191, "quick");
+		const far = offer(taskId, 1_739, "quick");
+		const termsOf = (priceMinor: number, tripDurationSeconds: number) => ({
+			$type: "com.hivemind-network.mobility.ride#offer",
+			tripDurationSeconds,
+			tripDistanceMeters: 10_300,
+			price: { amountMinor: priceMinor, currency: "USD" },
+			vehicle: { model: "Test car", seats: 4 },
+		});
+		// The far taxi answers first, so it is not the order of arrival that favours the near one
+		harness.spaces.pushOffer(
+			created(TAXI_TWO, "two-near", {
+				...far,
+				payload: { ...termsOf(2_164, 937), pickupEtaSeconds: 1_739 },
+			} as unknown as AgentOffer),
+		);
+		harness.spaces.pushOffer(
+			created(TAXI_ONE, "one-near", {
+				...near,
+				payload: { ...termsOf(2_211, 1_030), pickupEtaSeconds: 191 },
+			} as unknown as AgentOffer),
+		);
+		await harness.runner.settled();
+
+		assert.deepEqual(refineOf(harness, taskId)?.agents, [TAXI_ONE]);
+		assert.deepEqual(harness.errors, []);
+	});
+
 	test("between the agents asked, the precise offers decide", async (context) => {
 		const harness = await seededHarness({ ...PROFILE, maxShortlist: 2 });
 		context.after(() => harness.runner.stop());

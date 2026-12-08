@@ -334,6 +334,8 @@ export class EventStream {
 		for (const viewer of this.viewers.keys()) {
 			viewer.end();
 		}
+		// What is still sent while the participants stop reaches no page any more
+		this.viewers.clear();
 		this.server?.close();
 	}
 
@@ -341,14 +343,19 @@ export class EventStream {
 	// person's rider may use it
 	send(event: DemoEvent): void {
 		this.apply(event);
+		// Written out once for every page; only a zone differs from person to person
+		let shared: string | undefined;
 		for (const [viewer, session] of this.viewers) {
 			const own = this.own.get(session);
-			this.write(
-				viewer,
-				event.type === "zone" && own !== undefined
-					? { type: "zone", zone: this.zoneFor(own, event.zone) }
-					: event,
-			);
+			if (event.type === "zone" && own !== undefined) {
+				this.write(viewer, {
+					type: "zone",
+					zone: this.zoneFor(own, event.zone),
+				});
+				continue;
+			}
+			shared ??= serverSentEvent(event);
+			this.writeText(viewer, shared);
 		}
 	}
 
@@ -671,13 +678,26 @@ export class EventStream {
 
 	// Send one event as a server-sent event
 	private write(viewer: ServerResponse, event: DemoEvent): void {
-		viewer.write(`data: ${JSON.stringify(event)}\n\n`);
+		this.writeText(viewer, serverSentEvent(event));
+	}
+
+	// A page that was closed takes nothing more: writing to it would raise an error no one
+	// handles, and end the runner
+	private writeText(viewer: ServerResponse, text: string): void {
+		if (!viewer.writableEnded && !viewer.destroyed) {
+			viewer.write(text);
+		}
 	}
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Helpers
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// One event as the text of a server-sent event
+function serverSentEvent(event: DemoEvent): string {
+	return `data: ${JSON.stringify(event)}\n\n`;
+}
 
 // A cookie's value in a request, if it has one by that name
 function cookieOf(request: IncomingMessage, name: string): string | undefined {

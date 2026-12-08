@@ -23,16 +23,25 @@ export const systemClock: Clock = {
 	now: () => new Date(),
 	setTimer(at, callback) {
 		let handle: NodeJS.Timeout;
-		// Deadlines further away than setTimeout allows are re-armed in steps
+		// Armed again until the time has come: deadlines further away than setTimeout allows are
+		// reached in steps, and a timeout that fires before Date.now() reaches its time (Node.js
+		// does so by a millisecond now and then: about 2 in 100 timers, measured on Node.js 24)
+		// waits out the rest. A callback therefore never sees now() before `at`: a deadline
+		// compared with the clock has passed, and the next assignment round after `at` is not
+		// `at` again
 		const arm = () => {
 			const remainingMs = at.getTime() - Date.now();
-			if (remainingMs > MAX_TIMEOUT_MS) {
-				handle = setTimeout(arm, MAX_TIMEOUT_MS);
+			if (remainingMs <= 0) {
+				callback();
 				return;
 			}
-			handle = setTimeout(callback, Math.max(0, remainingMs));
+			handle = setTimeout(arm, Math.min(remainingMs, MAX_TIMEOUT_MS));
 		};
-		arm();
+		// Never on the caller's stack, also for a time already reached
+		handle = setTimeout(
+			arm,
+			Math.min(Math.max(0, at.getTime() - Date.now()), MAX_TIMEOUT_MS),
+		);
 		return () => clearTimeout(handle);
 	},
 };

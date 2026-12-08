@@ -6,7 +6,10 @@ import {
 	type TasksConfig,
 } from "../../../core/coordinator/config/tasks_config.js";
 import { createMemoryStores } from "../../../core/coordinator/data/memory_stores.js";
-import { ManualClock } from "../../../core/coordinator/library/clock.js";
+import {
+	type Clock,
+	ManualClock,
+} from "../../../core/coordinator/library/clock.js";
 import { BillingRuntime } from "../../../core/coordinator/runtime/billing.js";
 import { TaskRunner } from "../../../core/coordinator/runtime/task_runner.js";
 import type { MatchingEngine } from "../../../core/protocol/interfaces/internal/matching_engine.js";
@@ -227,6 +230,66 @@ describe("assignment rounds", () => {
 			candidates: 2,
 		});
 		assert.deepEqual(harness.errors, []);
+	});
+
+	test("a round whose timer fires a moment early still runs once, and the search widens by one batch", async (context) => {
+		// Node.js fires a timer up to a millisecond before the time it was set for now and then.
+		// The round then saw a clock just short of its own time, set the next round for that same
+		// time, and ran twice in a row: every search without a taker widened by two batches
+		const manual = new ManualClock(START);
+		const firstRoundAt = START.getTime() + 10_000;
+		let early = true;
+		let behindMs = 0;
+		const clock: Clock = {
+			now: () => new Date(manual.now().getTime() - behindMs),
+			setTimer: (at, callback) =>
+				manual.setTimer(at, () => {
+					// The first round's timer: the clock still reads 1 ms before it
+					behindMs = early && at.getTime() === firstRoundAt ? 1 : 0;
+					early = early && behindMs === 0;
+					try {
+						callback();
+					} finally {
+						behindMs = 0;
+					}
+				}),
+		};
+		const stores = createMemoryStores(COORDINATOR);
+		await seedParticipants(stores);
+		const spaces = new FakeSpaceService();
+		const errors: unknown[] = [];
+		const runner = new TaskRunner(
+			{
+				stores,
+				spaces,
+				router: fakeRouter,
+				matching: new WeightedRanking(),
+				signer: fakeSigner,
+				billing: new BillingRuntime(stores, DEFAULT_BILLING_CONFIG),
+				clock,
+				onError: (error) => errors.push(error),
+			},
+			CONFIG,
+		);
+		await runner.start();
+		context.after(() => runner.stop());
+
+		// Both taxis decline: no one takes the task, so each round widens its search by a batch
+		const taskId = taskIdFor("roundearly");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await runner.settled();
+		spaces.pushOffer(created(TAXI_ONE, "d1", decline(taskId)));
+		spaces.pushOffer(created(TAXI_TWO, "d2", decline(taskId)));
+		await runner.settled();
+
+		manual.advanceBy(10_000);
+		await runner.settled();
+		assert.equal(spaces.lastState(taskId)?.search?.batch, 2);
+		manual.advanceBy(10_000);
+		await runner.settled();
+		assert.equal(spaces.lastState(taskId)?.search?.batch, 3);
+		assert.equal(spaces.phaseOf(taskId), "collecting");
+		assert.deepEqual(errors, []);
 	});
 
 	test("with the network timings stretched, rounds run at the longer interval and answer windows grow with it (ADR-020)", async (context) => {

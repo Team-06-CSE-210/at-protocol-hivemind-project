@@ -66,6 +66,20 @@ services:
     volumes:
       - ./data/demo-pds:/pds
 
+  # Optional: the deployment's own route service (ADR-023), an OSRM server with the roads of the
+  # demo's area, so the taxis' routes need no outside service, no token and no rate limit. Started
+  # only with the osrm profile (COMPOSE_PROFILES in deploy/.env), once prepare_osrm.sh has made its
+  # road data in data/osrm; the demo runner uses it where demo.env names it (HIVEMIND_OSRM_URL).
+  # Reachable only from the other containers (deploy/_deploy.md, Routes of our own). It logs
+  # warnings only: at its default it writes a line for every request, dozens a second
+  osrm:
+    profiles: [osrm]
+    image: ${OSRM_IMAGE:-ghcr.io/project-osrm/osrm-backend}
+    restart: unless-stopped
+    command: osrm-routed --algorithm mld --verbosity WARNING /data/region.osrm
+    volumes:
+      - ./data/osrm:/data:ro
+
   # The coordinator (main.js) with the deployment's config; its secrets are in coordinator.env.
   # It logs in to the PDS through its public URL, so it starts again until the PDS answers
   coordinator:

@@ -155,9 +155,11 @@ describe("task runner: weighted ranking", () => {
 							agent,
 							score,
 						})),
+					// Against the best offer (ADR-021). Cheap: the best price, and 600 / 900 of the trip
+					// time's weight. Expensive: twice the best price, half its weight
 					[
-						{ optionId: "option-2", agent: TAXI_TWO, score: 900 },
-						{ optionId: "option-1", agent: TAXI_ONE, score: 600 },
+						{ optionId: "option-2", agent: TAXI_TWO, score: 967 },
+						{ optionId: "option-1", agent: TAXI_ONE, score: 800 },
 					],
 				);
 			}
@@ -910,6 +912,181 @@ describe("task runner: the assigned agent's start", () => {
 		assert.equal(second.spaces.phaseOf(taskId), "assigned");
 		await advance(second, 1);
 		assert.equal(second.spaces.phaseOf(taskId), "failed");
+	});
+});
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// An agent that drops its task (ADR-024)
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// An agent's status in the offer intake, as the SDK writes it (agent.status, rkey self)
+const statusRecord = (operationalStatus: "available" | "busy") => ({
+	$type: "com.hivemind-network.agent.status",
+	operationalStatus,
+	updatedAt: "2026-11-19T12:10:00.000Z",
+});
+
+function reportStatus(
+	harness: Harness,
+	operationalStatus: "available" | "busy",
+): void {
+	harness.spaces.pushOffer(
+		created(TAXI_ONE, "self", statusRecord(operationalStatus)),
+	);
+}
+
+// A task assigned to TAXI_ONE that it has started: it reported accepted
+async function startedByTaxiOne(harness: Harness, name: string) {
+	const taskId = await assignedToTaxiOne(harness, name);
+	harness.spaces.pushTaskSpace(
+		taskId,
+		created(TAXI_ONE, "p1", progressRecord("accepted")),
+	);
+	await settle(harness);
+	return taskId;
+}
+
+describe("task runner: an agent that drops its task", () => {
+	test("a started agent that says it is available again and stays silent loses the task, and is free again", async () => {
+		const harness = await seededHarness();
+		const taskId = await startedByTaxiOne(harness, "dropped");
+		// Restarted in the middle of the task: it knows nothing of it and reports as free
+		reportStatus(harness, "available");
+		await settle(harness);
+
+		await advance(harness, DEFAULT_TASKS_CONFIG.abandonWindowMs - 1);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+		await advance(harness, 1);
+		assert.equal(harness.spaces.phaseOf(taskId), "failed");
+		assert.equal(harness.spaces.lastState(taskId)?.assignedAgent, TAXI_ONE);
+		assert.equal(
+			harness.spaces.lastState(taskId)?.failureReason,
+			"agentAbandoned",
+		);
+
+		// ADR-008: the task no longer holds the taxi, so it can take the next one
+		await assignedToTaxiOne(harness, "next");
+	});
+
+	test("an agent that never says it is available keeps its task, however long it takes", async () => {
+		const harness = await seededHarness();
+		const taskId = await startedByTaxiOne(harness, "long");
+		reportStatus(harness, "busy");
+		await settle(harness);
+
+		await advance(harness, 100 * DEFAULT_TASKS_CONFIG.abandonWindowMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+	});
+
+	test("busy again calls the window off", async () => {
+		const harness = await seededHarness();
+		const taskId = await startedByTaxiOne(harness, "busy-again");
+		// A status written just before the assignment arrived overtakes the one after it
+		reportStatus(harness, "available");
+		await settle(harness);
+		await advance(harness, DEFAULT_TASKS_CONFIG.abandonWindowMs - 1);
+		reportStatus(harness, "busy");
+		await settle(harness);
+
+		await advance(harness, 10 * DEFAULT_TASKS_CONFIG.abandonWindowMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+	});
+
+	test("progress calls the window off, and the task ends as the agent reports", async () => {
+		const harness = await seededHarness();
+		const taskId = await startedByTaxiOne(harness, "goes-on");
+		reportStatus(harness, "available");
+		await settle(harness);
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p2", progressRecord("enRoute")),
+		);
+		await settle(harness);
+
+		await advance(harness, 10 * DEFAULT_TASKS_CONFIG.abandonWindowMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p3", progressRecord("completed")),
+		);
+		await settle(harness);
+		assert.equal(harness.spaces.phaseOf(taskId), "completed");
+	});
+
+	test("a task whose end arrives after the agent's available status is completed, not failed", async () => {
+		const harness = await seededHarness();
+		const taskId = await startedByTaxiOne(harness, "end-late");
+		// The task is over: the status reaches the coordinator before the last progress
+		reportStatus(harness, "available");
+		await settle(harness);
+		await advance(harness, DEFAULT_TASKS_CONFIG.abandonWindowMs - 1);
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p2", progressRecord("completed")),
+		);
+		await settle(harness);
+		assert.equal(harness.spaces.phaseOf(taskId), "completed");
+
+		await advance(harness, 10 * DEFAULT_TASKS_CONFIG.abandonWindowMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "completed");
+	});
+
+	test("the window counts from the first available status; later ones do not put it off", async () => {
+		const harness = await seededHarness();
+		const taskId = await startedByTaxiOne(harness, "repeats");
+		reportStatus(harness, "available");
+		await settle(harness);
+		// A free taxi that moves reports again and again
+		await advance(harness, DEFAULT_TASKS_CONFIG.abandonWindowMs - 20_000);
+		reportStatus(harness, "available");
+		await settle(harness);
+		await advance(harness, 19_999);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+		await advance(harness, 1);
+		assert.equal(harness.spaces.phaseOf(taskId), "failed");
+	});
+
+	test("an available status from before the agent started does not count", async () => {
+		const harness = await seededHarness();
+		const taskId = await assignedToTaxiOne(harness, "before-start");
+		// Free when it was assigned, as every agent is; then it starts
+		reportStatus(harness, "available");
+		await settle(harness);
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(TAXI_ONE, "p1", progressRecord("accepted")),
+		);
+		await settle(harness);
+
+		await advance(harness, 10 * DEFAULT_TASKS_CONFIG.abandonWindowMs);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+	});
+
+	test("after a restart of both, the task an agent no longer knows ends and the agent is free", async () => {
+		const first = await seededHarness();
+		const taskId = await startedByTaxiOne(first, "both-restart");
+		await first.runner.stop();
+
+		// The coordinator resumes the task; the restarted agent reports as free
+		const second = await startHarness(
+			first.stores,
+			new FakeSpaceService(),
+			first.clock,
+		);
+		await settle(second);
+		assert.equal(second.spaces.phaseOf(taskId), "assigned");
+		reportStatus(second, "available");
+		await settle(second);
+
+		await advance(second, DEFAULT_TASKS_CONFIG.abandonWindowMs - 1);
+		assert.equal(second.spaces.phaseOf(taskId), "assigned");
+		await advance(second, 1);
+		assert.equal(second.spaces.phaseOf(taskId), "failed");
+		assert.equal(
+			second.spaces.lastState(taskId)?.failureReason,
+			"agentAbandoned",
+		);
+		await assignedToTaxiOne(second, "after-restart");
 	});
 });
 

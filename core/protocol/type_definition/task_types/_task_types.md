@@ -27,7 +27,7 @@ A payload's task type is its `$type` without the `#fragment`: `com.hivemind-netw
 | `routingPoints` | the pickup |
 | `servicePoints` | the pickup and the drop-off: a feed that covers whole tasks takes the ride only if both lie inside (ADR-014) |
 | `coarsen` | pickup and dropoff rounded to a 0.005° grid, `uncertaintyMeters` + 400 |
-| `defaultCriteria` | pickup ETA 50 %, price 40 %, trip time 10 %, all lower is better |
+| `defaultCriteria` | pickup ETA 50 %, price 40 %, trip time 10 %, all lower is better, each in proportion to the best offer; the pickup time on top of a baseline of 20 min (ADR-021) |
 | `featureValues` | `pickupEtaSeconds`, `price` (minor units), `tripDurationSeconds` |
 | `headline` | `Pickup in 4 min · $14.50` |
 | `refinement` | two-step offers (ADR-013): taxis estimate in straight lines first, then the agents of the best 3 per ride ask a route service; budget 200 road route requests a minute, 3 s to answer |
