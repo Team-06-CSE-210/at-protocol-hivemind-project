@@ -17,22 +17,33 @@ import type {
 	DemoSetup,
 	GeoPoint,
 	NextTimeScale,
+	Presence,
+	RiderPlaces,
 } from "../../demo/autonomous_taxi/demo_events";
 import { postCommand } from "../library/demo_commands";
-import { applyDemoEvent, EMPTY_DEMO_STATE } from "../library/demo_state";
+import {
+	applyDemoEvent,
+	type DemoState,
+	EMPTY_DEMO_STATE,
+	sharedLock,
+} from "../library/demo_state";
+import { currentSession, signOut } from "../library/session";
 import { DEFAULT_VIEW_CONFIG } from "../view_config";
 import MessagesTab from "./messages_tab";
 import OperatorsTab from "./operators_tab";
 import PlainProtocolInspector from "./protocol_steps";
 import RideTab from "./ride_panel";
+import SignIn from "./sign_in";
 import FeedsTab from "./spaces_tab";
 
-// The demo page: a view of the protocol, not the rider's app. It follows the demo runner's event
-// stream (demo/autonomous_taxi/run_demo.ts) and shows it on the map, in four tabs (the rider's
-// app, the feeds, the operators with their billing and taxis, the message types) and in the inspector at the
-// bottom, which lists every step on the protocol. The page drives the runner with commands
-// (library/demo_commands.ts). The browser reconnects on its own if the stream drops; the runner
-// then sends a fresh snapshot.
+// The demo page: a view of the protocol, not the rider's app. A person signs in first (sign_in.tsx)
+// and gets a rider of their own. The page then follows the demo runner's event stream
+// (demo/autonomous_taxi/run_demo.ts) and shows it on the map, in four tabs (the rider's app, the
+// feeds, the operators with their billing and taxis, the message types) and in the inspector at
+// the bottom, which lists every step on the protocol: what everyone shares and this person's own,
+// never another person's. The page drives the runner with commands (library/demo_commands.ts).
+// The browser reconnects on its own if the stream drops; the runner then sends a fresh snapshot.
+// A stream the runner refuses (the session ended) sends the person back to the sign-in.
 //
 // The taxis move many times a second, so the events of one frame are applied in one update of
 // the page, and the inspector, which no taxi move changes, is left out of those updates.
@@ -70,7 +81,79 @@ const TIME_SCALE_SETTLE_MS = 250;
 // Page
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+// Whether this browser is signed in: not known yet, no (with why, if there is something to say),
+// or yes, under a name
+type Session =
+	| { status: "checking" }
+	| { status: "signedOut"; notice?: string }
+	| { status: "signedIn"; name: string };
+
 export default function DemoView() {
+	const [dark, toggleDark] = useTheme();
+	const [session, setSession] = useState<Session>({ status: "checking" });
+	useEffect(() => {
+		let live = true;
+		currentSession().then((check) => {
+			if (!live) {
+				return;
+			}
+			setSession(
+				"unreachable" in check
+					? {
+							status: "signedOut",
+							notice:
+								"The demo runner cannot be reached. Start it with npm run demo in the repository root, then sign in.",
+						}
+					: check.signedIn
+						? { status: "signedIn", name: check.name }
+						: { status: "signedOut" },
+			);
+		});
+		return () => {
+			live = false;
+		};
+	}, []);
+	const signedOut = useCallback(
+		(notice?: string) => setSession({ status: "signedOut", notice }),
+		[],
+	);
+
+	if (session.status === "checking") {
+		return <main className="sign-in" aria-busy="true" />;
+	}
+	if (session.status === "signedOut") {
+		return (
+			<SignIn
+				notice={session.notice}
+				onSignedIn={(name) => setSession({ status: "signedIn", name })}
+			/>
+		);
+	}
+	// A new session starts from an empty page
+	return (
+		<Demo
+			key={session.name}
+			name={session.name}
+			dark={dark}
+			onToggleDark={toggleDark}
+			onSignedOut={signedOut}
+		/>
+	);
+}
+
+function Demo({
+	name,
+	dark,
+	onToggleDark,
+	onSignedOut,
+}: {
+	// The session's name, as the runner gave it at the sign-in
+	name: string;
+	dark: boolean;
+	onToggleDark(): void;
+	// The session ended, and why
+	onSignedOut(notice?: string): void;
+}) {
 	// One update applies all the events of a frame, in the order they came
 	const [state, dispatch] = useReducer(
 		(current: typeof EMPTY_DEMO_STATE, events: DemoEvent[]) =>
@@ -86,7 +169,6 @@ export default function DemoView() {
 	const [focusedZone, setFocusedZone] = useState<string>();
 	// A refused command, until dismissed or the next one
 	const [error, setError] = useState<string>();
-	const [dark, toggleDark] = useTheme();
 	// The taxi pointed out on the map from the Operators tab, for a moment
 	const [focusedTaxi, setFocusedTaxi] = useState<{
 		did: string;
@@ -123,32 +205,102 @@ export default function DemoView() {
 
 	// Follow the event stream while the page is open. Events wait for the browser's next frame
 	// and are applied together, so the page shows them at most one frame late. A browser draws
-	// no frames for a tab in the background: its events wait until the tab is shown again
+	// no frames for a tab in the background: its events wait until the tab is shown again.
+	// The browser reconnects on its own after a dropped connection; a stream the runner refused
+	// stays closed: if the session is over the person signs in again, else the page tries again
+	// a little later (the runner is restarting)
+	const onSignedOutRef = useRef(onSignedOut);
+	onSignedOutRef.current = onSignedOut;
+	const [attempt, setAttempt] = useState(0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt opens a new stream
 	useEffect(() => {
 		const source = new EventSource(config.eventsUrl);
 		const waiting: DemoEvent[] = [];
 		let frame: number | undefined;
+		let retry: ReturnType<typeof setTimeout> | undefined;
+		let over = false;
 		source.onopen = () => setConnected(true);
-		source.onerror = () => setConnected(false);
+		source.onerror = () => {
+			setConnected(false);
+			if (source.readyState !== EventSource.CLOSED || over) {
+				return;
+			}
+			currentSession().then((check) => {
+				if (over) {
+					return;
+				}
+				if ("signedIn" in check && !check.signedIn) {
+					onSignedOutRef.current(
+						"Your session ended, so your rider was taken down. Sign in again to go on.",
+					);
+					return;
+				}
+				retry = setTimeout(
+					() => setAttempt((count) => count + 1),
+					config.reconnectMs,
+				);
+			});
+		};
 		source.onmessage = (message) => {
-			waiting.push(JSON.parse(message.data) as DemoEvent);
+			const event = JSON.parse(message.data) as DemoEvent;
+			if (event.type === "signedOut") {
+				over = true;
+				source.close();
+				onSignedOutRef.current(event.reason);
+				return;
+			}
+			waiting.push(event);
 			frame ??= requestAnimationFrame(() => {
 				frame = undefined;
 				dispatch(waiting.splice(0));
 			});
 		};
 		return () => {
+			over = true;
 			source.close();
+			clearTimeout(retry);
 			if (frame !== undefined) {
 				cancelAnimationFrame(frame);
 			}
 		};
-	}, []);
+	}, [attempt]);
 
 	const send = useCallback(async (command: DemoCommand) => {
 		setError(undefined);
 		setError(await postCommand(command));
 	}, []);
+	// Where this page put the pickup or the destination last, until the runner's places show it:
+	// the pins stay there, and a ride requested meanwhile goes from there
+	const [moved, setMoved] = useState<Partial<Record<Place, GeoPoint>>>({});
+	const move = useCallback(async (place: Place, point: GeoPoint) => {
+		setMoved((current) => ({ ...current, [place]: point }));
+		setError(undefined);
+		const refusal = await postCommand({
+			type: place === "pickup" ? "setPickup" : "setDropoff",
+			point,
+		});
+		setError(refusal);
+		if (refusal !== undefined) {
+			setMoved((current) => without(current, place));
+		}
+	}, []);
+	useEffect(() => {
+		const places = state.riderPlaces;
+		if (places === undefined) {
+			return;
+		}
+		setMoved((current) => {
+			let next = current;
+			for (const place of ["pickup", "dropoff"] as const) {
+				const point = next[place];
+				if (point !== undefined && samePoint(point, places[place])) {
+					next = without(next, place);
+				}
+			}
+			return next;
+		});
+	}, [state.riderPlaces]);
+	const shown = withMoves(state, moved);
 	const focusZone = useCallback(
 		(uri: string) =>
 			setFocusedZone((current) => (current === uri ? undefined : uri)),
@@ -168,10 +320,17 @@ export default function DemoView() {
 				timeScale={state.timeScale}
 				nextTimeScale={state.nextTimeScale}
 				timeScaleLimits={state.limits?.timeScale}
+				locked={sharedLock(state)}
 				crowd={state.crowd}
+				you={state.you?.name ?? name}
+				presence={state.presence}
 				dark={dark}
-				onToggleDark={toggleDark}
+				onToggleDark={onToggleDark}
 				onTimeScale={(timeScale) => send({ type: "setTimeScale", timeScale })}
+				onSignOut={async () => {
+					await signOut();
+					onSignedOut("Signed out. Your rider was taken down.");
+				}}
 			/>
 
 			{error !== undefined && (
@@ -191,7 +350,7 @@ export default function DemoView() {
 				<div className="map-stage">
 					{state.setup !== undefined && <SetupProgress setup={state.setup} />}
 					<DemoMap
-						state={state}
+						state={shown}
 						task={task}
 						focusedZone={focusedZone}
 						config={config}
@@ -202,8 +361,8 @@ export default function DemoView() {
 							setTab("operators");
 							selectTaxi(did);
 						}}
-						onPickup={(point) => send({ type: "setPickup", point })}
-						onDropoff={(point) => send({ type: "setDropoff", point })}
+						onPickup={(point) => move("pickup", point)}
+						onDropoff={(point) => move("dropoff", point)}
 					/>
 				</div>
 				<aside className="sidebar" aria-label="Controls and state">
@@ -231,7 +390,7 @@ export default function DemoView() {
 						)}
 						{ready && tab === "ride" && (
 							<RideTab
-								state={state}
+								state={shown}
 								task={task}
 								config={config}
 								focusedZone={focusedZone}
@@ -270,6 +429,46 @@ export default function DemoView() {
 			/>
 		</div>
 	);
+}
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Moves not yet confirmed
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+type Place = "pickup" | "dropoff";
+
+function samePoint(a: GeoPoint, b: GeoPoint): boolean {
+	return a.latE7 === b.latE7 && a.lonE7 === b.lonE7;
+}
+
+function without(
+	moved: Partial<Record<Place, GeoPoint>>,
+	place: Place,
+): Partial<Record<Place, GeoPoint>> {
+	const { [place]: _, ...rest } = moved;
+	return rest;
+}
+
+// The state as the page shows it: the places moved here and not yet confirmed where they were
+// put, without the runner's address and roadside of the place before
+function withMoves(
+	state: DemoState,
+	moved: Partial<Record<Place, GeoPoint>>,
+): DemoState {
+	const places = state.riderPlaces;
+	if (places === undefined || (moved.pickup ?? moved.dropoff) === undefined) {
+		return state;
+	}
+	let shown: RiderPlaces = places;
+	if (moved.pickup !== undefined) {
+		const { pickupAddress, pickupRoadside, ...rest } = shown;
+		shown = { ...rest, pickup: moved.pickup };
+	}
+	if (moved.dropoff !== undefined) {
+		const { dropoffAddress, dropoffRoadside, ...rest } = shown;
+		shown = { ...rest, dropoff: moved.dropoff };
+	}
+	return { ...state, riderPlaces: shown };
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -312,7 +511,8 @@ function useTheme(): [boolean, () => void] {
 }
 
 // The name, what the page is, and the state of the run: the time scale (sent when the slider is
-// let go), the route service, anomalies on the protocol, the connection to the runner
+// let go), the route service, anomalies on the protocol, the connection to the runner; who is
+// signed in here and how many people use the demo
 function Header({
 	connected,
 	routing,
@@ -320,10 +520,14 @@ function Header({
 	timeScale,
 	nextTimeScale,
 	timeScaleLimits,
+	locked,
 	crowd,
+	you,
+	presence,
 	dark,
 	onToggleDark,
 	onTimeScale,
+	onSignOut,
 }: {
 	connected: boolean;
 	routing?: string;
@@ -333,12 +537,22 @@ function Header({
 	nextTimeScale?: NextTimeScale;
 	// What the runner takes; none before its first snapshot
 	timeScaleLimits?: Bounds;
+	// Why the time scale cannot be changed now (several people use the demo), if it cannot
+	locked?: string;
 	// The crowd of riders besides the page's, if the runner has one
 	crowd?: CrowdStats;
+	// The name this page is signed in under
+	you: string;
+	presence?: Presence;
 	dark: boolean;
 	onToggleDark(): void;
 	onTimeScale(timeScale: number): void;
+	onSignOut(): Promise<void>;
 }) {
+	// A speed the runner keeps fixed (the coordinator cannot follow another) is no choice either
+	const fixed =
+		timeScaleLimits !== undefined &&
+		timeScaleLimits.min === timeScaleLimits.max;
 	const [value, setValue] = useState(nextTimeScale?.timeScale ?? timeScale);
 	useEffect(
 		() => setValue(nextTimeScale?.timeScale ?? timeScale),
@@ -371,7 +585,15 @@ function Header({
 				{/* The runner applies a new speed at the next assignment round, so the offers of
 				    one round all count in the same simulated seconds; the slider shows the speed
 				    asked for, and keeps its size whatever it shows */}
-				<label className="slider-field slider-field--header">
+				<label
+					className="slider-field slider-field--header"
+					title={
+						locked ??
+						(fixed
+							? "The coordinator's timings cannot follow another speed here"
+							: undefined)
+					}
+				>
 					<span>
 						Simulated time <strong>{value}× real time</strong>
 					</span>
@@ -380,7 +602,7 @@ function Header({
 						min={timeScaleLimits?.min ?? value}
 						max={timeScaleLimits?.max ?? value}
 						value={value}
-						disabled={!connected}
+						disabled={!connected || locked !== undefined || fixed}
 						onChange={(event) => setValue(Number(event.target.value))}
 					/>
 				</label>
@@ -411,6 +633,31 @@ function Header({
 				>
 					<span className="header-fact__dot" aria-hidden="true" />
 					{connected ? "Runner connected" : "Runner offline, reconnecting"}
+				</span>
+				{presence !== undefined && (
+					<span
+						className={`header-fact${presence.shared ? " is-shared" : ""}`}
+						title={
+							presence.shared
+								? `${presence.lockedReason ?? "Shared"}: no simulated riders, free taxis wait in their zones, and the speed and the settings everyone shares stay as they are. Each person sees only their own rides and steps.`
+								: "Only you use the demo now: the simulated riders ask for rides, and the speed and the settings are yours to change."
+						}
+					>
+						{presence.people === 1
+							? "1 person online"
+							: `${presence.people} people online`}
+					</span>
+				)}
+				<span className="header-user">
+					<span
+						className="header-user__name"
+						title="Your name for this session"
+					>
+						{you}
+					</span>
+					<button type="button" className="text-button" onClick={onSignOut}>
+						Sign out
+					</button>
 				</span>
 				<button
 					type="button"

@@ -5,14 +5,15 @@ import type {
 	DemoCommand,
 	Zone,
 } from "../../demo/autonomous_taxi/demo_events";
-import type { DemoState } from "../library/demo_state";
+import { type DemoState, sharedLock } from "../library/demo_state";
 import type { ViewConfig } from "../view_config";
 
 // The Feeds tab: feeds as their owners see them, grouped by owner: coverage, access, who can read
-// the feed's space, the answer window, and for a private feed whether the demo rider may post.
+// the feed's space, the answer window, and for a private feed whether this page's rider may post.
 // Changing the answer window publishes the owner's feed declaration again, which the coordinator
 // picks up from the firehose. Feeds overlap, so one request can go to several; the feeds the
-// current request went to are tagged. A click on a feed's name points it out on the map.
+// current request went to are tagged. A click on a feed's name points it out on the map. While
+// several people use the demo, the answer windows and the allowlists cannot be changed.
 // Used by: components/demo_view.tsx
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -37,6 +38,7 @@ export default function FeedsTab({
 	send,
 }: FeedsTabProps) {
 	const owners = [...new Set(state.zones.map(({ ownerName }) => ownerName))];
+	const locked = sharedLock(state);
 	return (
 		<>
 			<p className="panel-intro">
@@ -66,6 +68,7 @@ export default function FeedsTab({
 									focused={feed.uri === focusedZone}
 									onFocus={() => onFocusZone(feed.uri)}
 									slider={config.answerWindowSlider}
+									locked={locked}
 									send={send}
 								/>
 							))}
@@ -83,6 +86,7 @@ function FeedRow({
 	focused,
 	onFocus,
 	slider,
+	locked,
 	send,
 }: {
 	feed: Zone;
@@ -91,6 +95,8 @@ function FeedRow({
 	focused: boolean;
 	onFocus(): void;
 	slider: ViewConfig["answerWindowSlider"];
+	// Why the feed's settings cannot be changed now, if they cannot
+	locked?: string;
 	send(command: DemoCommand): Promise<void>;
 }) {
 	// The value under the slider's thumb while it is moved
@@ -141,12 +147,13 @@ function FeedRow({
 				{taxiCount === 1 ? "" : "s"} can read it
 				{feed.access === "private" ? ", each on the owner's allowlist" : ""}.
 			</p>
-			<label className="slider-field">
+			<label className="slider-field" title={locked}>
 				<span>
 					Answer window <strong>{(shownMs / 1000).toFixed(1)} s</strong>
 				</span>
 				<input
 					type="range"
+					disabled={locked !== undefined}
 					min={slider.minMs}
 					max={slider.maxMs}
 					step={slider.stepMs}
@@ -157,9 +164,10 @@ function FeedRow({
 				/>
 			</label>
 			{feed.access === "private" && (
-				<label className="toggle-field">
+				<label className="toggle-field" title={locked}>
 					<input
 						type="checkbox"
+						disabled={locked !== undefined}
 						checked={feed.riderAllowed ?? false}
 						onChange={(event) =>
 							send({
@@ -169,7 +177,7 @@ function FeedRow({
 							})
 						}
 					/>
-					<span>Demo rider may post requests here</span>
+					<span>Your rider may post requests here</span>
 				</label>
 			)}
 		</li>

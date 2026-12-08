@@ -1,12 +1,17 @@
 // Settings of the demo page. A value that differs per machine comes from an environment variable,
 // which Next.js inlines at build time (NEXT_PUBLIC_*).
-// Used by: components/demo_view.tsx, components/demo_map.tsx, library/demo_commands.ts
+// Used by: components/demo_view.tsx, components/demo_map.tsx, library/demo_commands.ts,
+// library/session.ts
 
 export interface ViewConfig {
 	// Event stream of the demo runner: port and path in demo/autonomous_taxi/config/demo_config.ts
 	readonly eventsUrl: string;
 	// Where the page posts its commands: the runner's commandPath, on the same port
 	readonly commandUrl: string;
+	// Where the page signs in and out: the runner's sessionPath (user_sessions.ts)
+	readonly sessionUrl: string;
+	// How long the page waits before it looks again at a runner it could not reach, in ms
+	readonly reconnectMs: number;
 	// Protocol steps the page keeps; older ones are dropped
 	readonly maxSteps: number;
 	// Ranked options the rider app shows in choose mode; the coordinator ranks up to 50
@@ -55,6 +60,8 @@ const RUNNER_URL = process.env.NEXT_PUBLIC_DEMO_RUNNER_URL ?? "/runner";
 export const DEFAULT_VIEW_CONFIG: ViewConfig = {
 	eventsUrl: `${RUNNER_URL}/events`,
 	commandUrl: `${RUNNER_URL}/command`,
+	sessionUrl: `${RUNNER_URL}/session`,
+	reconnectMs: 3_000,
 	maxSteps: 1000,
 	shownOptions: 3,
 	initialCenter: [32.75, -117.18],

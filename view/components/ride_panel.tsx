@@ -204,16 +204,26 @@ function RequestForm({
 		min: passengers,
 		max: passengers,
 	};
-	const [chooseFromBest, setChooseFromBest] = useState(true);
+	// Auto mode first: the coordinator assigns the best taxi
+	const [chooseFromBest, setChooseFromBest] = useState(false);
 	const [sending, setSending] = useState(false);
 	// The ride whose prompt the rider answered; the prompt stays until then
 	const [answered, setAnswered] = useState<string>();
 	const outcome = ride?.phase === undefined ? undefined : OUTCOME[ride.phase];
 	const wait = riderPlaces?.waitSeconds;
 
+	// From the places as the page shows them: a pin moved a moment ago counts, even if the
+	// runner has not confirmed it yet
 	const submit = async () => {
 		setSending(true);
-		await send({ type: "requestRide", passengers, chooseFromBest });
+		await send({
+			type: "requestRide",
+			passengers,
+			chooseFromBest,
+			...(riderPlaces === undefined
+				? {}
+				: { pickup: riderPlaces.pickup, dropoff: riderPlaces.dropoff }),
+		});
 		setSending(false);
 	};
 

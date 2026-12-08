@@ -51,7 +51,7 @@ A request goes to every zone that serves rides and covers the pickup, so the fir
 
 1. `npm run demo` builds and starts the network, then waits for the page.
 2. In a second terminal, start the page: `cd view && npm ci && npm run dev`, and open http://localhost:3000 (`view/_view.md`).
-3. Request a ride on the page. With `timeScale` 10 one takes about two minutes; the page's time scale makes it faster.
+3. Sign in on the page with the user `hivemind` (`DEMO_USER`), the password (`DEMO_PASSWORD`; without one set, any password will do) and a name, then request a ride. With `timeScale` 10 one takes about two minutes; the page's time scale makes it faster.
 
 | Option (`npm run demo -- …`) | What it does |
 | --- | --- |
@@ -81,14 +81,16 @@ The page posts each command as JSON to `http://localhost:8787/command` (`DemoCon
 
 | Command | Carried out as |
 | --- | --- |
-| `setPickup`, `setDropoff` | The rider's app: where the next ride starts and ends. Refused while the app holds the places fixed: from the request until the ride ends, and while the rider waits for a taxi (`placesLocked`) |
-| `requestRide` | The rider's app, after the road check: auto mode, or choose mode (`chooseFromBest`) where the rider picks from the ranked options. Refused while a ride is under way |
+| `setPickup`, `setDropoff` | The person's rider app: where the next ride starts and ends. Refused while the app holds the places fixed: from the request until the ride ends (`placesLocked`) |
+| `requestRide` | The person's rider app, after the road check: auto mode (the page's default), or choose mode (`chooseFromBest`) where the rider picks from the ranked options. With `pickup` and `dropoff`, from those places, as the page shows them. Refused while a ride is under way |
 | `selectOption`, `cancelRide` | The rider's app, through the task handle (`select`, `cancel`) |
 | `searchAgain` | The rider's app, after a request no taxi took (`noOffers`, the page's "Keep searching"): it requests the same ride at the current places once more, with a search that widens from the nearest taxis again, one batch per assignment round (ADR-017). If no taxi takes it either, the page asks the rider again; nothing is requested without a click |
 | `setAnswerWindow` | The zone's owner declares the zone again, same record key, with the new answer window (`declareFeed`) |
-| `setRiderAllowed` | The owner of a private zone puts the rider on its allowlist or takes it off (`setFeedMember`) |
+| `setRiderAllowed` | The owner of a private zone puts the person's rider on its allowlist or takes it off (`setFeedMember`); the others' pages do not see it |
 | `setTimeScale` | 1x to 20x. Every taxi drives at the new speed from the coordinator's next assignment round (in memory `DemoConfig.assignmentIntervalMs`, 10 s at 10x; on a PDS the deployment config's `tasks.assignmentIntervalMs`; at the multiples of it since 1970; ADR-012; at once without rounds), so the offers of one round all count in the same simulated seconds; until then the page shows the new speed waiting. From then on the coordinator's rounds and answer windows keep their simulated length too (`setTimingScale`, ADR-020): a round every 100 s at 1x, 10 s at 10x, 5 s at 20x. On a PDS that needs the coordinator's password (`HIVEMIND_ACCOUNT_PASSWORD`); without it the speed stays 10x. A later command replaces a waiting one |
 | `setOperatorSuspended` | The stand-in for the payment service reports an operator's failed payment (the coordinator suspends it, and its taxis lose their access to every feed) or a payment (active again). In memory only; on a PDS the command is refused |
+
+`setAnswerWindow`, `setRiderAllowed`, `setOperatorSuspended` and `setTimeScale` are refused while several people share the demo (People).
 
 ## Along the roads
 
@@ -141,13 +143,22 @@ The parts that do not exist yet are stood in for in the demo only. Each goes awa
 | Telling a taxi that its ride is over | `run_demo.ts` calls `TaxiBehavior.endRide` when the coordinator's protocol log shows that a task ended while its taxi was still on the ride (the rider cancelled); the taxi stops and is free again | The agent client telling a behavior that its task ended; today a behavior learns it only from its next report being refused |
 | In memory, each operator's payment is recorded directly (`BillingRuntime.applyPaymentEvent`), and the page can report a failed one the same way; on a PDS the coordinator runs without payments (`BillingConfig.paymentRequired`) | `demo_connection.ts` | the payment service (`services/payment_service/`) |
 
+## People
+
+Several people can use the demo at once, each with a rider of their own (`user_sessions.ts`):
+
+- **Sign-in.** The page posts the demo's user and password (`DEMO_USER`, default `hivemind`; `DEMO_PASSWORD`, compared in constant time; without a password set, anyone may sign in) and a name for the session to `/session`. A wrong password is answered a second later (`refusalDelayMs`). A name taken already, in any letter case, gets the first free number (Thomas, Thomas1, Thomas2); names hold letters, digits, spaces, dots, dashes and underscores, at most 20. The session is a random token in an HttpOnly, SameSite=Strict cookie (Secure behind HTTPS); `GET /session` says who the cookie is, `DELETE /session` signs out. Without a session the event stream and the commands answer 401. At most `maxUsers` (150) people at once; past that, and while the runner still starts, the sign-in answers 503.
+- **A rider each.** Every sign-in creates a new account (`demo-u-` and ten hex digits) and registers it as a requester; no account is ever reused. Its first places are drawn as the crowd's are (a zone by the riders' shares, a pickup on a road the demo knows, a destination 1 to 15 km away), so people do not start on top of each other. The session ends when its person signs out, or after 15 minutes without a ride request (`idleMs`) while no ride of theirs runs; its ride is cancelled, its pages learn why (`signedOut`) and, with `PDS_ADMIN_PASSWORD`, its account is deleted (`com.atproto.admin.deleteAccount`). With that password the runner also makes its own invite codes, 50 uses each.
+- **Each sees their own.** A person's pages get the shared scene (zones, taxis, operators, the crowd, the time scale) and their own rider: places, ride, refusals, what the coordinator saw of their tasks, their protocol steps and their place on private allowlists. Steps of other people's tasks are not sent to them. Everyone sees where the others wait (`riders`, every 5 s if it changed): the name and the pickup, until their taxi has them on board, never a destination. A command acts on the sender's own rider; a ride is requested from the places the page shows, so a pin moved a moment before counts.
+- **Shared mode.** With two people or more present (a page open, or closed less than 15 s ago), settled for 5 s: the crowd stops asking (its riders finish their rides), free taxis drive back into their zones and wait there (`TaxiBehavior.park`), the speed goes to 5x at the next round, and the settings everyone shares lock (answer windows, allowlists, payments, the speed; `presence.lockedReason`). With one, the crowd asks again, the taxis cruise, and the settings open.
+
 ## Event stream
 
-`run_demo.ts` serves server-sent events at `http://localhost:8787/events` (`DemoConfig`) and takes commands at `/command`; other paths answer 404. Each event is one JSON object of type `DemoEvent` (`demo_events.ts`):
+`run_demo.ts` serves server-sent events at `http://localhost:8787/events` (`DemoConfig`), takes commands at `/command` and the sign-in at `/session` (People); other paths answer 404. Each event is one JSON object of type `DemoEvent` (`demo_events.ts`):
 
 | Event | When |
 | --- | --- |
-| `snapshot` | First, to every page that connects: zones, operators with their invoices, the billing plan, taxis with their current positions and status, the rider's places, the latest ride (or why the rider's app did not request it), what the coordinator saw of each task, the latest protocol steps, the time scale and the route service, how far the runner is while it starts, the crowd's numbers and its riders who wait at their pickups |
+| `snapshot` | First, to every page that connects: zones (with the page's person's place on private allowlists), operators with their invoices, the billing plan, taxis with their current positions and status, the person's name (`you`), their rider's places, latest ride (or why the rider's app did not request it), what the coordinator saw of their tasks, the latest protocol steps everyone shares and their own, the time scale and the route service, how far the runner is while it starts, the crowd's numbers and its riders who wait at their pickups, who is present and the other people's riders |
 | `zone` | A zone changed: its answer window, or whether the rider is on its allowlist |
 | `operator` | An operator changed: its status after a simulated payment, or its invoice after one of its taxis was assigned a ride |
 | `taxisMoved` | Taxis moved (`TaxiBehavior`'s `onMove`): each taxi that moved in the last `DemoConfig.moveBatchMs` (250 ms), at its latest position, in one event |
@@ -162,5 +173,8 @@ The parts that do not exist yet are stood in for in the demo only. Each goes awa
 | `coordinatorTask` | What the coordinator saw of a task changed: the zones it dispatched into, the answers, the phase |
 | `step` | A protocol step: a record, a call, a timing or an anomaly (`kind`) |
 | `timeScale` | The taxis drive at another speed, or a new speed waits for the next assignment round (`next`) |
+| `presence` | How many people use the demo, whether it is shared, and then why the shared settings are locked |
+| `riders` | Where the people present wait: each name with the pickup and, once assigned, the taxi; never a destination |
+| `signedOut` | Only to the pages of a session that ended (signed out, or idle), with why; the runner then closes them |
 
 The page shows what the rider can read (the ride) apart from what only the coordinator sees and what happens on the protocol (the steps).
