@@ -1,11 +1,11 @@
 # Deploying the demo
 
-How to run Hivemind on a server with a domain, so the taxi demo runs on a real network: the Hivemind PDS on the Spaces public beta, the coordinator, the demo with its map behind a password, and HTTPS in front of all of them. The demo can also run from any machine with `npm run demo -- --network deploy/hivemind.json`. Once the server is set up, every push to `develop` that passes CI deploys itself (Continuous deployment, below).
+How to run Hivemind on a server with a domain, so the taxi demo runs on a real network: the Hivemind PDS on the Spaces public beta, the coordinator, the demo with its page, where people sign in with a password, and HTTPS in front of all of them. The demo can also run from any machine with `npm run demo -- --network deploy/hivemind.json`. Once the server is set up, every push to `develop` that passes CI deploys itself (Continuous deployment, below).
 
 | File | What it is |
 | --- | --- |
 | `docker-compose.yml` | The five services: `caddy` (HTTPS), `pds`, `coordinator`, `demo` (the demo runner) and `view` (its map), all but Caddy built from this repository. |
-| `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, and the demo behind a password, except the PDS's notifications to the demo runner (ADR-016). |
+| `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, the demo's page (which signs people in itself) and the PDS's notifications to the demo runner (ADR-016). |
 | `Dockerfile.pds`, `pds_server.mjs` | The PDS's image: `@atproto/pds` from the lockfile, so it speaks the same Spaces public beta as the coordinator (`@atproto/pds` 0.6.4, ADR-015). A published atproto image of another version may speak a different Spaces API. `pds_server.mjs` also answers Caddy's `/tls-check`, which this `@atproto/pds` does not serve. |
 | `Dockerfile.coordinator` | The coordinator's image: builds the repository, keeps only what `main.js` needs. The demo runner uses it too. |
 | `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
@@ -54,6 +54,19 @@ A server set up before ADR-015 runs the alpha. Its PDS data and the coordinator'
 
 The `.env`, `pds.env`, `coordinator.env`, `demo.env` and `hivemind.json` files stay as they are.
 
+## Moving to the sign-in on the page
+
+A server set up before the demo page signed people in itself had Caddy ask for the password (`DEMO_PASSWORD_HASH` in `.env`). Now the demo runner asks, so it needs the password itself, and the PDS's admin password to make invite codes and delete the riders of ended sessions. Before the first deploy with it, in `deploy/` on the server:
+
+```
+echo "DEMO_PASSWORD=$(sed -n 's/^password: //p' demo-access.txt)" >> demo.env
+```
+```
+echo "PDS_ADMIN_PASSWORD=$(sed -n 's/^PDS_ADMIN_PASSWORD=//p' pds.env)" >> demo.env
+```
+
+With a PDS for the demo's accounts (below), take `PDS_ADMIN_PASSWORD` from `demo-pds.env` instead. `DEMO_PASSWORD_HASH` in `.env` is no longer read; remove it or leave it.
+
 ## 1. DNS
 
 Point four names at the server's IP address (A records, and AAAA records if it has IPv6):
@@ -63,7 +76,7 @@ Point four names at the server's IP address (A records, and AAAA records if it h
 | `pds.example.org` | the PDS |
 | `*.pds.example.org` | the handles of its accounts, e.g. `demo-rider.pds.example.org` |
 | `coordinator.example.org` | the coordinator's XRPC server, where the PDS asks who may write to a space |
-| `demo.example.org` | the demo's map and its event stream |
+| `demo.example.org` | the demo's page, where people sign in |
 
 Some DNS providers refuse the wildcard. The demo works without it: the PDS resolves its own accounts' handles. Only apps outside this server cannot verify them.
 
@@ -75,19 +88,16 @@ cp .env.example .env
 
 Edit `.env`: `PDS_HOSTNAME`, `COORDINATOR_HOSTNAME`, `DEMO_HOSTNAME`, and `ACME_EMAIL` (Let's Encrypt writes there about expiring certificates).
 
-The demo sits behind a password. Choose one, keep it in `demo-access.txt` (only root can read it), and put its hash in `.env` in single quotes:
+The demo page asks for a user (`DEMO_USER` in `.env`, `hivemind`) and a password, and a name for the session. Choose the password, keep it in `demo-access.txt` (only root can read it), and put it in `demo.env`, the demo runner's secrets, whose other values come in step 10:
 
 ```
 umask 077; printf "user: hivemind\npassword: %s\n" "$(openssl rand -hex 12)" > demo-access.txt
 ```
 ```
-echo "DEMO_PASSWORD_HASH='$(docker run --rm caddy:2 caddy hash-password --plaintext "$(sed -n 's/^password: //p' demo-access.txt)")'" >> .env
-```
-
-The demo runner's secrets come in step 10; its file has to exist from the start:
-
-```
 cp demo.env.example demo.env
+```
+```
+sed -i "s/^DEMO_PASSWORD=.*/DEMO_PASSWORD=$(sed -n 's/^password: //p' demo-access.txt)/" demo.env
 ```
 
 ## 3. The PDS's secrets
@@ -185,7 +195,9 @@ The log ends with `Coordinator did:plc:... listening on port 2590`. A coordinato
 
 ## 9. An invite code for the demo accounts
 
-The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the first scenario (zone owner, operator, three taxis, rider), seventeen for the current one (two zone owners, three operators, eleven vehicles, rider). Twenty-five leave room for a larger fleet. A larger demo (`HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD` in `demo.env`) needs one use per taxi and crowd rider more: about 360 for 200 taxis and 150 riders, so make that code with `"useCount": 400`. A code that runs out stops the demo's setup; make a new one and put it in `demo.env`:
+With `PDS_ADMIN_PASSWORD` in `demo.env` (step 10) the runner makes its own invite codes, fifty uses each, as it needs them, and deletes the rider account of each person who signs in once their session ends; skip this step then. Without it, every person who signs in leaves an account behind, so the code runs out sooner.
+
+The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the first scenario (zone owner, operator, three taxis, rider), seventeen for the current one (two zone owners, three operators, eleven vehicles, rider). Twenty-five leave room for a larger fleet. A larger demo (`HIVEMIND_DEMO_SIZE` `medium`, 100 taxis and 20 crowd riders, or `large`, 200 and 40; or `HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD` in `demo.env`) needs one use per taxi and crowd rider more, and one per person who signs in: about 360 for 200 taxis and 150 riders, so make that code with `"useCount": 400`. A code that runs out stops the demo's setup; make a new one and put it in `demo.env`:
 
 ```
 curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 25}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
@@ -201,7 +213,7 @@ The demo runner checks the protocol with the coordinator's account, so it runs h
 docker compose stop demo
 ```
 
-1. Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD`, `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`). The demo password is your choice on a PDS where the demo accounts do not exist yet; once a run created them, every run logs in to them and needs that same password. `MAPBOX_ACCESS_TOKEN` is optional: with a Mapbox account's public token the taxis follow Mapbox's routes with live traffic, without one FOSSGIS's public OSRM. The hosted runner of step 11 uses the same file.
+1. Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD`, `PDS_ADMIN_PASSWORD` (from `pds.env`, or `HIVEMIND_DEMO_INVITE_CODE` of step 9 instead) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`; with it the coordinator's rounds follow the demo's speed, ADR-020). `DEMO_PASSWORD` is there since step 2. The demo password is your choice on a PDS where the demo accounts do not exist yet; once a run created them, every run logs in to them and needs that same password. `MAPBOX_ACCESS_TOKEN` is optional: with a Mapbox account's public token the taxis follow Mapbox's routes with live traffic, without one FOSSGIS's public OSRM. The hosted runner of step 11 uses the same file.
 2. One ride, without the map. Exit code 0 means it completed and the protocol log shows no broken rule; 2 means it completed, but the protocol was not checked (the log did not show the ride's end in time); 1 means anything else:
    ```
    docker compose run --rm demo node dist/demo/autonomous_taxi/run_demo.js --network /config/hivemind.json --headless
@@ -223,13 +235,15 @@ The demo can also run from a laptop (`npm run demo -- --network deploy/hivemind.
 docker compose up -d demo view
 ```
 
-Open `https://demo.example.org` with the user and password from `demo-access.txt`. The runner plays one ride, starting when the first map connects, and everyone who opens the map watches the same one. Before showing the demo again, start a new ride:
+Open `https://demo.example.org` and sign in with the user and password from `demo-access.txt` and a name for the session. Each person who signs in gets a rider of their own (a new account, `demo-u-…`) and sees only their own rides and protocol steps, and the others' pickups on the map. A name taken already gets a number (Thomas1). A session ends when its person signs out, or after 15 minutes without a ride request while no ride of theirs runs; the runner then deletes the account (with `PDS_ADMIN_PASSWORD`). With two people or more on the page, the simulated riders stop asking (their rides finish), free taxis wait in their zones, the speed goes to 5x and the settings everyone shares lock; with one, all of that comes back. Sessions live in the runner's memory: a restart or deploy signs everyone out.
+
+To start the demo afresh:
 
 ```
 docker compose restart demo
 ```
 
-Wait for `Waiting for the map` in `docker compose logs demo` (about 20 seconds) before opening the page.
+Wait for `Ready` in `docker compose logs demo` (about 20 seconds, longer for a larger demo) before signing in; until then the sign-in answers how many taxis are ready.
 
 The hosted runner holds the demo accounts while it runs: stop it before the acceptance check or a run from a laptop (step 10). A deploy (Continuous deployment) starts it again.
 

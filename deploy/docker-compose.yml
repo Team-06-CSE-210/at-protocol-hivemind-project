@@ -16,8 +16,6 @@ services:
       COORDINATOR_HOSTNAME: ${COORDINATOR_HOSTNAME:?set COORDINATOR_HOSTNAME in deploy/.env}
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in deploy/.env}
       DEMO_HOSTNAME: ${DEMO_HOSTNAME:?set DEMO_HOSTNAME in deploy/.env}
-      DEMO_USER: ${DEMO_USER:?set DEMO_USER in deploy/.env}
-      DEMO_PASSWORD_HASH: ${DEMO_PASSWORD_HASH:?set DEMO_PASSWORD_HASH in deploy/.env}
       # The demo's own PDS, if it has one (sites/demo-pds.caddy)
       DEMO_PDS_HOSTNAME: ${DEMO_PDS_HOSTNAME:-}
     volumes:
@@ -83,9 +81,10 @@ services:
       - pds
 
   # The demo runner (demo/autonomous_taxi/run_demo.ts) on this deployment: sets up the demo
-  # accounts, plays one ride when the first map connects, and serves the event stream the map
-  # follows. Its secrets (demo accounts, invite code, coordinator password) are in demo.env. The
-  # PDS notifies it of changes in the demo accounts' spaces at the demo's host name, which Caddy
+  # accounts, signs people in (each gets a rider account of their own) and serves the event stream
+  # the map follows. Its secrets (the sign-in password, demo accounts, PDS admin password, invite
+  # code, coordinator password) are in demo.env; the sign-in's user comes from .env. The PDS
+  # notifies it of changes in the demo accounts' spaces at the demo's host name, which Caddy
   # passes to its port 8788 (ADR-016)
   demo:
     build:
@@ -93,6 +92,8 @@ services:
       dockerfile: deploy/Dockerfile.coordinator
     restart: unless-stopped
     env_file: ./demo.env
+    environment:
+      DEMO_USER: ${DEMO_USER:-hivemind}
     command:
       - node
       - dist/demo/autonomous_taxi/run_demo.js
