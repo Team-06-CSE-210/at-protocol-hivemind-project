@@ -84,9 +84,7 @@ function demo() {
 
 	const stream = new EventStream(DEFAULT_DEMO_CONFIG, 10, {
 		currency: "USD",
-		monthlyFeePerAgentMinor: 0,
-		includedAssignmentsPerAgent: 0,
-		feePerThousandExtraAssignmentsMinor: 0,
+		rideFeePercent: 0,
 	});
 	stream.setScene({
 		zones: [zone(DOWNTOWN_FEED, "public"), zone(PRIVATE_FEED, "private")],

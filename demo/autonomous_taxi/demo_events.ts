@@ -63,20 +63,20 @@ export interface Operator {
 	invoice: Invoice;
 }
 
-// What operators pay the coordinator (core/coordinator/config/billing_config.ts); riders pay
-// nothing. Amounts in minor units (cents)
+// What operators pay Hivemind in the demo: a share of the fare of every ride one of their taxis
+// completes (ride_fees.ts); riders pay nothing
 export interface BillingPlan {
 	currency: string;
-	monthlyFeePerAgentMinor: number;
-	includedAssignmentsPerAgent: number;
-	feePerThousandExtraAssignmentsMinor: number;
+	// Hivemind's share of a completed ride's fare, in percent
+	rideFeePercent: number;
 }
 
-// What an operator owes for this month under the plan, counting the assignments of this run
+// What an operator owes so far: the rides its taxis completed in this run, their fares, and
+// Hivemind's share of them. Amounts in minor units (cents)
 export interface Invoice {
-	flatFeeMinor: number;
-	assignments: number;
-	usageFeeMinor: number;
+	completedRides: number;
+	faresMinor: number;
+	feeMinor: number;
 }
 
 // The way a taxi drives on a ride, from the start of its current leg to the dropoff
@@ -376,7 +376,7 @@ export type DemoEvent =
 			riders?: MapRider[];
 	  }
 	| { type: "zone"; zone: Zone }
-	// An operator changed: its status after a payment, or its invoice after an assignment
+	// An operator changed: its status after a payment, or its invoice after a completed ride
 	| { type: "operator"; operator: Operator }
 	// Taxis moved since the last such event, each to its latest position (DemoConfig.moveBatchMs)
 	| { type: "taxisMoved"; moves: TaxiMove[] }

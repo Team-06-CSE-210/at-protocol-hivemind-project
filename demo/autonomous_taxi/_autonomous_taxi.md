@@ -10,7 +10,8 @@ The taxi network end to end (D1, #41), shown on the demo page in `view/` (D2, #2
 | `rider_app.ts` | `RiderApp`: the rider's app, one ride at a time; checks that the stops lie near a road (one check per pair of places, also for the roadside points the page shows), requests the ride and follows it through the task handle until it ends, then closes the handle (one whose task was cancelled after the assignment stays open otherwise), selects and cancels |
 | `demo_commands.ts` | The commands the page posts: checked, then carried out as the participant who would do it |
 | `event_stream.ts` | `EventStream`: the current state, the server-sent events, and the command endpoint |
-| `coordinator_view.ts` | `CoordinatorView`: what only the coordinator sees, read from its protocol log: the zones each task went to, every answer, what each taxi is doing |
+| `coordinator_view.ts` | `CoordinatorView`: what only the coordinator sees, read from its protocol log: the zones each task went to, every answer, what each taxi is doing, and each completed ride with the fare of its assignment |
+| `ride_fees.ts` | `RideFees`: what the demo's operators pay Hivemind, 2% of the fare of every ride their taxis complete (`DemoConfig.rideFee`) and nothing else, tallied per taxi for the page's Operators & billing tab. A stand-in for the payment service: the coordinator's own billing (`core/coordinator/runtime/billing.ts`) is untouched and is not what the page shows |
 | `place_names.ts` | `PlaceNamer`: the address near the rider's pickup and dropoff, for the page only (Mapbox's Geocoding API with `MAPBOX_ACCESS_TOKEN`, else OpenStreetMap's Nominatim, at most one request per second); the protocol carries the coordinates, never the address |
 | `protocol_steps.ts` | The coordinator's protocol log in words, for the page and the terminal, with the record and the log entry each step comes from |
 | `demo_events.ts` | The event and command format between the runner and the page (type-only) |
@@ -173,9 +174,9 @@ Several people can use the demo at once, each with a rider of their own (`user_s
 
 | Event | When |
 | --- | --- |
-| `snapshot` | First, to every page that connects: zones (with the page's person's place on private allowlists), operators with their invoices, the billing plan, taxis with their current positions and status, the person's name (`you`), their rider's places, latest ride (or why the rider's app did not request it), what the coordinator saw of their tasks, the latest protocol steps everyone shares and their own, the time scale and the route service, how far the runner is while it starts, the crowd's numbers and its riders who wait at their pickups, who is present and the other people's riders |
+| `snapshot` | First, to every page that connects: zones (with the page's person's place on private allowlists), operators with their tallies (completed rides, fares, Hivemind's share), the billing plan (the ride fee in percent), taxis with their current positions and status, the person's name (`you`), their rider's places, latest ride (or why the rider's app did not request it), what the coordinator saw of their tasks, the latest protocol steps everyone shares and their own, the time scale and the route service, how far the runner is while it starts, the crowd's numbers and its riders who wait at their pickups, who is present and the other people's riders |
 | `zone` | A zone changed: its answer window, or whether the rider is on its allowlist |
-| `operator` | An operator changed: its status after a simulated payment, or its invoice after one of its taxis was assigned a ride |
+| `operator` | An operator changed: its status after a simulated payment, or its tally after one of its taxis completed a ride |
 | `taxisMoved` | Taxis moved (`TaxiBehavior`'s `onMove`): each taxi that moved in the last `DemoConfig.moveBatchMs` (250 ms), at its latest position, in one event |
 | `setup` | While the runner starts: how many taxis are online and how many of the crowd's riders are registered, out of how many; without it once the demo runs, followed by a new `snapshot` |
 | `crowd` | The crowd's numbers changed: riders, requests, assigned, completed, no offers, other ends |

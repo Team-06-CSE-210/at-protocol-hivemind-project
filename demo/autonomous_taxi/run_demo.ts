@@ -1,11 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import {
-	type BillingConfig,
-	DEFAULT_BILLING_CONFIG,
-} from "../../core/coordinator/config/billing_config.js";
-import { extraAssignmentFeeMinor } from "../../core/coordinator/library/billing_rules.js";
 import { nextRoundAt } from "../../core/coordinator/library/task_rules.js";
 import {
 	openProtocolLogFile,
@@ -41,7 +36,6 @@ import {
 import type {
 	Coverage,
 	GeoPoint,
-	Invoice,
 	MapRider,
 	Operator,
 	Ride,
@@ -60,6 +54,7 @@ import {
 import { type CommandHandler, EventStream } from "./event_stream.js";
 import { placeNamerOf } from "./place_names.js";
 import { RepeatedStates, type StepDraft, stepOf } from "./protocol_steps.js";
+import { RideFees } from "./ride_fees.js";
 import { RiderApp } from "./rider_app.js";
 import { RoadCells } from "./simulation/road_cells.js";
 import {
@@ -193,18 +188,14 @@ async function main(): Promise<void> {
 	let { fleet } = scaled;
 	const startedAt = Date.now();
 	const { pickup, dropoff } = scenario.rider;
-	// What operators pay: the coordinator's default plan, which the in-memory coordinator and the
-	// local one run with. The page shows each operator's invoice under it
-	const billing = DEFAULT_BILLING_CONFIG;
+	// What operators pay Hivemind: a share of every completed ride's fare. The page shows each
+	// operator's tally of this run
 	const stream = new EventStream(config, fleet.timeScale, {
-		currency: billing.currency,
-		monthlyFeePerAgentMinor: billing.monthlyFeePerAgentMinor,
-		includedAssignmentsPerAgent: billing.includedAssignmentsPerAgent,
-		feePerThousandExtraAssignmentsMinor:
-			billing.feePerThousandExtraAssignmentsMinor,
+		currency: config.rideFee.currency,
+		rideFeePercent: config.rideFee.percent,
 	});
-	// The assignments of this run by taxi, and the operators as the page shows them
-	const assignments = new Map<string, number>();
+	// The completed rides of this run by taxi, and the operators as the page shows them
+	const rideFees = new RideFees(config.rideFee.percent);
 	let operators: Operator[] = [];
 	const names = new Map<string, string>();
 	// Zones by the feed space the coordinator dispatches into, and their names, by AT-URI
@@ -271,15 +262,12 @@ async function main(): Promise<void> {
 				stream.sendTo(owner, { type: "coordinatorTask", task });
 			}
 		},
-		// One more assignment on the invoice of the taxi's operator
-		onAssignment: (agent) => {
-			assignments.set(agent, (assignments.get(agent) ?? 0) + 1);
+		// One more ride, with Hivemind's share of its fare, on the tally of the taxi's operator
+		onRideCompleted: (agent, fareMinor) => {
+			rideFees.add(agent, fareMinor);
 			operators = operators.map((operator) =>
 				operator.taxiDids.includes(agent)
-					? {
-							...operator,
-							invoice: invoiceOf(operator.taxiDids, assignments, billing),
-						}
+					? { ...operator, invoice: rideFees.invoiceOf(operator.taxiDids) }
 					: operator,
 			);
 			const operator = operators.find(({ taxiDids }) =>
@@ -616,7 +604,7 @@ async function main(): Promise<void> {
 			displayName,
 			status,
 			taxiDids,
-			invoice: invoiceOf(taxiDids, assignments, billing),
+			invoice: rideFees.invoiceOf(taxiDids),
 		};
 	});
 	// Each taxi in its zone's colour, in its operator's shade there
@@ -1180,24 +1168,6 @@ function zoneOf(feed: DemoFeed, world: DemoNetwork): Zone {
 			.filter(({ feeds }) => feeds.includes(feed.uri))
 			.map(({ did }) => did),
 		...(access === "private" ? { riderAllowed: false } : {}),
-	};
-}
-
-// What an operator owes for the month: the flat fee for each of its taxis, and the fee for the
-// assignments of each above the included ones (core/coordinator/library/billing_rules.ts)
-function invoiceOf(
-	taxiDids: string[],
-	assignments: Map<string, number>,
-	billing: BillingConfig,
-): Invoice {
-	const counts = taxiDids.map((did) => assignments.get(did) ?? 0);
-	return {
-		flatFeeMinor: taxiDids.length * billing.monthlyFeePerAgentMinor,
-		assignments: counts.reduce((sum, count) => sum + count, 0),
-		usageFeeMinor: counts.reduce(
-			(sum, count) => sum + extraAssignmentFeeMinor(count, billing),
-			0,
-		),
 	};
 }
 

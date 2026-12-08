@@ -28,6 +28,7 @@ import {
 	sharedLock,
 } from "../library/demo_state";
 import { currentSession, signOut } from "../library/session";
+import { useDistanceUnit } from "../library/units";
 import { DEFAULT_VIEW_CONFIG } from "../view_config";
 import MessagesTab from "./messages_tab";
 import OperatorsTab from "./operators_tab";
@@ -164,6 +165,8 @@ function Demo({
 		EMPTY_DEMO_STATE,
 	);
 	const [connected, setConnected] = useState(false);
+	// Kilometers or miles, wherever the page shows a distance
+	const [unit, setUnit] = useDistanceUnit();
 	const [tab, setTab] = useState<TabId>("ride");
 	// The feed pointed out on the map, from the Feeds tab or a "Routed to" chip
 	const [focusedZone, setFocusedZone] = useState<string>();
@@ -423,6 +426,7 @@ function Demo({
 								state={shown}
 								task={task}
 								config={config}
+								unit={unit}
 								focusedZone={focusedZone}
 								onFocusZone={focusZone}
 								onShowPlace={showPlace}
@@ -434,6 +438,7 @@ function Demo({
 								state={state}
 								task={task}
 								config={config}
+								unit={unit}
 								focusedZone={focusedZone}
 								onFocusZone={focusZone}
 								send={send}
@@ -442,6 +447,7 @@ function Demo({
 						{ready && tab === "operators" && (
 							<OperatorsTab
 								state={state}
+								unit={unit}
 								send={send}
 								selectedTaxi={selectedTaxi}
 								onSelectTaxi={selectTaxi}
@@ -456,6 +462,8 @@ function Demo({
 				steps={state.steps}
 				currentTaskId={state.ride?.taskId}
 				config={config}
+				unit={unit}
+				onUnit={setUnit}
 			/>
 		</div>
 	);
@@ -636,16 +644,16 @@ function Header({
 						onChange={(event) => setValue(Number(event.target.value))}
 					/>
 				</label>
-				<span className="header-fact">
-					Routes: {routing ?? "straight lines"}
+				<span className="header-fact" title={routing}>
+					Routes: {routeLabelOf(routing)}
 				</span>
 				{crowd !== undefined && (
 					<span
 						className="header-fact"
 						title={`Besides the rider on this page, ${crowd.riders} riders ask for rides in the public zones, one after another. Of their ${crowd.requests} requests so far, ${crowd.assigned} got a taxi, ${crowd.completed} rides were completed, ${crowd.noOffers} found no taxi and ${crowd.otherEnds} ended otherwise.`}
 					>
-						Crowd: {crowd.riders} riders · {crowd.completed} of {crowd.requests}{" "}
-						rides done
+						{crowd.riders} riders · {crowd.completed} / {crowd.requests} rides
+						done
 					</span>
 				)}
 				<span
@@ -702,6 +710,18 @@ function Header({
 			</div>
 		</header>
 	);
+}
+
+// The route service in a word, for the header: "Self-hosted OSRM" and "FOSSGIS OSRM" are OSRM,
+// "Mapbox Directions" is Mapbox; the whole name is in the tooltip
+function routeLabelOf(routing: string | undefined): string {
+	if (routing === undefined) {
+		return "straight lines";
+	}
+	if (/osrm/i.test(routing)) {
+		return "OSRM";
+	}
+	return /mapbox/i.test(routing) ? "Mapbox" : routing;
 }
 
 // While the runner starts: how many taxis and riders are online, over the map. Setting up an

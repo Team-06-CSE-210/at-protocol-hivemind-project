@@ -52,8 +52,8 @@ export interface CoordinatorViewHooks {
 	// The zone (feed declaration AT-URI) a feed space belongs to
 	zoneOfSpace(space: string): string | undefined;
 	onTask(task: CoordinatorTask): void;
-	// The coordinator signed an assignment for a taxi
-	onAssignment(agent: string): void;
+	// A taxi completed a ride, at the fare of its assignment's terms, in minor units
+	onRideCompleted(agent: string, fareMinor: number): void;
 	onTaxiStatus(did: string, status: TaxiStatus): void;
 	// A task ended while its taxi was still on the ride (the rider cancelled)
 	onRideOver(taskId: string, agent: string): void;
@@ -66,6 +66,8 @@ export class CoordinatorView {
 	private readonly offered = new Map<string, Set<string>>();
 	// The task each assigned taxi holds, until the task ends
 	private readonly holding = new Map<string, string>();
+	// The fare each assigned task was assigned at, until the task ends
+	private readonly fares = new Map<string, number>();
 
 	constructor(private readonly hooks: CoordinatorViewHooks) {}
 
@@ -91,9 +93,15 @@ export class CoordinatorView {
 				entry.record,
 			);
 			if (assignment.success) {
-				const { agent } = assignment.value;
+				const { agent, terms } = assignment.value;
 				this.update({ ...this.taskOf(entry.taskId), assignedAgent: agent });
-				this.hooks.onAssignment(agent);
+				const { priceMinor } = answerOf(agent, {
+					decision: "accept",
+					payload: terms,
+				});
+				if (priceMinor !== undefined) {
+					this.fares.set(entry.taskId, priceMinor);
+				}
 				this.offered.get(entry.taskId)?.delete(agent);
 				this.holding.set(agent, entry.taskId);
 				this.setStatus(agent, "assigned");
@@ -211,6 +219,14 @@ export class CoordinatorView {
 		// The task is over, also without a last report from its taxi (the rider cancelled, the
 		// taxi did not start): the taxi holds nothing any more
 		const assigned = this.taskOf(taskId).assignedAgent;
+		// A completed ride is paid for, once: its fare is forgotten with the task's end
+		const fare = this.fares.get(taskId);
+		if (isEndPhase(phase)) {
+			this.fares.delete(taskId);
+		}
+		if (phase === "completed" && assigned !== undefined && fare !== undefined) {
+			this.hooks.onRideCompleted(assigned, fare);
+		}
 		if (
 			isEndPhase(phase) &&
 			assigned !== undefined &&

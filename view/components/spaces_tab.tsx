@@ -6,6 +6,7 @@ import type {
 	Zone,
 } from "../../demo/autonomous_taxi/demo_events";
 import { type DemoState, sharedLock } from "../library/demo_state";
+import { type DistanceUnit, distanceOf } from "../library/units";
 import type { ViewConfig } from "../view_config";
 
 // The Feeds tab: feeds as their owners see them, grouped by owner: coverage, access, who can read
@@ -24,6 +25,8 @@ interface FeedsTabProps {
 	state: DemoState;
 	task?: CoordinatorTask;
 	config: ViewConfig;
+	// Kilometers or miles in a feed's radius
+	unit: DistanceUnit;
 	focusedZone?: string;
 	onFocusZone(uri: string): void;
 	send(command: DemoCommand): Promise<void>;
@@ -33,6 +36,7 @@ export default function FeedsTab({
 	state,
 	task,
 	config,
+	unit,
 	focusedZone,
 	onFocusZone,
 	send,
@@ -58,6 +62,7 @@ export default function FeedsTab({
 								<FeedRow
 									key={feed.uri}
 									feed={feed}
+									unit={unit}
 									// The taxis of the operators on the feed follow it
 									taxiCount={
 										state.taxis.filter(({ operatorDid }) =>
@@ -81,6 +86,7 @@ export default function FeedsTab({
 
 function FeedRow({
 	feed,
+	unit,
 	taxiCount,
 	routed,
 	focused,
@@ -90,6 +96,7 @@ function FeedRow({
 	send,
 }: {
 	feed: Zone;
+	unit: DistanceUnit;
 	taxiCount: number;
 	routed: boolean;
 	focused: boolean;
@@ -143,7 +150,7 @@ function FeedRow({
 				{routed && <span className="routed-tag">got the request</span>}
 			</div>
 			<p className="feed-row__facts">
-				{coverageOf(feed.coverage)}. {taxiCount} subscribed taxi
+				{coverageOf(feed.coverage, unit)}. {taxiCount} subscribed taxi
 				{taxiCount === 1 ? "" : "s"} can read it
 				{feed.access === "private" ? ", each on the owner's allowlist" : ""}.
 			</p>
@@ -189,8 +196,8 @@ function FeedRow({
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 // A coverage in words: a circle's radius, a polygon's corners
-function coverageOf(coverage: Coverage): string {
+function coverageOf(coverage: Coverage, unit: DistanceUnit): string {
 	return coverage.$type === "com.hivemind-network.defs#geoCircle"
-		? `Circle, ${(coverage.radiusMeters / 1000).toFixed(1)} km radius`
+		? `Circle, ${distanceOf(coverage.radiusMeters, unit)} radius`
 		: `Polygon, ${coverage.points.length} corners`;
 }
