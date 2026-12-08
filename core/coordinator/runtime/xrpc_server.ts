@@ -35,6 +35,7 @@ import type { Clock } from "../library/clock.js";
 //
 // POST /xrpc/com.hivemind-network.coordinator.register        participants, via their PDS
 // POST /xrpc/com.hivemind-network.coordinator.setFeedMember   feed owners, via their PDS
+// POST /xrpc/com.hivemind-network.coordinator.setTimingScale  the coordinator's own account (ADR-020)
 // GET  /xrpc/com.atproto.managedspace.checkAccess             the coordinator's own PDS only
 // GET  /.well-known/did.json                                  when a DID document is given
 // POST /xrpc/com.atproto.space.confirmRegistration            space hosts, with spaceNotifications
@@ -71,10 +72,11 @@ export interface RunningXrpcServer {
 const METHODS = {
 	register: "com.hivemind-network.coordinator.register",
 	setFeedMember: "com.hivemind-network.coordinator.setFeedMember",
+	setTimingScale: "com.hivemind-network.coordinator.setTimingScale",
 	checkAccess: "com.atproto.managedspace.checkAccess",
 } as const satisfies Record<string, Nsid>;
 
-// Larger than any input the two procedures take
+// Larger than any input the procedures take
 const MAX_BODY_BYTES = 64 * 1024;
 
 // An answer with an XRPC error body: {"error": <name>, "message": <text>}
@@ -166,6 +168,14 @@ async function route(
 		);
 		await api.setFeedMember(caller, input);
 		return {};
+	}
+	if (method === "POST" && url.pathname === `/xrpc/${METHODS.setTimingScale}`) {
+		const caller = await authenticate(options, request, METHODS.setTimingScale);
+		const input = parseInput(
+			hivemind.coordinator.setTimingScale.$input.schema,
+			await readJsonBody(request),
+		);
+		return api.setTimingScale(caller, input);
 	}
 
 	// 3. The access check, asked by the authority's PDS, i.e. signed as the coordinator itself:
@@ -312,6 +322,11 @@ export function toLocalSimService(api: CoordinatorApi): LocalSimService {
 				);
 				return {};
 			},
+			[METHODS.setTimingScale]: (caller, input) =>
+				api.setTimingScale(
+					caller,
+					parseInput(hivemind.coordinator.setTimingScale.$input.schema, input),
+				),
 		},
 	};
 }

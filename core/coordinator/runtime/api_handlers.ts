@@ -3,10 +3,13 @@ import type {
 	AtprotoGateway,
 	RecordChange,
 } from "../../protocol/interfaces/internal/atproto_gateway.js";
-import type {
-	AccessKind,
-	CoordinatorApi,
-	RegisterInput,
+import {
+	type AccessKind,
+	type CoordinatorApi,
+	CoordinatorApiError,
+	type RegisterInput,
+	type TimingScale,
+	type TimingScaleInput,
 } from "../../protocol/interfaces/internal/coordinator_api.js";
 import type {
 	CoordinatorStores,
@@ -42,7 +45,7 @@ import {
 import { collectFeedEligibility } from "./access_checks.js";
 import type { PublicIndexer } from "./public_indexer.js";
 
-// The coordinator's answers to the three methods it serves (CoordinatorApi). The caller is already
+// The coordinator's answers to the methods it serves (CoordinatorApi). The caller is already
 // verified (xrpc_server.ts or the in-memory network); the decisions are in library/.
 
 export interface ApiHandlerDependencies {
@@ -56,6 +59,8 @@ export interface ApiHandlerDependencies {
 	clock: Clock;
 	// Operators start pendingPayment unless this is false (BillingConfig.paymentRequired)
 	paymentRequired?: boolean;
+	// The task runner's network timings (ADR-020); undefined while it is not running yet
+	timing?: () => { setTimingScale(percent: number): TimingScale } | undefined;
 }
 
 // The agent profile's record key (agent/profile.json)
@@ -119,6 +124,28 @@ export class CoordinatorApiHandlers implements CoordinatorApi {
 			subjectRegistration: await stores.participants.get(input.subject),
 		});
 		await stores.feedMembers.set(input);
+	}
+
+	// * * * * * * * * * * * * * * * * * *
+	// setTimingScale (ADR-020)
+	// * * * * * * * * * * * * * * * * * *
+
+	// Only the coordinator's own account: whoever holds its password runs the deployment
+	async setTimingScale(
+		caller: Did,
+		input: TimingScaleInput,
+	): Promise<TimingScale> {
+		if (caller !== this.dependencies.coordinator) {
+			throw new CoordinatorApiError(
+				"NotCoordinator",
+				"Only the coordinator's own account may set its timings",
+			);
+		}
+		const timing = this.dependencies.timing?.();
+		if (timing === undefined) {
+			throw new CoordinatorApiError("NotReady", "The coordinator is starting");
+		}
+		return timing.setTimingScale(input.percent);
 	}
 
 	// * * * * * * * * * * * * * * * * * *

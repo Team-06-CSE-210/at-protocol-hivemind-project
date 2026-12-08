@@ -444,3 +444,25 @@ A PDS is one Node process and uses one core. In the demo deployment every accoun
 - The demo's accounts are created anew on the second PDS; those on the first stay unused.
 - Cross-PDS spaces are what the Spaces beta is built for, and the demo now uses them: a writer on one PDS in a space hosted by another.
 - The demo's handles on the second PDS are not resolvable from outside (no wildcard certificates); the demo resolves them on the PDS itself, and everything else uses DIDs.
+
+## ADR-020: The coordinator's network timings follow a simulation's speed
+
+Date: 2026-12-08. Status: proposed (feature/multi-user).
+
+### Context
+
+The demo runs its city faster or slower than real time (its speed, 10x by default). The taxis drive, board and pause at that speed, but the coordinator, a service of its own, assigns in rounds every 10 s of real time and waits for answers for the feeds' answer windows, also in real time. At 10x a round is 100 simulated seconds; at 1x it was 10, at 100x 1,000. So the same city behaved differently at every speed: at 1x the search for a taxi gave up after a few simulated seconds, at high speeds riders waited simulated quarter hours for a round. The demo's own waits (a rider's retries, the crowd's pauses, the taxis' status reports) were scaled with the speed, but the wrong way round, which hid the mismatch at 10x only.
+
+### Decision
+
+- **A procedure stretches the network timings.** `com.hivemind-network.coordinator.setTimingScale` takes a percent (10 to 10,000) of the configured interval of the assignment rounds and of the feeds' declared answer windows. Rounds run at the multiples of the new interval since 1970, from the next one on; batches started from then on get the stretched windows (and with them the minimum of 1.5 rounds). The selection window (a person picks), the start window, the refinement's window (the agents' own look-ups) and the retries stay as configured.
+- **Only the coordinator's own account may call it,** with service auth like every other call: whoever holds its password runs the deployment. The demo already has that password for its protocol log (`HIVEMIND_ACCOUNT_PASSWORD`), so no new secret is needed. Without it, the demo keeps its speed at the fleet's reference (10x), where the configured timings fit.
+- **Held in memory.** A coordinator that restarts goes back to 100 percent; the demo sets the scale again when it starts.
+- **The demo sets it to its reference speed over its current speed** (the fleet's 10x over the speed: 1,000 percent at 1x, 50 at 20x) at the round where a new speed takes effect, and scales its own waits the same way. Every wait then keeps its simulated length; at 10x everything is as before.
+
+### Consequences
+
+- The demo behaves the same at every speed, only faster or slower: three search batches take 200 to 300 s at 1x, 20 to 30 s at 10x.
+- The network load grows with the speed (rounds, answers and status reports per second). The demo caps its speed at 20x.
+- One deployment-wide setting: a coordinator that served several simulations at different speeds at once could not follow both. The demo deployment has one.
+- A new XRPC method in the coordinator's API, outside the protocol participants use.

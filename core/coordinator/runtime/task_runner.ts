@@ -76,6 +76,9 @@ import { LoadMonitor } from "./load_monitor.js";
 // batch lasts until a round, also one that finds no agent to add: the search widens only after
 // a round that could not assign the task.
 //
+// The network timings, assignment rounds and the feeds' answer windows, can be stretched at runtime
+// (setTimingScale, ADR-020), for a simulation that runs faster or slower than its reference speed.
+//
 // Every state change is stored first, marked as not yet published, and then published: the space
 // writes and billing the state implies, all idempotent (commit, sync, publish). Writes that fail
 // are tried again after a growing delay, and at the next start(), until they succeed. Deadlines
@@ -185,16 +188,21 @@ export class TaskRunner {
 	private candidateMonitor: LoadMonitor;
 	private stopped = false;
 
+	// The timings in use: the configured ones, the network timings scaled (setTimingScale)
+	private config: TasksConfig;
+	private timingPercent = 100;
+
 	constructor(
 		private readonly dependencies: TaskRunnerDependencies,
-		private readonly config: TasksConfig,
+		private readonly configured: TasksConfig,
 	) {
+		this.config = configured;
 		this.modules = dependencies.modules ?? taskTypeModules;
 		this.onError = dependencies.onError ?? ((error) => console.error(error));
 		this.loadMonitor = this.newLoadMonitor();
 		this.statuses = new AgentStatusIndex(
 			dependencies.clock,
-			config.statusMaxAgeMs,
+			configured.statusMaxAgeMs,
 		);
 		this.candidateMonitor = new LoadMonitor(dependencies.clock);
 	}
@@ -949,6 +957,38 @@ export class TaskRunner {
 	}
 
 	// * * * * * * * * * * * * * * * * * *
+	// Network timings (ADR-020)
+	// * * * * * * * * * * * * * * * * * *
+
+	// Stretch the network timings to percent of the configured ones: the interval of the
+	// assignment rounds and, for batches started from now on, the feeds' answer windows. The next
+	// round moves to the next multiple of the new interval. The selection and start windows, the
+	// refinement's window (the agents' own look-ups) and the retries stay as configured
+	setTimingScale(percent: number): {
+		percent: number;
+		assignmentIntervalMs: number;
+	} {
+		if (!Number.isInteger(percent) || percent < 10 || percent > 10_000) {
+			throw new RangeError(
+				`A timing scale is 10 to 10000 percent, not ${percent}`,
+			);
+		}
+		this.timingPercent = percent;
+		this.config = {
+			...this.configured,
+			assignmentIntervalMs: Math.round(
+				(this.configured.assignmentIntervalMs * percent) / 100,
+			),
+		};
+		if (this.cancelRound !== undefined) {
+			this.cancelRound();
+			this.cancelRound = undefined;
+			this.scheduleRound();
+		}
+		return { percent, assignmentIntervalMs: this.config.assignmentIntervalMs };
+	}
+
+	// * * * * * * * * * * * * * * * * * *
 	// Assignment rounds (ADR-012)
 	// * * * * * * * * * * * * * * * * * *
 
@@ -1410,13 +1450,17 @@ export class TaskRunner {
 		);
 	}
 
-	// The answer windows the matched feeds declare
+	// The answer windows the matched feeds declare, scaled with the network timings
 	private async answerWindowsOf(task: TaskRecord): Promise<number[]> {
 		const windows: number[] = [];
 		for (const uri of task.matchedFeeds) {
 			const feed = await this.dependencies.stores.publicIndex.getFeed(uri);
 			if (feed !== undefined) {
-				windows.push(feed.declaration.answerWindowMs);
+				windows.push(
+					Math.round(
+						(feed.declaration.answerWindowMs * this.timingPercent) / 100,
+					),
+				);
 			}
 		}
 		return windows;

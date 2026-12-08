@@ -13,6 +13,8 @@ import type { Did, FeedMember, Registration, SpaceRef } from "./types.js";
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 export type RegisterInput = hivemind.coordinator.register.$InputBody;
+export type TimingScaleInput = hivemind.coordinator.setTimingScale.$InputBody;
+export type TimingScale = hivemind.coordinator.setTimingScale.$OutputBody;
 
 export type AccessKind = "read" | "write";
 
@@ -37,6 +39,10 @@ export interface CoordinatorApi {
 
 	// com.hivemind-network.coordinator.setFeedMember: change a private feed's allowlist
 	setFeedMember(caller: Did, input: FeedMember): Promise<void>;
+
+	// com.hivemind-network.coordinator.setTimingScale: stretch the coordinator's network timings
+	// (ADR-020); only the coordinator's own account may
+	setTimingScale(caller: Did, input: TimingScaleInput): Promise<TimingScale>;
 
 	// com.atproto.managedspace.checkUserAccess: the space authority asks before every read
 	// credential and every write in a managed space (both intakes and all feed spaces)

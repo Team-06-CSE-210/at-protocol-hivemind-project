@@ -18,6 +18,7 @@ import { COORDINATOR, FakeSpaceService, RIDER, START } from "../fixtures.js";
 // The coordinator's XRPC server over real HTTP: authentication, input checks, error mapping.
 
 const REGISTER = "com.hivemind-network.coordinator.register";
+const SET_TIMING_SCALE = "com.hivemind-network.coordinator.setTimingScale";
 const CHECK_ACCESS = "com.atproto.managedspace.checkAccess";
 
 let server: RunningXrpcServer;
@@ -38,6 +39,12 @@ function serverOptions(): XrpcServerOptions {
 				spaces: new FakeSpaceService(),
 			}),
 			clock,
+			timing: () => ({
+				setTimingScale: (percent) => ({
+					percent,
+					assignmentIntervalMs: percent * 100,
+				}),
+			}),
 		}),
 		coordinator: COORDINATOR,
 		serviceFragment: "hivemind_coordinator",
@@ -122,6 +129,28 @@ describe("XRPC server", () => {
 
 		const unknown = await call("/xrpc/com.example.unknown");
 		assert.equal(unknown.status, 501);
+	});
+
+	test("setTimingScale is answered for the coordinator's own account only, within the lexicon's bounds", async () => {
+		const setTimingScale = async (caller: Did, input: object) =>
+			call(`/xrpc/${SET_TIMING_SCALE}`, {
+				method: "POST",
+				headers: {
+					"content-type": "application/json",
+					authorization: `Bearer ${await tokenFor(caller, SET_TIMING_SCALE)}`,
+				},
+				body: JSON.stringify(input),
+			});
+		assert.deepEqual(await setTimingScale(COORDINATOR, { percent: 1_000 }), {
+			status: 200,
+			body: { percent: 1_000, assignmentIntervalMs: 100_000 },
+		});
+		const refused = await setTimingScale(RIDER, { percent: 1_000 });
+		assert.equal(refused.status, 400);
+		assert.equal(refused.body.error, "NotCoordinator");
+		const outOfBounds = await setTimingScale(COORDINATOR, { percent: 5 });
+		assert.equal(outOfBounds.status, 400);
+		assert.equal(outOfBounds.body.error, "InvalidRequest");
 	});
 
 	test("checkAccess is answered for the coordinator's own PDS only", async () => {

@@ -80,6 +80,7 @@ Every phase change is stored first, marked as not yet published, and then publis
 | --- | --- |
 | `com.hivemind-network.coordinator.register` | requesters, operators, operators for their agents |
 | `com.hivemind-network.coordinator.setFeedMember` | owners of private feeds |
+| `com.hivemind-network.coordinator.setTimingScale` | the coordinator's own account: stretches the interval of the assignment rounds and the feeds' answer windows, in percent of the configured and declared ones (ADR-020); held in memory, 100 after a restart. The demo calls it when its simulation's speed changes |
 | `com.atproto.managedspace.checkAccess` | the coordinator's own PDS, for both intakes and every feed space: may the account read, and may it write (ADR-015) |
 
 With `runtime.followSpaces` "push" (the default), the same server also answers the space host's notifications for the coordinator's `SpaceSync` (ADR-016): `com.atproto.space.confirmRegistration` and `com.atproto.space.notifySpaceUpdate`. They carry no service auth; the token in each body, which only the coordinator and the space host know, is the proof. The server therefore listens before the coordinator follows its first space, and answers the API's own calls with 503 `NotReady` until the coordinator runs.
