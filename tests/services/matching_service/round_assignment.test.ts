@@ -4,7 +4,7 @@ import type {
 	RoundTask,
 	ScoringCriterion,
 } from "../../../core/protocol/interfaces/internal/types.js";
-import { RankingInputError } from "../../../services/matching_service/min_max_scoring.js";
+import { RankingInputError } from "../../../services/matching_service/relative_scoring.js";
 import {
 	assignRoundTasks,
 	cheapestAssignment,
@@ -12,7 +12,8 @@ import {
 import { WeightedRanking } from "../../../services/matching_service/weighted_ranking.js";
 
 // The matching of an assignment round (ADR-012): as many tasks served as possible, each agent
-// once, and among those plans the one that scores best over the round.
+// once, and among those plans the one whose offers score best together, each against the best
+// offer of its own task (ADR-021).
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Fixtures
@@ -186,8 +187,9 @@ describe("round assignment", () => {
 		assert.deepEqual(plan, { a: "a1" });
 	});
 
-	test("compares values over the whole round, not within each task", () => {
-		// Within its own task, b's 300 s would count as best; over the round it is the slowest
+	test("scores each offer against the best of its own task", () => {
+		// Agent one is the best offer of both tasks. For a, agent two is nearly as good (61 s
+		// against 60 s); for b it is three times as far (900 s against 300 s): b keeps agent one
 		const plan = planOf([
 			{
 				taskId: "a",
@@ -198,6 +200,31 @@ describe("round assignment", () => {
 				candidates: [offer("b1", "one", 300), offer("b2", "two", 900)],
 			},
 		]);
+		assert.deepEqual(plan, { a: "a2", b: "b1" });
+	});
+
+	test("a task whose offers are all far away counts as much as one with a taxi nearby", () => {
+		// Task a has agents at 60 s and 120 s, task b at 3000 s and 3600 s. Measured against the
+		// round's best offer (60 s), b's two offers would both look poor and nearly alike, and a
+		// would keep its nearest. Each against its own best, on top of the ride's baseline of
+		// 20 min: a loses 60 s (1260 / 1320), b would lose 600 s (4200 / 4800), so b gets agent one
+		const withBaseline: ScoringCriterion[] = [
+			{ ...CRITERIA[0], baseline: 1_200 },
+			CRITERIA[1],
+			CRITERIA[2],
+		];
+		const plan = Object.fromEntries(
+			assignRoundTasks(withBaseline, [
+				{
+					taskId: "a",
+					candidates: [offer("a1", "one", 60), offer("a2", "two", 120)],
+				},
+				{
+					taskId: "b",
+					candidates: [offer("b1", "one", 3_000), offer("b2", "two", 3_600)],
+				},
+			]).map(({ taskId, optionId }) => [taskId, optionId]),
+		);
 		assert.deepEqual(plan, { a: "a2", b: "b1" });
 	});
 

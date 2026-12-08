@@ -155,9 +155,11 @@ describe("task runner: weighted ranking", () => {
 							agent,
 							score,
 						})),
+					// Against the best offer (ADR-021). Cheap: the best price, and 600 / 900 of the trip
+					// time's weight. Expensive: twice the best price, half its weight
 					[
-						{ optionId: "option-2", agent: TAXI_TWO, score: 900 },
-						{ optionId: "option-1", agent: TAXI_ONE, score: 600 },
+						{ optionId: "option-2", agent: TAXI_TWO, score: 967 },
+						{ optionId: "option-1", agent: TAXI_ONE, score: 800 },
 					],
 				);
 			}

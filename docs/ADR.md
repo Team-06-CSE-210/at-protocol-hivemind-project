@@ -466,3 +466,34 @@ The demo runs its city faster or slower than real time (its speed, 10x by defaul
 - The network load grows with the speed (rounds, answers and status reports per second). The demo caps its speed at 20x.
 - One deployment-wide setting: a coordinator that served several simulations at different speeds at once could not follow both. The demo deployment has one.
 - A new XRPC method in the coordinator's API, outside the protocol participants use.
+
+## ADR-021: Offers are scored in proportion to the best offer
+
+Date: 2026-12-08. Status: proposed (fix/matching-and-performance). Replaces the min-max scaling of the ranking, and how ADR-012 scores a round.
+
+### Context
+
+The ranking scaled each criterion between the lowest and the highest value among a task's offers: the best value took all of the criterion's weight, the worst none. Two things followed, and both showed on the demo's map as taxis driving across town past free ones.
+
+- **Small differences decided.** In a simulated run (100 taxis, 40 riders, the real coordinator, SDK and taxi simulation), a ride's 20 quick offers had pickup times from 191 s to 3,422 s and two prices: $21.64 from the vehicles that estimate with 11 m/s and $22.11 from those with 10 m/s. The three cheaper-by-47-cents taxis took the whole weight of the price (40 %) and of the trip time (10 %), were shortlisted for precise offers (ADR-013) ahead of every nearer taxi, and the ride went to one 14.8 km away while a free one stood 1.4 km from the pickup.
+- **One outlier set the scale.** The first batch names the 20 nearest free taxis (ADR-017); in the county the farthest of them is half an hour away. With the range that wide, ten minutes more or less among the near ones moved the pickup score by a few percent, while a fare difference of a dollar still moved the price score by all of it.
+
+Over three such runs, 46 of 206 assignments (18 to 26 % per run) went to a taxi more than twice as far and more than 3 km further than the nearest free taxi that could have served the ride; in 44 of them that taxi had offered and was ranked lower.
+
+In a round (ADR-012) the ranges were taken over all tasks of the round, which made the weight of a minute depend on which other rides happened to close in the same ten seconds.
+
+### Decision
+
+- **A value counts in proportion to the best value** of its feature among the task's offers: `best / value` where lower is better, `value / best` where higher is (the linear scale transformation of simple additive weighting, Hwang & Yoon 1981). Twice the lowest price earns half the price's weight. Weights, the 0 to 1000 score and the order of ties stay as they were (`services/matching_service/relative_scoring.ts`).
+- **A criterion may set a baseline** (`scoringCriterion#baseline`, in the feature's unit, default 0), added to both sides: `(best + baseline) / (value + baseline)`. For features that start near zero, where a plain ratio misleads. The ride's pickup time has 1,200 s: waits compare as 20 min + wait, so 2 min against 6 min is 22 against 26. With the ride's weights, a taxi 10 minutes further away then wins only if its fare is 30 to 40 % lower.
+- **A round adds up each task's own scores.** `assignRound` scores every offer against the best offer of its own task and takes the plan with the highest total, after the tiers that were there before (most tasks served, fewest fallbacks). Scoring every offer against the round's best would make the offers of a task far from every taxi all look alike.
+- A best value of 0 without a baseline leaves the other values at 0 on that criterion. A batch with a negative value is moved up until its lowest is 0.
+
+### Consequences
+
+- In a simulated run with the same fleet and riders before and after, the assignments that went to a taxi more than twice as far as a free one fell from 21 of 81 to 0 of 87, the mean distance of the assigned taxi from 7.3 km to 4.6 km (nine in ten within 8.8 km, where it was 14.7 km), and the mean pickup time from 700 s to 518 s. The mean fare rose from $20.26 to $21.08: the nearest taxi is not always the cheapest.
+- A candidate's score no longer changes when a worse offer joins or leaves; only the best offer of each criterion sets the scale. Scores of different tasks still cannot be compared.
+- Scores no longer reach 0 for the worst offer; a requester app that drew the score as a bar from 0 will see fuller bars.
+- The baseline is a judgment, not a measurement: with 1,200 s, a minute of waiting weighs about as much as a dollar on a 20 dollar fare (less for long waits). A longer baseline favours the fare, a shorter one the nearest taxi; a feed owner's own criteria (not built yet) could carry another.
+- With the nearest-first pre-filter and this ranking, a first batch of 10 candidates served the simulated rides as well as 20 (mean pickup 505 s against 510 s, mean fare $20.69 against $20.80) with 13 answers per task where there were 24. On a local PDS with 40 taxis and 20 riders that was 273 offer writes where there were 458, and 1,195 calls a minute where there were 1,335. `candidatesPerTask` stays 20; a deployment can set it in its config (`"tasks": { "candidatesPerTask": 10, "minCandidatesPerTask": 5 }`).
+- What the ranking cannot mend: a zone takes only rides that start and end in it (ADR-014, `coversWholeTask` on every public zone of the demo), and a demo taxi serves its own zone alone. About two of three simulated rides out of downtown end outside it and are never offered to the downtown taxis standing next to the rider.

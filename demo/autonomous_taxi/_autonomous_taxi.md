@@ -55,7 +55,9 @@ Each public zone has its fares (`config/taxi_fleet.json`, `pricingByZone`), and 
 | Central San Diego (blue) | $4.00 | $1.20 | $0.30 |
 | San Diego County (green) | $8.20 | $0.85 | $0.30 |
 
-At about 40 km/h (1.5 minutes a km) a ride costs $2.00 + $2.05/km downtown, $4.00 + $1.65/km in central San Diego and $8.20 + $1.30/km in the county: downtown is the cheapest up to 5 km, central San Diego from 5 to 12 km, the county beyond 12 km. The price weighs 40 % of a ride's rank (`taxi_ride.ts`, `defaultCriteria`), next to the pickup time (50 %) and the trip's length (10 %), so a taxi much nearer can still win a ride that another zone's fares would suit better.
+At about 40 km/h (1.5 minutes a km) a ride costs $2.00 + $2.05/km downtown, $4.00 + $1.65/km in central San Diego and $8.20 + $1.30/km in the county: downtown is the cheapest up to 5 km, central San Diego from 5 to 12 km, the county beyond 12 km. The price weighs 40 % of a ride's rank (`taxi_ride.ts`, `defaultCriteria`), next to the pickup time (50 %) and the trip's length (10 %), each in proportion to the best offer (ADR-021): a fare a tenth higher loses a tenth of the price's weight, and a taxi 10 minutes further away wins only if its fare is 30 to 40 % lower. So a taxi much nearer can still win a ride that another zone's fares would suit better.
+
+A zone takes only rides that start and end in it (`coversWholeTask`), and a taxi serves its own zone alone. A ride that starts downtown and ends outside it is therefore never offered to the downtown taxis, however near they stand: it goes to central San Diego's and the county's. With the crowd's rides, which end 1 to 15 km from where they start, that is about two of three rides out of downtown.
 
 A request goes to every zone that serves rides and covers the pickup, so the first ride (downtown) is dispatched into three feed spaces at once. The coordinator collects offers until the longest answer window of those zones has passed, or every eligible taxi has answered.
 

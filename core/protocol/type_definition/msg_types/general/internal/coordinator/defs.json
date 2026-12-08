@@ -5,7 +5,7 @@
   "defs": {
     "scoringCriterion": {
       "type": "object",
-      "description": "One feature the ranking uses, with its weight and direction.",
+      "description": "One feature the ranking uses, with its weight and direction. Values count in proportion to the best offer's value (ADR-021).",
       "required": ["feature", "weightPercent", "better"],
       "properties": {
         "feature": {
@@ -14,7 +14,12 @@
           "description": "Feature name defined by the task type, e.g. pickupEtaSeconds."
         },
         "weightPercent": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "better": { "type": "string", "enum": ["lower", "higher"] }
+        "better": { "type": "string", "enum": ["lower", "higher"] },
+        "baseline": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "In the feature's own unit, added to every value before values are compared, so differences much smaller than it hardly count. For features whose unit starts near zero, e.g. 1200 for a pickup time in seconds: 2 min against 6 min then compares as 22 against 26, not as three times as long. Default 0: values compare by their plain ratio."
+        }
       }
     },
     "featureValue": {

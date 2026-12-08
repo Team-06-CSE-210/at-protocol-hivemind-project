@@ -7,29 +7,31 @@ import type {
 	ScoringCriterion,
 } from "../../core/protocol/interfaces/internal/types.js";
 import {
-	calculateRanges,
+	calculateReferences,
 	calculateScore,
 	validateCandidates,
 	validateCriteria,
-} from "./min_max_scoring.js";
+} from "./relative_scoring.js";
 import { assignRoundTasks } from "./round_assignment.js";
 
 // The ranking's errors are defined with the scoring; callers keep importing them from here
-export { RankingInputError } from "./min_max_scoring.js";
+export { RankingInputError } from "./relative_scoring.js";
 
 // WeightedRanking: the matching service (MatchingEngine, core/protocol/interfaces/internal/matching_engine.ts).
 // Used by: core/coordinator/main.ts (selectServices); called in task_runner.ts when collection ends
 //
-// Weighted min-max scoring as described in _matching_service.md (min_max_scoring.ts). A score
-// compares one offer with the other offers of the same task; it says nothing about offers of
-// other tasks. An assignment round compares them over the whole round (round_assignment.ts).
+// Weighted relative scoring as described in _matching_service.md (relative_scoring.ts, ADR-021).
+// A score compares one offer with the best offer of the same task on each criterion; it says
+// nothing about offers of other tasks. An assignment round adds up these scores over its tasks
+// (round_assignment.ts).
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Ranking
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 // Score every candidate from 0 to MAX_SCORE and sort them best first
-// -> per criterion, the best value of this batch counts fully and the worst not at all
+// -> per criterion, the best value of this batch counts fully and every other in proportion to
+//    it: twice the lowest price counts half; no other candidate changes that
 // -> a criterion on which every candidate has the same value counts fully for all of them
 // -> equal scores, also after rounding, keep the input order (the coordinator passes arrival order)
 // -> throws RankingInputError for criteria or candidates it cannot score
@@ -43,15 +45,20 @@ export function rankCandidates(
 		return [];
 	}
 
-	// Each criterion's range over this batch is what its values are scaled against
-	const ranges = calculateRanges(criteria, candidateValues);
+	// Each criterion's best value over this batch is what its values are compared against
+	const references = calculateReferences(criteria, candidateValues);
 
 	// Sort by score; the arrival index breaks ties so the order does not depend on the sort
 	return candidateValues
 		.map((candidate, arrivalIndex) => ({
 			arrivalIndex,
 			optionId: candidate.optionId,
-			score: calculateScore(criteria, candidate.values, ranges, totalWeight),
+			score: calculateScore(
+				criteria,
+				candidate.values,
+				references,
+				totalWeight,
+			),
 		}))
 		.sort(
 			(left, right) =>

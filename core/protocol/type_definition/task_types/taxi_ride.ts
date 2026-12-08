@@ -22,6 +22,12 @@ export type RideOffer = hivemind.mobility.ride.Offer;
 
 const RIDE_TASK_TYPE: Nsid = "com.hivemind-network.mobility.ride";
 
+// What a pickup time is compared on top of (scoringCriterion#baseline, ADR-021): 20 minutes.
+// Waits compare as 20 min + wait, so 2 min against 6 min is 22 against 26 (a sixth longer), not
+// three times as long, and a taxi 10 min further away wins only if its fare is 30 to 40 %
+// lower. Without a baseline the nearest taxi would win at almost any price
+const PICKUP_ETA_BASELINE_SECONDS = 1_200;
+
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Headline formatting
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -87,9 +93,15 @@ export const rideTaskType: TaskTypeModule<RideRequest, RideOffer> = {
 		};
 	},
 
-	// Default ranking: pickup ETA 50 %, price 40 %, trip time 10 %, all lower is better
+	// Default ranking: pickup ETA 50 %, price 40 %, trip time 10 %, all lower is better, each in
+	// proportion to the best offer (ADR-021). The pickup time counts on top of PICKUP_ETA_BASELINE
 	defaultCriteria: [
-		{ feature: "pickupEtaSeconds", weightPercent: 50, better: "lower" },
+		{
+			feature: "pickupEtaSeconds",
+			weightPercent: 50,
+			better: "lower",
+			baseline: PICKUP_ETA_BASELINE_SECONDS,
+		},
 		{ feature: "price", weightPercent: 40, better: "lower" },
 		{ feature: "tripDurationSeconds", weightPercent: 10, better: "lower" },
 	] satisfies ScoringCriterion[],
