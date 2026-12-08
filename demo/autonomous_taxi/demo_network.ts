@@ -181,6 +181,22 @@ export interface DemoNetwork {
 	stop(): Promise<void>;
 }
 
+// The rounds the fleet's free taxis may ask the route service for in one run, all together: the
+// fleet's maxRounds with a service that limits or bills its requests, none without cruising. A
+// service of one's own (RoadRouter.unmetered, ADR-023) has no requests to save, so every free
+// taxi gets a round whenever it needs one
+export function cruiseRoundsOf(
+	fleet: Pick<TaxiFleetConfig, "cruise">,
+	router: Pick<RoadRouter, "unmetered"> | undefined,
+): number {
+	if (fleet.cruise === undefined) {
+		return 0;
+	}
+	return router?.unmetered === true
+		? Number.POSITIVE_INFINITY
+		: fleet.cruise.maxRounds;
+}
+
 // Onboard everyone on the connection. names receives each account's display name. The taxis
 // drive along the roads with router, in straight lines without one.
 export async function startDemoNetwork(
@@ -242,7 +258,7 @@ export async function startDemoNetwork(
 	const taxis: DemoTaxi[] = [];
 	const agents: HivemindAgent[] = [];
 	// The rounds the free taxis may still ask the route service for, all together
-	const cruiseBudget = { roundsLeft: fleet.cruise?.maxRounds ?? 0 };
+	const cruiseBudget = { roundsLeft: cruiseRoundsOf(fleet, router) };
 	// Every agent is stopped even if one fails; the first failure is passed on afterwards
 	const stopAgents = async () => {
 		for (const { behavior } of taxis) {

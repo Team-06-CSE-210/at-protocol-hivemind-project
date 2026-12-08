@@ -378,16 +378,12 @@ async function main(): Promise<void> {
 					...(routing.accessToken === undefined
 						? {}
 						: { accessToken: routing.accessToken }),
-					onError: (error) =>
-						console.error(
-							"Route service (taxis drive in straight lines):",
-							error,
-						),
+					onError: routeErrorReporter(),
 				});
 	console.log(
 		routing === undefined
 			? "Routes: none, taxis drive in straight lines"
-			: `Routes: ${routing.service.name}`,
+			: `Routes: ${routing.service.name}${routing.service.baseUrlVariable === undefined ? "" : ` at ${routing.service.baseUrl}`}`,
 	);
 
 	// 0. With the page: the stream listens while the runner starts. People sign in once the demo
@@ -1155,6 +1151,27 @@ async function connect(
 		config,
 		hooks,
 	);
+}
+
+// Reports the route service's failures: the first at once, then at most one line every
+// ROUTE_ERROR_REPORT_MS with how many there were since. A service of one's own is asked for every
+// offer, so one that is down would otherwise fill the log with a line per offer
+const ROUTE_ERROR_REPORT_MS = 10_000;
+function routeErrorReporter(): (error: unknown) => void {
+	let reportedAt = Number.NEGATIVE_INFINITY;
+	let unreported = 0;
+	return (error) => {
+		unreported++;
+		if (Date.now() - reportedAt < ROUTE_ERROR_REPORT_MS) {
+			return;
+		}
+		console.error(
+			`Route service (taxis drive in straight lines; ${unreported} failed):`,
+			error,
+		);
+		reportedAt = Date.now();
+		unreported = 0;
+	};
 }
 
 // The value after a command-line flag, if the flag is there

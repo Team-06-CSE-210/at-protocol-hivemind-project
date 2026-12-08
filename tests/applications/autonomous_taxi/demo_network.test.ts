@@ -4,6 +4,7 @@ import { DEFAULT_DEMO_CONFIG } from "../../../demo/autonomous_taxi/config/demo_c
 import { connectInMemory } from "../../../demo/autonomous_taxi/demo_connection.js";
 import {
 	checkAccountNames,
+	cruiseRoundsOf,
 	type DemoScenario,
 } from "../../../demo/autonomous_taxi/demo_network.js";
 import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
@@ -78,4 +79,22 @@ test("every demo account fits in a PDS handle, and a longer one is refused", asy
 		() => checkAccountNames(fleet, tooLong),
 		/demo-operator-pacific/,
 	);
+});
+
+test("free taxis' rounds are rationed only for a route service that limits its requests", () => {
+	const cruise = {
+		radiusMeters: 1_200,
+		tickMs: 500,
+		speedFactor: 0.5,
+		maxRounds: 60,
+	};
+	assert.equal(cruiseRoundsOf({ cruise }, { unmetered: false }), 60);
+	assert.equal(cruiseRoundsOf({ cruise }, {}), 60);
+	assert.equal(cruiseRoundsOf({ cruise }, undefined), 60);
+	assert.equal(
+		cruiseRoundsOf({ cruise }, { unmetered: true }),
+		Number.POSITIVE_INFINITY,
+	);
+	// No cruising: no rounds, whatever the service
+	assert.equal(cruiseRoundsOf({}, { unmetered: true }), 0);
 });

@@ -530,3 +530,54 @@ A second fault had the same effect on the search: Node.js fires a timer up to a 
 - Next to the database file there are now `coordinator.sqlite-wal` and `-shm` while the coordinator runs. A clean stop folds them into the file. A backup copies the whole data folder with the coordinator stopped, as `deploy/_deploy.md` already does; a copy of the one file from a running coordinator would miss the log.
 - An existing database opens as before: the index is created on first start, which reads the tasks once.
 - The coordinator still keeps every task for good. Deleting or archiving ended tasks is a decision of its own (billing counts by task, and `findByRecord` tells a replayed intake record from a new one).
+
+## ADR-023: The demo can take its routes from an OSRM server of its own
+
+Date: 2026-12-08. Status: proposed (perf/own-route-service).
+
+### Context
+
+The taxis ask a route service for three things: how far and how long a ride is, for an offer (ADR-013); the way of the ride they were assigned; and a round to drive while free. That service was Mapbox's Directions API or FOSSGIS's public OSRM, and both ration their answers:
+
+| Service | Requests | Beyond that |
+| --- | --- | --- |
+| Mapbox Directions | 300 a minute | 10,000 a month on an account without a payment method; billed past the free tier |
+| FOSSGIS OSRM | 1 a second | a shared community server; its policy asks for no more |
+
+The demo was built around that ration. Requests wait in one line, 210 ms or 1 s apart. Offers come in two steps, so only the three best taxis of a ride ask (ADR-013). All free taxis together get 60 rounds per run, so with more than 60 taxis the rest stand until their first ride. What the ration costs was measured in simulated runs: the real coordinator, SDK and taxis in memory, a crowd of riders, and the taxis' requests sent at Mapbox's pace (210 ms apart, 150 ms away) to a local OSRM.
+
+- **The requests come in bursts.** A round's rides ask for their precise offers together, and each has one second for the answer (the refinement's 3 s less `offerReserveMs`). At five requests a second, 96 of 313 precise offers (31 %) at 100 taxis and 40 riders, and 378 of 751 (50 %) at 300 and 120, were not answered in time and went out as the straight-line estimate again. In 9 and 42 rides that estimate was then ranked against other taxis' offers along the roads. At FOSSGIS's pace (one a second, 100 taxis) 138 of 148 were estimates, and the riders' apps, whose check that a place lies on a road waits in the same line, got 50 rides requested in three minutes where 71 were without the limit.
+- **The offers are less true.** The ride's time in the winning offer missed the time then driven by 124 s on average (21 %) at 100 taxis and by 228 s (34 %) at 300; the fare is priced from it.
+- **The quota is someone else's.** The 100-taxi run made 78 requests a minute, which uses up the 10,000 a month of a Mapbox account without a payment method in about two hours.
+
+The route service does not limit how many rides the system carries; the PDS does (`docs/Load_Test.md`). It limits how true the offers are, what the map shows, and how long a demo can run for free.
+
+### Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| Mapbox with a payment method | live traffic, nothing to run | billed per request; 300 a minute stays, so the bursts stay |
+| **OSRM on the server, asked over HTTP** | open source (BSD), OpenStreetMap's roads; the request and answer the demo already speaks, so no new code path and no new package; no limit; a few ms per answer | one more container; the road data must be prepared once; no live traffic |
+| OSRM inside the runner (`@project-osrm/osrm`, its Node binding) | no HTTP between them | a native library in the runner's image (the current release needs a newer C library than that image has), the road data in the runner's memory, and a second way to ask beside the HTTP one |
+| Valhalla or GraphHopper | open source too | another answer format (a new `RoadRouter`), more memory, a JVM for GraphHopper; nothing the demo needs that OSRM lacks |
+| A router of our own in TypeScript | no outside program | one-way streets, turn restrictions, speeds by road class and a fast shortest path over a county's roads are what OSRM already is |
+
+### Decision
+
+- **The deployment may run its own OSRM**, and the demo uses it where `HIVEMIND_OSRM_URL` names it: the first entry of `DemoConfig.roadRouting`, before Mapbox and FOSSGIS. On the server it is the `osrm` service of `deploy/docker-compose.yml`, behind a profile, with San Diego County's roads prepared by `deploy/prepare_osrm.sh`. Without the variable nothing changes.
+- **Such a service is `unmetered`, and nothing is rationed for it.** A taxi asked for an offer asks the service at once and answers with a precise offer; the coordinator ranks offers along the roads and has no second step to take, because it only refines quick offers. If the service has not answered `offerReserveMs` before the dispatch is due, the taxi sends its quick estimate as before, and the two steps follow as before. Free taxis get a round whenever they need one.
+- **An offer asks for the legs' meters and seconds only** (`RoadRouter.estimate`, OSRM's `overview=false`), with every service: about 1 KB where the whole way took 6 KB here. The way is asked for when the ride is assigned.
+- **At most 32 requests are in flight** (`maxConcurrent`); the rest wait their turn, and a request that is no longer needed is never sent. A request whose connection was closed under it is sent once more (`retries`): OSRM's server ends a connection after 512 requests without saying so.
+- Mapbox and FOSSGIS stay as they were, for a demo without Docker or with live traffic.
+
+### Consequences
+
+Measured with OSRM 26.4.0 on a generated road network of the county's size (154,000 junctions; residential streets, arterials and expressways), on two shared cores:
+
+- Preparing the road data took 12 s; the server uses 200 MB of memory. It answers a taxi's offer (taxi, pickup, dropoff) in 2.4 ms, and about 850 of them a second when asked 16 at a time; 350 a second for routes across the whole county. Mapbox's 300 a minute is 5 a second.
+- In the simulated runs above, with the same roads asked without a limit: every offer was priced along the roads (2,012 of 2,012 and 5,474 of 5,474; none fell back, no request failed). The ride's time in the winning offer missed the time driven by 40 s (8 %) at 100 taxis, where it was 124 s, and by 46 s (9 %) at 300, where it was 228 s; the pickup's by 50 s and 43 s, where it was 80 s and 73 s. What is left comes from the coarsened places a dispatch shows and from taxis that move between offer and assignment.
+- A ride takes fewer records, because no taxi is asked twice: 3.3 dispatch writes where there were 4.9, and 20.7 offers where there were 23.7. On a local PDS (40 taxis, 20 riders, `LOAD_OWN_ROUTES=1`) the calls fell from 1,150 a minute to 1,014 (`docs/Load_Test.md`).
+- The taxis ask far more: 460 requests a minute at 100 taxis and 1,270 at 300 (78 and 160 when rationed), each answered in 26 to 28 ms on average while the runner, the coordinator and OSRM shared the two cores.
+- The times are those of OSRM's car profile, without live traffic; rush hour looks like midnight. A demo that should show traffic keeps Mapbox.
+- The road data ages; `prepare_osrm.sh` fetches it anew when run again. A place outside the prepared area is snapped to the nearest road inside it, so the area must hold every zone.
+- Not yet run: the server with San Diego County's own extract, and the `osrm` container itself. The steps of `prepare_osrm.sh` ran with OSRM's tools outside Docker. `deploy/_deploy.md` (Routes of our own) ends with a request that shows whether the service answers.

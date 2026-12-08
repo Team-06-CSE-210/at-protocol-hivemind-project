@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import type { GeoPoint } from "../../../core/protocol/interfaces/internal/types.js";
 import {
 	durationOf,
+	estimateLegs,
 	lengthOf,
 	NO_ROAD,
 	OsrmRoadRouter,
@@ -62,6 +63,30 @@ const OSRM_ANSWER = {
 			],
 		},
 	],
+};
+
+// The same route asked for without its way (overview=false): each leg's totals, and how far the
+// service moved each stop onto the road (9 m, 11 m, 0 m)
+const OSRM_TOTALS = {
+	code: "Ok",
+	routes: [
+		{
+			legs: [
+				{ distance: 3300, duration: 220 },
+				{ distance: 8500, duration: 500 },
+			],
+		},
+	],
+	waypoints: [{ distance: 9 }, { distance: 11 }, { distance: 0 }],
+};
+
+// A service of one's own, named by an environment variable
+const OWN_CONFIG: OsrmRoutingConfig = {
+	...CONFIG,
+	name: "Test own OSRM",
+	baseUrl: "",
+	baseUrlVariable: "TEST_OSRM_URL",
+	unmetered: true,
 };
 
 // A fetch that answers with the given body, and the URLs it was asked for
@@ -281,6 +306,222 @@ describe("road routes: OSRM", () => {
 		);
 		assert.equal(errors.length, 1);
 		assert.doesNotMatch(String(errors[0]), /secret/);
+	});
+
+	test("estimates the legs' meters and seconds from an answer without the way", async () => {
+		const { urls, fetchRoute } = fakeFetch(OSRM_TOTALS);
+		const router = new OsrmRoadRouter(CONFIG, { fetchRoute });
+		const legs = await router.estimate([TAXI, PICKUP, DROPOFF]);
+
+		// The same stops as route() asks for, without the way's points
+		assert.equal(
+			urls[0],
+			"https://osrm.example/routed-car/route/v1/driving/-117.197,32.7549;-117.164,32.748;-117.24,32.798?overview=false",
+		);
+		assert.ok(Array.isArray(legs));
+		// Each leg with the way onto and off the road, at the leg's speed (15 m/s and 17 m/s)
+		assert.equal(legs.length, 2);
+		assert.equal(legs[0].meters, 3320);
+		assert.ok(Math.abs(legs[0].seconds - (220 + 20 / 15)) < 1e-9);
+		assert.equal(legs[1].meters, 8511);
+		assert.ok(Math.abs(legs[1].seconds - (500 + 11 / 17)) < 1e-9);
+	});
+
+	test("an estimate agrees with the totals of the route it stands for", async () => {
+		const stops = [TAXI, PICKUP, DROPOFF];
+		const routed = await new OsrmRoadRouter(CONFIG, {
+			fetchRoute: fakeFetch(OSRM_ANSWER).fetchRoute,
+		}).route(stops);
+		const estimated = await new OsrmRoadRouter(CONFIG, {
+			fetchRoute: fakeFetch(OSRM_TOTALS).fetchRoute,
+		}).estimate(stops);
+		assert.ok(Array.isArray(routed) && Array.isArray(estimated));
+		for (const [index, leg] of routed.entries()) {
+			// Within the rounding of the stops' distances from the road (9 m, 11 m)
+			assert.ok(Math.abs(lengthOf(leg) - estimated[index].meters) < 2);
+			assert.ok(Math.abs(durationOf(leg) - estimated[index].seconds) < 1);
+		}
+	});
+
+	test("an estimate fails as a route does: nothing with the reason, or NO_ROAD", async () => {
+		const errors: unknown[] = [];
+		const onError = (error: unknown) => errors.push(error);
+		const stops = [TAXI, PICKUP, DROPOFF];
+		// A leg is missing, the totals are no numbers, the server errs
+		for (const [body, status] of [
+			[{ code: "Ok", routes: [{ legs: [{ distance: 1, duration: 1 }] }] }, 200],
+			[{ code: "Ok", routes: [{ legs: [{}, { distance: 1 }] }] }, 200],
+			[{ message: "down" }, 500],
+		] as const) {
+			const { fetchRoute } = fakeFetch(body, status);
+			const router = new OsrmRoadRouter(CONFIG, { fetchRoute, onError });
+			assert.equal(await router.estimate(stops), undefined);
+		}
+		assert.equal(errors.length, 3);
+		const { fetchRoute } = fakeFetch({ code: "NoRoute" }, 400);
+		const router = new OsrmRoadRouter(CONFIG, { fetchRoute, onError });
+		assert.equal(await router.estimate(stops), NO_ROAD);
+		assert.equal(errors.length, 3);
+	});
+
+	test("estimates from a router's routes when it has no estimate of its own", async () => {
+		const leg = straightRoute(TAXI, PICKUP, 10);
+		const legs = await estimateLegs({ route: async () => [leg] }, [
+			TAXI,
+			PICKUP,
+		]);
+		assert.deepEqual(legs, [
+			{ meters: lengthOf(leg), seconds: durationOf(leg) },
+		]);
+		assert.equal(
+			await estimateLegs({ route: async () => NO_ROAD }, [TAXI, PICKUP]),
+			NO_ROAD,
+		);
+		assert.equal(
+			await estimateLegs({ route: async () => undefined }, [TAXI, PICKUP]),
+			undefined,
+		);
+	});
+
+	test("has at most maxConcurrent requests in flight, and sends the rest as they end", async () => {
+		let inFlight = 0;
+		let most = 0;
+		let sent = 0;
+		const fetchRoute = (async () => {
+			sent++;
+			inFlight++;
+			most = Math.max(most, inFlight);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			inFlight--;
+			return new Response(JSON.stringify(OSRM_TOTALS));
+		}) as typeof fetch;
+		const router = new OsrmRoadRouter(
+			{ ...CONFIG, maxConcurrent: 3 },
+			{ fetchRoute },
+		);
+		const answers = await Promise.all(
+			Array.from({ length: 10 }, () =>
+				router.estimate([TAXI, PICKUP, DROPOFF]),
+			),
+		);
+		assert.equal(sent, 10);
+		assert.equal(most, 3);
+		assert.ok(answers.every(Array.isArray));
+	});
+
+	test("a request called off while it waits for a free slot is never sent", async () => {
+		let sent = 0;
+		let answerFirst = () => {};
+		const fetchRoute = (async () => {
+			sent++;
+			if (sent === 1) {
+				await new Promise<void>((resolve) => {
+					answerFirst = resolve;
+				});
+			}
+			return new Response(JSON.stringify(OSRM_TOTALS));
+		}) as typeof fetch;
+		const router = new OsrmRoadRouter(
+			{ ...CONFIG, maxConcurrent: 1 },
+			{ fetchRoute },
+		);
+		const stops = [TAXI, PICKUP, DROPOFF];
+		const first = router.estimate(stops);
+		const callOff = new AbortController();
+		const second = router.estimate(stops, callOff.signal);
+		const third = router.estimate(stops);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(sent, 1);
+
+		// The second gives up at once, without waiting for the slot; when the first ends, its
+		// slot goes to the third
+		callOff.abort();
+		assert.equal(await second, undefined);
+		assert.equal(sent, 1);
+		answerFirst();
+		assert.ok(Array.isArray(await first));
+		assert.ok(Array.isArray(await third));
+		assert.equal(sent, 2);
+	});
+
+	test("sends a request again when its connection failed, as often as the service allows", async () => {
+		// The first attempt of each request finds its connection closed
+		const failing = () => {
+			let sent = 0;
+			const fetchRoute = (async () => {
+				sent++;
+				if (sent % 2 === 1) {
+					throw new TypeError("fetch failed");
+				}
+				return new Response(JSON.stringify(OSRM_TOTALS));
+			}) as typeof fetch;
+			return { fetchRoute, sent: () => sent };
+		};
+		const stops = [TAXI, PICKUP, DROPOFF];
+		const errors: unknown[] = [];
+		const onError = (error: unknown) => errors.push(error);
+
+		const again = failing();
+		const retrying = new OsrmRoadRouter(
+			{ ...CONFIG, retries: 1 },
+			{ fetchRoute: again.fetchRoute, onError },
+		);
+		assert.ok(Array.isArray(await retrying.estimate(stops)));
+		assert.equal(again.sent(), 2);
+		assert.equal(errors.length, 0);
+
+		// Without retries the failure is the answer, with its reason
+		const once = failing();
+		const plain = new OsrmRoadRouter(CONFIG, {
+			fetchRoute: once.fetchRoute,
+			onError,
+		});
+		assert.equal(await plain.estimate(stops), undefined);
+		assert.equal(once.sent(), 1);
+		assert.equal(errors.length, 1);
+	});
+
+	test("does not send a request again once the caller gave it up", async () => {
+		let sent = 0;
+		const callOff = new AbortController();
+		const fetchRoute = (async () => {
+			sent++;
+			callOff.abort();
+			throw new TypeError("fetch failed");
+		}) as typeof fetch;
+		const errors: unknown[] = [];
+		const router = new OsrmRoadRouter(
+			{ ...CONFIG, retries: 3 },
+			{ fetchRoute, onError: (error) => errors.push(error) },
+		);
+		assert.equal(
+			await router.estimate([TAXI, PICKUP, DROPOFF], callOff.signal),
+			undefined,
+		);
+		assert.equal(sent, 1);
+		assert.equal(errors.length, 0);
+	});
+
+	test("a service of one's own is unmetered; the public ones are not", () => {
+		assert.equal(new OsrmRoadRouter(OWN_CONFIG).unmetered, true);
+		assert.equal(new OsrmRoadRouter(CONFIG).unmetered, false);
+	});
+
+	test("picks one's own service where its URL is set, at that URL", () => {
+		const services = [OWN_CONFIG, TOKEN_CONFIG, CONFIG];
+		assert.deepEqual(
+			routeServiceOf(services, { TEST_OSRM_URL: " http://osrm:5000/ " }),
+			{ service: { ...OWN_CONFIG, baseUrl: "http://osrm:5000" } },
+		);
+		// Not set, or empty: the next service that can be used
+		assert.deepEqual(routeServiceOf(services, { TEST_OSRM_URL: "" }), {
+			service: CONFIG,
+		});
+		assert.deepEqual(routeServiceOf(services, { TEST_ROUTE_TOKEN: "token" }), {
+			service: TOKEN_CONFIG,
+			accessToken: "token",
+		});
+		assert.equal(routeServiceOf([OWN_CONFIG], {}), undefined);
 	});
 
 	test("picks the first service it can use: with its token set, or needing none", () => {

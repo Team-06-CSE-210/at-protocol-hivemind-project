@@ -98,8 +98,9 @@ export interface DemoConfig {
 	// overrides it); none: the log is only shown
 	readonly protocolLogFile?: string;
 	// The route services the taxis' rides follow the roads with (simulation/road_routes.ts), by
-	// preference: the first whose access token is in the environment (.env), or that needs none.
-	// Empty: straight lines. Offline, a ride falls back to straight lines after timeoutMs.
+	// preference: the first whose base URL or access token is in the environment (.env), or that
+	// needs neither. Empty: straight lines. Offline, a ride falls back to straight lines after
+	// timeoutMs.
 	readonly roadRouting: readonly OsrmRoutingConfig[];
 	// The rider's app requests a ride only if the pickup and the dropoff each lie within this
 	// many meters of a road the route service finds; else it tells the rider which point has no
@@ -175,6 +176,23 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 		// one every 210 ms is about 286, a margin below the limit. On a map that is not Mapbox's,
 		// its terms ask for a "powered by" credit to Mapbox next to OpenStreetMap's
 		// (https://docs.mapbox.com/help/dive-deeper/attribution/)
+		// One's own OSRM, where HIVEMIND_OSRM_URL names it (deploy/_deploy.md, Routes of our own;
+		// ADR-023): no rate limit and no bill, so the taxis price every offer along the roads
+		{
+			name: "Self-hosted OSRM",
+			baseUrl: "",
+			baseUrlVariable: "HIVEMIND_OSRM_URL",
+			routePath: "route/v1/driving",
+			attribution:
+				'Routes: <a href="https://project-osrm.org/">OSRM</a>, data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+			userAgent:
+				"hivemind-taxi-demo (https://github.com/Team-06-CSE-210/at-protocol-hivemind-project)",
+			minIntervalMs: 0,
+			maxConcurrent: 32,
+			unmetered: true,
+			retries: 1,
+			timeoutMs: 2_000,
+		},
 		{
 			name: "Mapbox Directions",
 			baseUrl: "https://api.mapbox.com",
