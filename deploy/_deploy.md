@@ -11,9 +11,10 @@ How to run Hivemind on a server with a domain, so the taxi demo runs on a real n
 | `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
 | `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
 | `docker-compose.cpus.yml` | Optional: each PDS, the coordinator and the demo runner on a core of their own, on a server with six cores (Pinning the services to cores). |
+| `prepare_osrm.sh` | Optional: downloads the roads of the demo's area and prepares them for a route service of the deployment's own, the `osrm` service (Routes of our own). |
 | `.env.example` | Host names and the certificate contact, for `docker compose`. Not secret. |
 | `coordinator.env.example` | The coordinator's two secrets, empty. |
-| `demo.env.example` | The demo runner's three secrets, and the optional Mapbox token, empty. |
+| `demo.env.example` | The demo runner's three secrets, and the optional route service (the URL of our own, or a Mapbox token), empty. |
 | `hivemind.example.json` | The deployment's config: the coordinator's (`main.js --config`) and the demo's (`demo.handleDomain`). Not secret. |
 
 The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `demo-pds.env`, `coordinator.env`, `demo.env`, `demo-access.txt`, `hivemind.json`), the sites enabled in `sites/`, `data/` and `backup/` stay out of git (`.gitignore`).
@@ -291,15 +292,45 @@ One PDS is a single Node process and uses one core, however many the server has;
 
 The demo creates its accounts anew on the second PDS; those on the first stay, unused. To go back, undo step 6 and remove the profile from `.env`.
 
+## Routes of our own (optional)
+
+The demo's taxis ask a route service for every ride and, where they can, for every offer. Mapbox allows 300 requests a minute and bills beyond its free tier; FOSSGIS's public OSRM allows one a second. An OSRM server of the deployment's own (the same open-source engine, BSD licence, on OpenStreetMap's roads) has neither limit and answers in a few milliseconds inside the server, so every offer is priced along the roads (ADR-023; `demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads). Its times are those of OSRM's car profile, without live traffic. Nothing changes until all of the steps below are done; a deploy without them asks Mapbox or FOSSGIS as before.
+
+1. The road data, once (and again whenever the map should be newer). The script downloads San Diego County's roads from `download.openstreetmap.fr` (about 90 MB) and turns them into OSRM's files in `data/osrm` (a few hundred MB, a minute or two):
+   ```
+   ./prepare_osrm.sh
+   ```
+   Another area: pass the URL of its `.osm.pbf` extract (`./prepare_osrm.sh https://download.geofabrik.de/north-america/us/california/socal-latest.osm.pbf`); the area must hold every zone the taxis serve. OSRM keeps its files in memory, so a larger area needs more of it.
+2. In `.env`, uncomment `COMPOSE_PROFILES=osrm` (with a second PDS: `COMPOSE_PROFILES=demo-pds,osrm`). The profile makes every `docker compose` command, the deploy's too, include the route service. `OSRM_IMAGE` there pins OSRM's image to a release (`ghcr.io/project-osrm/osrm-backend:<tag>`); without it, the image's latest.
+3. Start it and ask it for a route, from the demo's container (the service has no port outside the server):
+   ```
+   docker compose up -d osrm
+   ```
+   ```
+   docker compose exec demo node -e 'fetch("http://osrm:5000/route/v1/driving/-117.1611,32.7157;-117.2340,32.8801?overview=false").then((r) => r.json()).then((b) => console.log(b.code, Math.round(b.routes[0].distance), "m"))'
+   ```
+   It prints `Ok` and the meters from downtown to the campus by road, about 20,000.
+4. In `demo.env`: `HIVEMIND_OSRM_URL=http://osrm:5000`.
+5. Start the demo runner again, and check which service it names:
+   ```
+   docker compose up -d demo
+   ```
+   ```
+   docker compose logs demo | grep Routes:
+   ```
+   `Routes: Self-hosted OSRM at http://osrm:5000`.
+
+After `prepare_osrm.sh` ran again, the service reads the new files once it is created anew: `docker compose up -d --force-recreate osrm`. If the service is down, the taxis fall back to straight-line estimates and straight rides, and the runner's log says so (`Route service (taxis drive in straight lines; …)`). To go back, empty `HIVEMIND_OSRM_URL`, start the demo again and remove the profile from `.env`. `data/osrm` holds nothing of the deployment's own: on another server, run step 1 there instead of copying it.
+
 ## Pinning the services to cores
 
-Each PDS, the coordinator and the demo runner is one Node process and uses one core, however many the server has. On a server with six cores and twelve threads (a Xeon E-2236, say), `docker-compose.cpus.yml` gives each of them a physical core of its own, both of its threads: the PDS, the second PDS (if there is one), the coordinator and the runner one each, Caddy and the map the last two. Nothing else changes; without the file in `COMPOSE_FILE` the containers run on every core as before.
+Each PDS, the coordinator and the demo runner is one Node process and uses one core, however many the server has. On a server with six cores and twelve threads (a Xeon E-2236, say), `docker-compose.cpus.yml` gives each of them a physical core of its own, both of its threads: the PDS, the second PDS (if there is one), the coordinator and the runner one each, Caddy, the map and the route service (if there is one) the last two. Nothing else changes; without the file in `COMPOSE_FILE` the containers run on every core as before.
 
 1. Which CPU numbers are the two threads of one core:
    ```
    lscpu -e=CPU,CORE
    ```
-   Two CPUs with the same `CORE` share it. The defaults assume CPU n and n+6 on core n (0 and 6, 1 and 7, …), as Intel's numbering usually is. Where it differs, set `PDS_CPUS`, `DEMO_PDS_CPUS`, `COORDINATOR_CPUS`, `DEMO_CPUS`, `CADDY_CPUS` and `VIEW_CPUS` in `.env` (`.env.example` lists them).
+   Two CPUs with the same `CORE` share it. The defaults assume CPU n and n+6 on core n (0 and 6, 1 and 7, …), as Intel's numbering usually is. Where it differs, set `PDS_CPUS`, `DEMO_PDS_CPUS`, `COORDINATOR_CPUS`, `DEMO_CPUS`, `CADDY_CPUS`, `VIEW_CPUS` and `OSRM_CPUS` in `.env` (`.env.example` lists them).
 2. Use the file, from now on also in every deploy:
    ```
    echo "COMPOSE_FILE=docker-compose.yml:docker-compose.cpus.yml" >> .env
