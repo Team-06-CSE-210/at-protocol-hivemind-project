@@ -53,6 +53,12 @@ export interface TaskRecord {
 	 * ended, and until when they may answer. No agents: decided not to ask (no budget left).
 	 */
 	refinement?: { agents: Did[]; respondBy: Datetime };
+	/**
+	 * Pre-filtered dispatch (ADR-017): the batch under way, of how many, and every agent asked so
+	 * far, which the dispatches name. Only they may answer. Tasks stored before it have none, and
+	 * every eligible agent may answer them.
+	 */
+	search?: { batch: number; batches: number; candidates: Did[] };
 	assignment?: Assignment;
 	/**
 	 * When the assigned agent first reported progress. Until then the task fails once the
@@ -66,6 +72,16 @@ export interface TaskRecord {
 	 * Records stored before this field existed count as published.
 	 */
 	published: boolean;
+	/**
+	 * Writes of earlier states that need not be made again: the task space with its requester, the
+	 * assignment with its agent as member, the dispatches closed with the winner named (ADR-018) or
+	 * deleted. Set once a write succeeded; a restart publishes a running task in full again.
+	 */
+	written?: {
+		taskSpace?: boolean;
+		assignment?: boolean;
+		dispatches?: "awarded" | "deleted";
+	};
 }
 
 export interface TaskStore {

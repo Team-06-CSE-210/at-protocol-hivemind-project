@@ -15,7 +15,7 @@
 | `tests/` | tests, in folders named after what they test; `tests/e2e/` runs one ride on a real PDS (see `tests/_tests.md`) |
 | `scripts/` | build and test scripts and the coordinator's identity tools (see `scripts/_scripts.md`) |
 | `deploy/` | the demo deployment: Docker Compose, HTTPS, the deployment's config (see `deploy/_deploy.md`) |
-| `docs/` | decisions (`ADR.md`), conventions, the style sheet, glossary |
+| `docs/` | decisions (`ADR.md`), conventions, the style sheet, glossary, the load test (`Load_Test.md`) and the business case (`Business_Case.md`) |
 
 Every code folder in this table has an overview doc named `_<folder>.md` that also describes its subfolders; `core/protocol/` is described in `core/_core.md`. Imports point toward `core/`, never out of it; only `core/coordinator/main.ts` imports from `services/`.
 
@@ -102,7 +102,7 @@ Every start is a new PDS with a new DID and no accounts. Its data goes to a rand
 npm run coordinator -- --local
 ```
 
-It logs in as `coordinator.test`, checks that its DID document carries both entries (it refuses to start otherwise), follows the request and offer intakes and the PDS's firehose, and listens on port 2590 for `register`, `setFeedMember` and the PDS's `checkUserAccess` calls. It prints `Coordinator did:plc:... listening on port 2590`. Its data stays in memory, like the local PDS's; there is no payment service, so operators are active as soon as they register. Add `--log protocol.jsonl` to write the protocol log.
+It logs in as `coordinator.test`, checks that its DID document carries both entries (it refuses to start otherwise), follows the request and offer intakes and the PDS's firehose, and listens on port 2590 for `register`, `setFeedMember` and the PDS's `checkAccess` calls. It prints `Coordinator did:plc:... listening on port 2590`. Its data stays in memory, like the local PDS's; there is no payment service, so operators are active as soon as they register. Add `--log protocol.jsonl` to write the protocol log.
 
 ### 7. Run the demo (terminal 3)
 

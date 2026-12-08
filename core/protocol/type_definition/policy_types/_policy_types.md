@@ -7,8 +7,8 @@ Each space type is also a lexicon (`"type": "space"`) in `msg_types/general/netw
 | Field | Meaning |
 | --- | --- |
 | `spaceType` | NSID of the space type (its lexicon). |
-| `policy` | The policy object passed unchanged to `com.atproto.space.createSpace`: `com.atproto.managedspace.policy` (the coordinator decides every access live through `checkUserAccess`) or `com.atproto.memberspace.policy` (explicit member list). `{coordinator}` in `managingApp` is the coordinator's DID. All publish and public flags are off. |
-| `spaceKey` | Last part of the space address `at://{coordinator}/space/{spaceType}/{spaceKey}`. Placeholders in braces; `spaceKeyRule` says how to compute them. |
+| `policy` | The policy object passed unchanged to `com.atproto.space.createSpace`: `com.atproto.managedspace.policy` (the coordinator decides every access live through `checkAccess`) or `com.atproto.memberspace.policy` (explicit member list). `{coordinator}` in `managingApp` is the coordinator's DID. All publish and public flags are off. |
+| `spaceKey` | Last part of the space address `at:space/{coordinator}/{spaceType}/{spaceKey}`. Placeholders in braces; `spaceKeyRule` says how to compute them. |
 | `read` | Roles that may read the space. |
 | `write` | For each record type: the roles that may write it. |
 

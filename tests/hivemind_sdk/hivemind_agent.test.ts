@@ -985,6 +985,55 @@ test("HivemindAgent.start rejects for a feed it cannot follow, after publishing 
 	await agent.stop();
 });
 
+test("a dispatch that names the winner closes the task for the router, and tells onClosed who won", async (t) => {
+	const closed: Array<[TaskId, string | undefined, string | undefined]> = [];
+	const world = await harness({
+		onClosed: (taskId, answer, winner) => {
+			closed.push([taskId, answer, winner]);
+		},
+	});
+	t.after(() => world.router.stop());
+	await world.router.start();
+	await world.publish();
+	await eventually(() => assert.equal(world.sent.length, 1));
+
+	// Closed by naming the winner (ADR-018), then deleted once the task ended: one onClosed
+	await world.coordinator.putSpaceRecord(
+		world.feed,
+		hivemind.coordinator.dispatch.$nsid,
+		world.dispatch.taskId,
+		l.asUnknown$TypedObject({
+			...world.dispatch,
+			assignedAgent: "did:plc:winner",
+		}),
+	);
+	await eventually(() => assert.equal(closed.length, 1));
+	await world.coordinator.deleteSpaceRecord(
+		world.feed,
+		hivemind.coordinator.dispatch.$nsid,
+		world.dispatch.taskId,
+	);
+	await world.router.settled();
+	assert.deepEqual(closed, [
+		[world.dispatch.taskId, "accept", "did:plc:winner"],
+	]);
+	// A dispatch already closed this way is never answered, even by an agent that sees it first
+	const late = taskIdFor("late");
+	await world.coordinator.putSpaceRecord(
+		world.feed,
+		hivemind.coordinator.dispatch.$nsid,
+		late,
+		l.asUnknown$TypedObject({
+			...world.dispatch,
+			taskId: late,
+			assignedAgent: "did:plc:winner",
+		}),
+	);
+	await world.router.settled();
+	assert.equal(world.sent.length, 1);
+	assert.equal(closed.length, 1);
+});
+
 test("tells onClosed once per forgotten task, and what the agent answered", async (t) => {
 	const closed: Array<[TaskId, string | undefined]> = [];
 	const world = await harness({
@@ -1323,22 +1372,32 @@ test("acts on a verified assignment once its task space opens, and its progress 
 	assert.deepEqual(world.network.hiddenWrites, []);
 });
 
-test("keeps trying a refused task space while the coordinator adds the winner", async (t) => {
+test("tries a task space it could not reach again, with waits doubling, and takes it once it opens", async (t) => {
+	let failures = 2;
 	const world = await assignmentHarness();
+	const gateway = world.taxi;
+	world.dependencies.gateway = {
+		did: gateway.did,
+		putSpaceRecord: gateway.putSpaceRecord.bind(gateway),
+		watchSpace: async (space, onChange) => {
+			if (failures > 0) {
+				failures--;
+				throw new Error("fetch failed");
+			}
+			return gateway.watchSpace(space, onChange);
+		},
+	};
+	const runner = new AgentAssignmentRunner(world.dependencies);
 	t.after(async () => {
 		world.stopReading();
-		await world.runner.stop();
+		await runner.stop();
 	});
-	// The dispatches close before the winner joins the task space
-	world.hooks.onSleep = async () => {
-		world.hooks.onSleep = undefined;
-		await world.assign();
-	};
-	world.runner.closed(world.taskId, "accept");
+	await world.assign();
+	runner.closed(world.taskId, "accept");
 	await eventually(() =>
 		assert.deepEqual(world.statuses, ["accepted", "completed"]),
 	);
-	assert.deepEqual(world.delays, [1_000]);
+	assert.deepEqual(world.delays, [1_000, 2_000]);
 	assert.deepEqual(world.lost, []);
 	assert.deepEqual(world.errors, []);
 });
@@ -1365,7 +1424,7 @@ test("waits for the assignment record when access comes first", async (t) => {
 	assert.deepEqual(world.errors, []);
 });
 
-test("reports a task lost once its task space stays refused through the access window", async (t) => {
+test("reports a task lost at once when its task space is refused: the dispatches close only after the winner joined", async (t) => {
 	const world = await assignmentHarness();
 	t.after(async () => {
 		world.stopReading();
@@ -1374,6 +1433,29 @@ test("reports a task lost once its task space stays refused through the access w
 	world.runner.closed(world.taskId, "accept");
 	await eventually(() => assert.deepEqual(world.lost, [world.taskId]));
 	await world.runner.settled();
+	assert.deepEqual(world.delays, []);
+	assert.deepEqual(world.assignments, []);
+	assert.deepEqual(world.errors, []);
+});
+
+test("reports a task space it cannot reach through the access window, and does not count the task lost", async (t) => {
+	const world = await assignmentHarness();
+	const gateway = world.taxi;
+	world.dependencies.gateway = {
+		did: gateway.did,
+		putSpaceRecord: gateway.putSpaceRecord.bind(gateway),
+		watchSpace: async () => {
+			throw new Error("fetch failed");
+		},
+	};
+	const runner = new AgentAssignmentRunner(world.dependencies);
+	t.after(async () => {
+		world.stopReading();
+		await runner.stop();
+	});
+	runner.closed(world.taskId, "accept");
+	await eventually(() => assert.equal(world.errors.length, 1));
+	await runner.settled();
 	// Waits doubling from 1 s up to 8 s, until two minutes of waiting are used up
 	assert.deepEqual(world.delays, [
 		1_000,
@@ -1381,8 +1463,8 @@ test("reports a task lost once its task space stays refused through the access w
 		4_000,
 		...Array<number>(14).fill(8_000),
 	]);
-	assert.deepEqual(world.assignments, []);
-	assert.deepEqual(world.errors, []);
+	assert.match(String(world.errors[0].error), /fetch failed/);
+	assert.deepEqual(world.lost, []);
 });
 
 test("stops writing progress once the coordinator ends the task, and takes the next one", async (t) => {
@@ -1635,30 +1717,6 @@ test("refuses a retry delay longer than setTimeout can wait", async () => {
 	);
 });
 
-test("a winner the requester picks late in the selection window still gets its task", async (t) => {
-	const world = await assignmentHarness();
-	t.after(async () => {
-		world.stopReading();
-		await world.runner.stop();
-	});
-	// Choose mode: the requester selects after 45 s of the agent's waits
-	let waitedMs = 0;
-	world.hooks.onSleep = async () => {
-		waitedMs = world.delays.reduce((sum, delayMs) => sum + delayMs, 0);
-		if (waitedMs >= 45_000) {
-			world.hooks.onSleep = undefined;
-			await world.assign();
-		}
-	};
-	world.runner.closed(world.taskId, "accept");
-	await eventually(() =>
-		assert.deepEqual(world.statuses, ["accepted", "completed"]),
-	);
-	assert.ok(waitedMs >= 45_000);
-	assert.deepEqual(world.lost, []);
-	assert.deepEqual(world.errors, []);
-});
-
 test("a declined task counts as lost when it closes, without a look at its task space", async (t) => {
 	const world = await assignmentHarness();
 	const looked: string[] = [];
@@ -1676,6 +1734,39 @@ test("a declined task counts as lost when it closes, without a look at its task 
 	assert.deepEqual(world.lost, [world.taskId]);
 	assert.deepEqual(looked, []);
 	assert.deepEqual(world.errors, []);
+});
+
+// ADR-018: a dispatch closed by naming another agent tells the others that they lost
+test("an accepted task whose dispatch named another winner counts as lost, without a look at its task space", async (t) => {
+	const world = await assignmentHarness();
+	const looked: string[] = [];
+	const watch = world.taxi.watchSpace.bind(world.taxi);
+	world.taxi.watchSpace = async (space, onChange) => {
+		looked.push(space);
+		return watch(space, onChange);
+	};
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	world.runner.closed(world.taskId, "accept", "did:plc:someoneelse");
+	await world.runner.settled();
+	assert.deepEqual(world.lost, [world.taskId]);
+	assert.deepEqual(looked, []);
+	assert.deepEqual(world.errors, []);
+});
+
+test("an accepted task whose dispatch named the agent itself is carried out", async (t) => {
+	const world = await assignmentHarness();
+	t.after(async () => {
+		world.stopReading();
+		await world.runner.stop();
+	});
+	await world.assign();
+	world.runner.closed(world.taskId, "accept", world.taxi.did);
+	await world.runner.settled();
+	assert.equal(world.assignments.length, 1);
+	assert.deepEqual(world.lost, []);
 });
 
 test("does not look at a task the agent did not answer", async (t) => {
@@ -2064,12 +2155,13 @@ test("HivemindAgent declines its other open task once it wins one, under the sam
 	);
 	assert.ok(otherOffer);
 
+	// As the coordinator publishes it: the winner joins, then the dispatch closes (ADR-016)
 	await world.spaces.createTaskSpace(won, RIDER);
-	await world.closeDispatch(won);
 	await world.spaces.assign(
 		won,
 		await signedAssignment(world.keys.signer, won),
 	);
+	await world.closeDispatch(won);
 	await eventually(() => assert.deepEqual(world.started, [won]));
 	// The offer for the other task is answered again: a decline, which still counts as an answer
 	await eventually(() => {

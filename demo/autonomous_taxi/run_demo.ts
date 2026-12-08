@@ -10,12 +10,17 @@ import {
 	openProtocolLogFile,
 	type ProtocolLogFile,
 } from "../../core/coordinator/runtime/protocol_observer.js";
+import {
+	installNativeCrypto,
+	NATIVE_CRYPTO_NOTE,
+} from "../../core/protocol/communication/native_crypto.js";
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
 import type { Did } from "../../core/protocol/interfaces/internal/types.js";
 import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import { DEFAULT_DEMO_CONFIG, type DemoConfig } from "./config/demo_config.js";
 import { CoordinatorView } from "./coordinator_view.js";
-import { runCommand } from "./demo_commands.js";
+import { Crowd } from "./crowd.js";
+import { type CommandContext, runCommand } from "./demo_commands.js";
 import {
 	type ConnectionHooks,
 	connectInMemory,
@@ -24,6 +29,7 @@ import {
 	pdsTargetOf,
 } from "./demo_connection.js";
 import type {
+	Coverage,
 	GeoPoint,
 	Invoice,
 	Operator,
@@ -47,7 +53,16 @@ import {
 	routeServiceOf,
 	straightLineDistance,
 } from "./simulation/road_routes.js";
+import {
+	type SpawnZonesConfig,
+	scaledFleet,
+	seededRandom,
+	startsOnRoads,
+	weightedZones,
+} from "./simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
+import { scaledIntervalMs } from "./simulation/time_scale.js";
+import { taxiColorOf } from "./zone_colors.js";
 
 // D1 (#41): the taxi network, live on the demo page (D2, view/). The coordinator, the SDK clients
 // and TaxiBehavior run for real, on the in-memory network or on a PDS (demo_connection.ts): feed
@@ -57,11 +72,16 @@ import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 // the coordinator sees (coordinator_view.ts).
 //
 // Run from the repository root:
-//   npm run demo -- [--network memory|local|<config file>] [--headless] [--log <file>]
+//   npm run demo -- [--network memory|local|<config file>] [--space-notify-url <url>] [--headless]
+//                   [--log <file>]
 // --network: memory (the default) runs everything in this process. local uses the PDS of
 // start_local.ts and the coordinator started with --local; a config file (the deployment's, as
 // main.js --config takes it) uses that PDS and coordinator. On a PDS the demo accounts log in with
 // HIVEMIND_DEMO_PASSWORD, and the protocol log needs the coordinator's password (README).
+// --space-notify-url: on a deployment, the public URL at which its PDS reaches this runner's
+// notification endpoint (DemoConfig.spaceNotifyPort), so the demo's accounts follow their spaces
+// by push (ADR-016); the server's runner gets it from docker-compose.yml. Without it they poll. On
+// the local network they always use push, at localhost.
 // The page requests the rides, one at a time, and changes the zones and the time scale through
 // commands (demo_commands.ts). With --headless the scenario's ride starts at once, and the process
 // ends with it: exit code 0 if the ride completed without anomalies.
@@ -77,8 +97,13 @@ import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 
 const FLEET_FILE = "demo/autonomous_taxi/config/taxi_fleet.json";
 const SCENARIO_FILE = "demo/autonomous_taxi/config/scenario.json";
+// Where the demo at scale puts added taxis and the crowd's riders: each zone's share
+const SPAWN_FILE = "demo/autonomous_taxi/config/spawn_zones.json";
 // What the page shows for a place the address service knows no address near, or did not answer for
 const NO_ADDRESS = "No address found near this point";
+// The demo's size on a server, where the flags are fixed in docker-compose.yml: --taxis and --crowd
+const TAXIS_VARIABLE = "HIVEMIND_DEMO_TAXIS";
+const CROWD_VARIABLE = "HIVEMIND_DEMO_CROWD";
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Start
@@ -86,12 +111,39 @@ const NO_ADDRESS = "No address found near this point";
 
 // Set up the network and the event stream, then run the rides
 async function main(): Promise<void> {
+	if (installNativeCrypto()) {
+		console.log(NATIVE_CRYPTO_NOTE);
+	}
 	const config = DEFAULT_DEMO_CONFIG;
 	const headless = process.argv.includes("--headless");
 	const logFile = argumentAfter("--log") ?? config.protocolLogFile;
 	const network = argumentAfter("--network") ?? "memory";
-	const fleet = readJson<TaxiFleetConfig>(FLEET_FILE);
-	const scenario = readJson<DemoScenario>(SCENARIO_FILE);
+	// The demo's size: taxis (the fleet's own, or as many copies of them) and a crowd of riders
+	// besides the page's (crowd.ts), by flag or else by environment (deploy/demo.env); neither in
+	// a headless run, which plays one ride
+	const taxiCount = headless
+		? undefined
+		: (numberAfter("--taxis") ?? numberFrom(TAXIS_VARIABLE));
+	const crowdRiders = headless
+		? 0
+		: (numberAfter("--crowd") ?? numberFrom(CROWD_VARIABLE) ?? 0);
+	const configured = {
+		fleet: readJson<TaxiFleetConfig>(FLEET_FILE),
+		scenario: readJson<DemoScenario>(SCENARIO_FILE),
+	};
+	const spawn = readJson<SpawnZonesConfig>(SPAWN_FILE);
+	const scaled =
+		taxiCount === undefined
+			? { ...configured, copies: [] }
+			: scaledFleet(
+					configured.fleet,
+					configured.scenario,
+					taxiCount,
+					weightedZones(configured.scenario, spawn.taxis),
+					seededRandom(1),
+				);
+	const { scenario, copies } = scaled;
+	let { fleet } = scaled;
 	const startedAt = Date.now();
 	const { pickup, dropoff } = scenario.rider;
 	// What operators pay: the coordinator's default plan, which the in-memory coordinator and the
@@ -142,7 +194,12 @@ async function main(): Promise<void> {
 	const taxiStatuses = new Map<string, TaxiStatus>();
 	const coordinatorView = new CoordinatorView({
 		zoneOfSpace: (space) => zoneBySpace.get(space),
-		onTask: (task) => stream.send({ type: "coordinatorTask", task }),
+		// The crowd's tasks only count (crowd stats); the page shows its own rider's
+		onTask: (task) => {
+			if (!crowd?.owns(task.taskId)) {
+				stream.send({ type: "coordinatorTask", task });
+			}
+		},
 		// One more assignment on the invoice of the taxi's operator
 		onAssignment: (agent) => {
 			assignments.set(agent, (assignments.get(agent) ?? 0) + 1);
@@ -164,6 +221,8 @@ async function main(): Promise<void> {
 		onTaxiStatus: (did, status) => {
 			taxiStatuses.set(did, status);
 			stream.send({ type: "taxiStatus", did, status });
+			// A rider of the crowd gets in: no longer waiting at the pickup
+			crowd?.noteTaxiStatus(did, status);
 		},
 		// The taxi stops driving a ride that is over; the agent client would not tell it
 		onRideOver: (taskId, agent) =>
@@ -173,7 +232,8 @@ async function main(): Promise<void> {
 	// Every entry of the protocol log goes into the file as it is. On a PDS that ran rides before,
 	// the observer reads every space from the start, so it also reports earlier tasks, in no fixed
 	// order; those stay off the page and out of the count. A task is earlier if its first entry is
-	// a record written before this run started, or comes before this run's first request.
+	// a record written before this run started, or comes before this run's first request (the
+	// page's rider's, or the crowd's start).
 	// Entries without a task (accounts, feeds) describe what the rides run on and count.
 	let requested = false;
 	const seenTasks = new Set<string>();
@@ -213,12 +273,19 @@ async function main(): Promise<void> {
 				wake();
 			}
 		}
+		// The crowd's rides only count; the page follows its own rider's step by step
+		crowd?.observe(entry);
+		if (entry.taskId !== undefined && crowd?.owns(entry.taskId)) {
+			return;
+		}
 		const step = stepOf(entry, stepNames);
 		if (step !== undefined) {
 			show(step);
 		}
 	};
 	const reportError = (error: unknown) => console.error("Demo error:", error);
+	// The crowd of riders, once the taxis run
+	let crowd: Crowd | undefined;
 
 	// The route service the taxis and the rider's app share: one pace for all their requests
 	const routing = routeServiceOf(config.roadRouting, process.env);
@@ -241,9 +308,62 @@ async function main(): Promise<void> {
 			: `Routes: ${routing.service.name}`,
 	);
 
+	// 0. With the page: the stream listens while the runner starts, so the page shows how far it
+	//    is; commands wait until the demo runs (context, below)
+	const totalTaxis = fleet.vehicles.length;
+	let setup = {
+		taxisReady: 0,
+		taxis: totalTaxis,
+		ridersReady: 0,
+		riders: crowdRiders,
+	};
+	let context: CommandContext | undefined;
+	if (!headless) {
+		stream.send({ type: "setup", setup });
+		stream.listen(
+			() => {},
+			async (command) => {
+				if (context === undefined) {
+					throw new Error(
+						`The demo is still starting: ${setup.taxisReady} of ${setup.taxis} taxis are ready`,
+					);
+				}
+				await runCommand(command, context);
+			},
+		);
+		console.log(
+			`Starting: the page shows how far at http://localhost:${config.eventsPort}${config.eventsPath}`,
+		);
+	}
+	const progress = (change: Partial<typeof setup>) => {
+		setup = { ...setup, ...change };
+		if (!headless) {
+			stream.send({ type: "setup", setup });
+		}
+	};
+
+	// The added taxis come in on the roads: each start moved onto the nearest road the route
+	// service finds, drawn again where that road is too far (scaled_fleet.ts)
+	if (router !== undefined && copies.length > 0) {
+		console.log(`Putting ${copies.length} added taxis on the roads`);
+		const zoneCoverages = new Map(
+			scenario.feedOwners.flatMap(({ feeds }) =>
+				feeds.map(({ rkey, declaration }) => [
+					rkey,
+					declaration.coverage as Coverage,
+				]),
+			),
+		);
+		fleet = await startsOnRoads(fleet, copies, router, {
+			maxOffRoadMeters: config.maxOffRoadMeters,
+			coverageOf: (zone) => zoneCoverages.get(zone),
+			random: seededRandom(2),
+		});
+	}
+
 	// 1. The network: the coordinator (here, or its own process on a PDS) with the protocol
 	//    observer, then everyone else
-	const connection = await connect(network, config, {
+	const connection = await connect(network, config, crowdRiders > 0, {
 		onProtocolLog,
 		onError: reportError,
 		onNote: (note) => console.log(note),
@@ -256,9 +376,12 @@ async function main(): Promise<void> {
 			scenario,
 			names as Map<Did, string>,
 			{
-				onMove: (did, position: GeoPoint) =>
-					stream.send({ type: "taxiMoved", did, position }),
-				onCourse: (did, points, onRoads, legEnd) =>
+				onMove: (did, position: GeoPoint) => stream.moveTaxi(did, position),
+				onCourse: (did, points, onRoads, legEnd) => {
+					// Roads for the crowd's rides
+					if (onRoads) {
+						crowd?.noteRoads(points);
+					}
 					stream.send({
 						type: "taxiCourse",
 						did,
@@ -274,9 +397,11 @@ async function main(): Promise<void> {
 											: {}),
 									},
 								}),
-					}),
+					});
+				},
 				onCall: showCall,
 				onError: reportError,
+				onTaxiReady: (ready) => progress({ taxisReady: ready }),
 			},
 			router,
 		);
@@ -293,19 +418,24 @@ async function main(): Promise<void> {
 	const operatorNames = new Map(
 		world.operators.map(({ did, displayName }) => [did, displayName]),
 	);
-	operators = world.operators.map(({ did, displayName, color, status }) => {
+	operators = world.operators.map(({ did, displayName, status }) => {
 		const taxiDids = world.taxis
 			.filter(({ operator }) => operator === did)
 			.map((taxi) => taxi.did);
 		return {
 			did,
 			displayName,
-			color,
 			status,
 			taxiDids,
 			invoice: invoiceOf(taxiDids, assignments, billing),
 		};
 	});
+	// Each taxi in its zone's colour, in its operator's shade there
+	const colorOf = taxiColorOf(
+		world.feeds,
+		world.operators,
+		config.operatorShades,
+	);
 	stream.setScene({
 		zones: world.feeds.map((feed) => zoneOf(feed, world)),
 		operators,
@@ -315,6 +445,7 @@ async function main(): Promise<void> {
 				displayName,
 				operatorDid: operator,
 				operatorName: operatorNames.get(operator) ?? operator,
+				...colorOf({ operator, vehicle }),
 				model: vehicle.model,
 				plate: vehicle.plate,
 				seats: vehicle.seats,
@@ -327,6 +458,43 @@ async function main(): Promise<void> {
 		timeScale: fleet.timeScale,
 		...(routing === undefined ? {} : { routing: routing.service.name }),
 	});
+
+	// The crowd: its riders register, then ask for rides in the public zones until the end
+	if (crowdRiders > 0) {
+		crowd = new Crowd(
+			{
+				riders: crowdRiders,
+				pauseMs: config.crowdPauseMs,
+				zones: weightedZones(scenario, spawn.riders),
+				// With a route service, rides stay near the roads the demo knows
+				...(router === undefined
+					? {}
+					: { roadReachMeters: config.maxOffRoadMeters }),
+			},
+			{
+				onStats: (stats) => stream.send({ type: "crowd", crowd: stats }),
+				// The page draws the riders who wait at their pickups
+				onWaiting: (riders) => stream.send({ type: "crowdRiders", riders }),
+				onError: reportError,
+			},
+			(intervalMs) =>
+				scaledIntervalMs(intervalMs, stream.timeScale, fleet.timeScale),
+		);
+		// The taxis start on roads (the added ones were put there): the first roads the crowd knows
+		crowd.noteRoads(fleet.vehicles.map(({ start }) => start));
+		await crowd.setUp(connection, world.coordinator, (ready) =>
+			progress({ ridersReady: ready }),
+		);
+		// Its rides are this run's: from now on a new task is not an earlier one (isEarlier)
+		requested = true;
+		crowd.start();
+		console.log(`Crowd: ${crowdRiders} riders ask for rides`);
+	}
+	// The demo runs: every page gets the scene
+	if (!headless) {
+		stream.send({ type: "setup" });
+		stream.resendSnapshot();
+	}
 
 	// The address near the rider's pickup or dropoff, for the page: looked up now and whenever
 	// the page moves the place; dropped if the place has moved again meanwhile
@@ -349,26 +517,34 @@ async function main(): Promise<void> {
 		}, reportError);
 	};
 	// 3. The rider's app, which the page or the headless run drives
-	const rider = new RiderApp(world, config, router, {
-		onRequesting: () => {
-			requested = true;
+	const rider = new RiderApp(
+		world,
+		config,
+		router,
+		{
+			onRequesting: () => {
+				requested = true;
+			},
+			onRide: (ride) => stream.send({ type: "ride", ride }),
+			onRefused: (reason) => {
+				console.log(`[rider app] ${reason}`);
+				stream.send({ type: "rideRefused", reason });
+			},
+			onWaiting: (waiting) => {
+				stream.send({
+					type: "riderWaiting",
+					...(waiting === undefined ? {} : { waiting }),
+				});
+			},
+			// Followed like a ride the page requested (context, below)
+			onRetry: (ended) => context?.onRide(ended),
+			onError: (error) =>
+				console.error("[rider app] Waiting for a taxi failed:", error),
 		},
-		onRide: (ride) => stream.send({ type: "ride", ride }),
-		onRefused: (reason) => {
-			console.log(`[rider app] ${reason}`);
-			stream.send({ type: "rideRefused", reason });
-		},
-		onWaiting: (waiting) => {
-			stream.send({
-				type: "riderWaiting",
-				...(waiting === undefined ? {} : { waiting }),
-			});
-		},
-		// Followed like a ride the page requested (context, below)
-		onRetry: (ended) => context.onRide(ended),
-		onError: (error) =>
-			console.error("[rider app] Waiting for a taxi failed:", error),
-	});
+		// Its waits last longer the faster the simulation runs
+		(intervalMs) =>
+			scaledIntervalMs(intervalMs, stream.timeScale, fleet.timeScale),
+	);
 
 	// Where the free taxi nearest to the pickup is, of those a request of the rider could reach:
 	// of an active operator on a feed the rider may post to, and within the distance the taxi
@@ -533,7 +709,7 @@ async function main(): Promise<void> {
 
 	// 4. With the page: rides on its command; changes that wait for the next round, by key
 	const scheduled = new Map<string, ReturnType<typeof setTimeout>>();
-	const context = {
+	context = {
 		world,
 		stream,
 		rider,
@@ -576,10 +752,6 @@ async function main(): Promise<void> {
 			);
 		},
 	};
-	stream.listen(
-		() => {},
-		(command) => runCommand(command, context),
-	);
 	console.log(
 		`Ready: run the demo page (view/) and request rides there, or follow the events with curl -N http://localhost:${config.eventsPort}${config.eventsPath}. Press Ctrl+C to stop.`,
 	);
@@ -597,6 +769,7 @@ function zoneOf(feed: DemoFeed, world: DemoNetwork): Zone {
 	return {
 		uri: feed.uri,
 		displayName: declaration.displayName,
+		color: feed.color,
 		coverage: declaration.coverage as Zone["coverage"],
 		access,
 		ownerName: feed.ownerName,
@@ -627,26 +800,66 @@ function invoiceOf(
 	};
 }
 
-// The network --network names: memory, local, or a deployment's config file
+// The network --network names: memory, local, or a deployment's config file. With a crowd, the
+// protocol log on a PDS leaves out the offer intake (PdsTarget.followOfferIntake)
 async function connect(
 	network: string,
 	config: DemoConfig,
+	crowd: boolean,
 	hooks: ConnectionHooks,
 ): Promise<DemoConnection> {
 	if (network === "memory") {
 		return connectInMemory(config, hooks);
 	}
-	const target = await pdsTargetOf(network);
+	// --demo-pds: on the local network, the demo's accounts on the second local PDS (ADR-019);
+	// a deployment's config names its demo PDS itself (demo.pdsUrl)
+	const target = await pdsTargetOf(network, {
+		demoPds: process.argv.includes("--demo-pds"),
+	});
+	const spaceNotifyUrl = argumentAfter("--space-notify-url");
 	console.log(
-		`On ${target.configs.identity.pdsUrl}, coordinator ${target.configs.identity.accountIdentifier}`,
+		`On ${target.configs.identity.pdsUrl}, coordinator ${target.configs.identity.accountIdentifier}${target.accountsPdsUrl === undefined ? "" : `; the demo's accounts on ${target.accountsPdsUrl}`}`,
 	);
-	return connectToPds(target, config, hooks);
+	return connectToPds(
+		{
+			...target,
+			...(spaceNotifyUrl === undefined ? {} : { spaceNotifyUrl }),
+			followOfferIntake: !crowd,
+		},
+		config,
+		hooks,
+	);
 }
 
 // The value after a command-line flag, if the flag is there
 function argumentAfter(flag: string): string | undefined {
 	const index = process.argv.indexOf(flag);
 	return index === -1 ? undefined : process.argv[index + 1];
+}
+
+// A whole number of at least 0 after a command-line flag, if the flag is there
+function numberAfter(flag: string): number | undefined {
+	return wholeNumber(flag, argumentAfter(flag));
+}
+
+// A whole number of at least 0 in an environment variable, if it is set and not empty
+function numberFrom(variable: string): number | undefined {
+	const value = process.env[variable];
+	return value === "" ? undefined : wholeNumber(variable, value);
+}
+
+function wholeNumber(
+	name: string,
+	value: string | undefined,
+): number | undefined {
+	if (value === undefined) {
+		return undefined;
+	}
+	const number = Number(value);
+	if (value.trim() === "" || !Number.isInteger(number) || number < 0) {
+		throw new Error(`${name} takes a whole number, not ${value}`);
+	}
+	return number;
 }
 
 // Read a JSON file relative to the repository root, where npm run demo runs

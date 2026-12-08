@@ -50,6 +50,7 @@ function zone(uri: string, access: Zone["access"]): Zone {
 	return {
 		uri,
 		displayName: access === "private" ? "Campus" : "Downtown",
+		color: access === "private" ? "#8B5CF6" : "#E5484D",
 		coverage: {
 			$type: "com.hivemind-network.defs#geoCircle",
 			center: LITTLE_ITALY,

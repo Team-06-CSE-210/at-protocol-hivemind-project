@@ -8,7 +8,11 @@ import type { DemoConfig } from "./config/demo_config.js";
 import type {
 	BillingPlan,
 	CoordinatorTask,
+	CrowdRider,
+	CrowdStats,
 	DemoEvent,
+	DemoSetup,
+	GeoPoint,
 	NextTimeScale,
 	Operator,
 	ProtocolStep,
@@ -21,7 +25,9 @@ import type {
 
 // The demo runner's side of the demo page (view/): server-sent events at config.eventsPath, which
 // keep every open page current, and commands the page posts as JSON to config.commandPath. The
-// stream keeps the current state, so a page that connects late starts from a snapshot.
+// stream keeps the current state, so a page that connects late starts from a snapshot. Taxi moves
+// go out together, every config.moveBatchMs, each taxi at its latest position: a large fleet moves
+// many times a second, and one event per move would keep every page redrawing.
 // Used by: run_demo.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -53,6 +59,9 @@ interface DemoState {
 	timeScale: number;
 	nextTimeScale?: NextTimeScale;
 	routing?: string;
+	setup?: DemoSetup;
+	crowd?: CrowdStats;
+	crowdRiders?: CrowdRider[];
 }
 
 // The scene every snapshot starts from, set once the network runs
@@ -77,6 +86,9 @@ export class EventStream {
 	private readonly state: DemoState;
 	private readonly viewers = new Set<ServerResponse>();
 	private server?: Server;
+	// Moves since the last taxisMoved, by taxi, and the timer that sends them
+	private readonly moves = new Map<string, GeoPoint>();
+	private moveTimer?: ReturnType<typeof setTimeout>;
 
 	// Keep the given settings; nothing listens before listen()
 	constructor(
@@ -119,6 +131,28 @@ export class EventStream {
 	// The zone with this feed declaration AT-URI
 	zoneOf(uri: string): Zone | undefined {
 		return this.state.zones.get(uri);
+	}
+
+	// A taxi moved: sent with the others' moves within config.moveBatchMs
+	moveTaxi(did: string, position: GeoPoint): void {
+		this.moves.set(did, position);
+		this.moveTimer ??= setTimeout(() => {
+			this.moveTimer = undefined;
+			const moves = [...this.moves].map(([taxi, at]) => ({
+				did: taxi,
+				position: at,
+			}));
+			this.moves.clear();
+			this.send({ type: "taxisMoved", moves });
+		}, this.config.moveBatchMs);
+	}
+
+	// Every page connected gets the current state again, e.g. once the scene is set
+	resendSnapshot(): void {
+		const snapshot = this.snapshot();
+		for (const viewer of this.viewers) {
+			this.write(viewer, snapshot);
+		}
 	}
 
 	// Set the zones, operators and taxis every snapshot starts from
@@ -172,6 +206,7 @@ export class EventStream {
 
 	// Close every stream and stop listening
 	close(): void {
+		clearTimeout(this.moveTimer);
 		for (const viewer of this.viewers) {
 			viewer.end();
 		}
@@ -197,16 +232,34 @@ export class EventStream {
 					operator.did === event.operator.did ? event.operator : operator,
 				);
 				break;
-			case "taxiMoved":
+			case "taxisMoved":
+				for (const { did, position } of event.moves) {
+					const taxi = state.taxis.get(did);
+					if (taxi !== undefined) {
+						taxi.position = position;
+					}
+				}
+				break;
+			case "setup":
+				if (event.setup === undefined) {
+					delete state.setup;
+				} else {
+					state.setup = event.setup;
+				}
+				break;
+			case "crowd":
+				state.crowd = event.crowd;
+				break;
+			case "crowdRiders":
+				state.crowdRiders = event.riders;
+				break;
 			case "taxiCourse":
 			case "taxiStatus": {
 				const taxi = state.taxis.get(event.did);
 				if (taxi === undefined) {
 					break;
 				}
-				if (event.type === "taxiMoved") {
-					taxi.position = event.position;
-				} else if (event.type === "taxiStatus") {
+				if (event.type === "taxiStatus") {
 					taxi.status = event.status;
 				} else if (event.course === undefined) {
 					delete taxi.course;
@@ -340,6 +393,11 @@ export class EventStream {
 				: { nextTimeScale: state.nextTimeScale }),
 			...(state.routing === undefined ? {} : { routing: state.routing }),
 			limits: this.config.commandLimits,
+			...(state.setup === undefined ? {} : { setup: state.setup }),
+			...(state.crowd === undefined ? {} : { crowd: state.crowd }),
+			...(state.crowdRiders === undefined
+				? {}
+				: { crowdRiders: state.crowdRiders }),
 		};
 	}
 

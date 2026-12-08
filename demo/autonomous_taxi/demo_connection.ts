@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AtpAgent } from "@atproto/api";
-import { type DidDocument, IdResolver, MemoryCache } from "@atproto/identity";
+import { type DidDocument, MemoryCache } from "@atproto/identity";
 import { logInCoordinator } from "../../core/coordinator/authentication/account_session.js";
 import { attestationKeyId } from "../../core/coordinator/authentication/did_document.js";
 import { systemClock } from "../../core/coordinator/library/clock.js";
@@ -9,15 +9,26 @@ import {
 	type CoordinatorConfigs,
 	coordinatorConfigsFromArguments,
 	DEFAULT_COORDINATOR_CONFIGS,
+	firehosesOf,
 	LOCAL_COORDINATOR_CONFIGS,
 	startInMemoryCoordinator,
 } from "../../core/coordinator/main.js";
 import { ProtocolObserver } from "../../core/coordinator/runtime/protocol_observer.js";
 import { createInviteCodes } from "../../core/hivemind_pds/invites.js";
-import { DEFAULT_PDS_CONFIG } from "../../core/hivemind_pds/pds_config.js";
+import {
+	DEFAULT_PDS_CONFIG,
+	LOCAL_DEMO_HANDLE_DOMAIN,
+	LOCAL_DEMO_PDS_PORT,
+} from "../../core/hivemind_pds/pds_config.js";
 import { LocalSimGateway } from "../../core/protocol/communication/in_memory/at_gateway_localsim.js";
 import { AtProtocolNetwork } from "../../core/protocol/communication/in_memory/at_protocol_network.js";
 import { PdsGateway } from "../../core/protocol/communication/network/at_gateway_pds.js";
+import { identityResolverFor } from "../../core/protocol/communication/network/identity_resolver.js";
+import { startSpaceNotificationServer } from "../../core/protocol/communication/network/space_notification_server.js";
+import {
+	SpaceNotificationReceiver,
+	SpaceSync,
+} from "../../core/protocol/communication/network/space_sync.js";
 import type { AtprotoGateway } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import type { AttestationVerifier } from "../../core/protocol/interfaces/internal/attestation.js";
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
@@ -45,9 +56,16 @@ const MEMORY_COORDINATOR: Did = "did:plc:demo-coordinator";
 export const DEMO_PASSWORD_VARIABLE = "HIVEMIND_DEMO_PASSWORD";
 // An invite code for a PDS that requires one, if PDS_ADMIN_PASSWORD is not at hand
 export const DEMO_INVITE_CODE_VARIABLE = "HIVEMIND_DEMO_INVITE_CODE";
+// Uses of an invite code the runner makes with PDS_ADMIN_PASSWORD: the demo's accounts at its
+// default size, and a few more
+const INVITE_CODE_USES = 20;
 
 // The local PDS of start_local.ts serves handles under .test
 const LOCAL_HANDLE_DOMAIN = "test";
+
+// The local PDS runs in dev mode, so it calls back the runner on this machine; {port} is the port
+// the runner's notification endpoint listens on (DemoConfig.spaceNotifyPort)
+const LOCAL_SPACE_NOTIFY_URL = "http://localhost:{port}";
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Connection
@@ -78,8 +96,8 @@ export interface DemoConnection {
 	// Whether a protocol observer runs, so that onProtocolLog sees every step; on a PDS only with
 	// the coordinator's password
 	observing: boolean;
-	// Wait between two looks at a space that refuses for now (a feed space being created, a task
-	// space before the assignment)
+	// Wait between two looks at a space that refuses for now (a feed space being created) or
+	// could not be reached
 	retryMs: number;
 	// The coordinator's assignment rounds (ADR-012): its tasks.assignmentIntervalMs; 0 without
 	// rounds. In memory the demo's own, on a PDS the deployment config's
@@ -189,32 +207,67 @@ export async function connectInMemory(
 export interface PdsTarget {
 	// The coordinator's settings: where its PDS, PLC directory and firehose are, and its account
 	configs: CoordinatorConfigs;
-	// Handles of the demo's accounts end in it: "test" on the local PDS, the PDS's host name
-	// (PDS_HOSTNAME) on a deployed one
+	// Handles of the demo's accounts end in it: "test" on the local PDS ("test2" on the local demo
+	// PDS), the host name of the PDS they live on in a deployment
 	handleDomain: string;
+	// The PDS the demo's accounts live on, if not the coordinator's: a PDS of their own (ADR-019),
+	// locally start_local.ts --demo-pds, in a deployment's config "demo.pdsUrl"
+	accountsPdsUrl?: string;
+	// Where the space host reaches the runner's notification endpoint (DemoConfig.spaceNotifyPort),
+	// so the demo's accounts follow spaces by push (ADR-016); {port} stands for the port it
+	// listens on. Without one they poll every DemoConfig.pdsPollIntervalMs. Not in the deployment's
+	// config: only the runner on the server can be reached (run_demo.ts --space-notify-url)
+	spaceNotifyUrl?: string;
+	// Whether the protocol log reads the offer intake, every answer (the default). With a crowd
+	// the runner leaves it out (ObserverConfig.followOfferIntake): each answer would be read once
+	// more than the coordinator reads it, and the page shows the answers of its own rider only
+	followOfferIntake?: boolean;
 }
 
 export class DemoSetupError extends Error {}
 
-// The target of --network: "local" for start_local.ts, or the path of a deployment's config file,
-// the one the coordinator runs with (main.js --config), whose "demo" section names the handles
-export async function pdsTargetOf(network: string): Promise<PdsTarget> {
+// The target of --network: "local" for start_local.ts (with demoPds, the demo's accounts on its
+// second PDS, start_local.ts --demo-pds), or the path of a deployment's config file, the one the
+// coordinator runs with (main.js --config), whose "demo" section names the handles and, if the
+// demo's accounts live on a PDS of their own, its URL (ADR-019)
+export async function pdsTargetOf(
+	network: string,
+	{ demoPds = false }: { demoPds?: boolean } = {},
+): Promise<PdsTarget> {
 	if (network === "local") {
 		return {
 			configs: LOCAL_COORDINATOR_CONFIGS,
-			handleDomain: LOCAL_HANDLE_DOMAIN,
+			spaceNotifyUrl: LOCAL_SPACE_NOTIFY_URL,
+			...(demoPds
+				? {
+						handleDomain: LOCAL_DEMO_HANDLE_DOMAIN,
+						accountsPdsUrl: `http://localhost:${LOCAL_DEMO_PDS_PORT}`,
+					}
+				: { handleDomain: LOCAL_HANDLE_DOMAIN }),
 		};
 	}
 	const configs = await coordinatorConfigsFromArguments(["--config", network]);
 	const { demo } = JSON.parse(await readFile(network, "utf8")) as {
-		demo?: { handleDomain?: unknown };
+		demo?: { handleDomain?: unknown; pdsUrl?: unknown };
 	};
 	if (typeof demo?.handleDomain !== "string" || demo.handleDomain === "") {
 		throw new DemoSetupError(
 			`${network}: "demo.handleDomain" must name the domain of the demo accounts' handles`,
 		);
 	}
-	return { configs, handleDomain: demo.handleDomain };
+	if (
+		demo.pdsUrl !== undefined &&
+		(typeof demo.pdsUrl !== "string" || !URL.canParse(demo.pdsUrl))
+	) {
+		throw new DemoSetupError(
+			`${network}: "demo.pdsUrl", if set, must be the URL of the PDS the demo's accounts live on`,
+		);
+	}
+	return {
+		configs,
+		handleDomain: demo.handleDomain,
+		...(demo.pdsUrl === undefined ? {} : { accountsPdsUrl: demo.pdsUrl }),
+	};
 }
 
 // The participants log in to accounts on the PDS; the coordinator runs elsewhere. With the
@@ -227,10 +280,25 @@ export async function connectToPds(
 	environment: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<DemoConnection> {
 	const { identity, runtime, observer: observerConfig } = target.configs;
-	const didResolver = new IdResolver({
-		plcUrl: identity.plcUrl,
-		didCache: new MemoryCache(),
-	});
+	const didResolver = identityResolverFor(identity.plcUrl, new MemoryCache());
+	// Where the demo's accounts live, and every firehose with records the protocol log needs: the
+	// coordinator's, which name the accounts' PDS if it has one of its own (ADR-019); else, as
+	// locally with --demo-pds, that PDS's own
+	const accountsPdsUrl = target.accountsPdsUrl ?? identity.pdsUrl;
+	const firehoses =
+		target.accountsPdsUrl === undefined ||
+		(runtime.moreFirehoseUrls ?? []).length > 0
+			? firehosesOf(runtime)
+			: [...firehosesOf(runtime), firehoseUrlOf(target.accountsPdsUrl)];
+
+	// 0. Push (ADR-016): one SpaceSync for every account of the runner, so each change of a space
+	//    is read once however many of them follow it; the PDS calls the notification endpoint.
+	//    Without a URL for it, every account polls every space it follows
+	const following = await followSpacesBy(target, config, hooks);
+	const spaceAccess = {
+		...(following.sync === undefined ? {} : { sync: following.sync }),
+		pollIntervalMs: config.pdsPollIntervalMs,
+	};
 
 	// 1. The coordinator, from its handle; its own process must be running
 	const coordinator = await coordinatorDidOf(identity.pdsUrl, identity);
@@ -239,7 +307,7 @@ export async function connectToPds(
 	const password = environment[DEMO_PASSWORD_VARIABLE];
 	if (password === undefined || password === "") {
 		throw new DemoSetupError(
-			`Set ${DEMO_PASSWORD_VARIABLE} (e.g. in .env): the password of the demo's accounts on ${identity.pdsUrl}`,
+			`Set ${DEMO_PASSWORD_VARIABLE} (e.g. in .env): the password of the demo's accounts on ${accountsPdsUrl}`,
 		);
 	}
 
@@ -255,8 +323,8 @@ export async function connectToPds(
 				gateway: new PdsGateway({
 					agent,
 					didResolver,
-					firehoseService: runtime.firehoseUrl,
-					pollIntervalMs: config.pdsPollIntervalMs,
+					firehoseService: firehoses,
+					...spaceAccess,
 					onError: hooks.onError,
 				}),
 				coordinator,
@@ -268,6 +336,7 @@ export async function connectToPds(
 				...observerConfig,
 				includeRecords: true,
 				spaceRetryMs: config.networkRetryMs,
+				followOfferIntake: target.followOfferIntake ?? true,
 			},
 		);
 		await observer.start();
@@ -277,24 +346,38 @@ export async function connectToPds(
 		);
 	}
 
-	// 4. Accounts: logged in, or created with an invite code if the PDS wants one
-	let inviteCode: Promise<string | undefined> | undefined;
+	// 4. Accounts: logged in, or created with an invite code if the PDS wants one. A code made
+	//    here has INVITE_CODE_USES uses; a large demo (--taxis, --crowd) gets the next once they
+	//    are spent. Counted before the call, so accounts set up at once share a code correctly
+	let invite:
+		| { code: Promise<string | undefined>; usesLeft: number }
+		| undefined;
+	const inviteCode = () => {
+		if (invite === undefined || invite.usesLeft === 0) {
+			invite = {
+				code: inviteCodeFor(accountsPdsUrl, environment),
+				usesLeft: INVITE_CODE_USES,
+			};
+		}
+		invite.usesLeft--;
+		return invite.code;
+	};
 	const participant = async (name: string): Promise<Participant> => {
 		const handle = `${name}.${target.handleDomain}`;
-		const agent = new AtpAgent({ service: identity.pdsUrl });
+		const agent = new AtpAgent({ service: accountsPdsUrl });
 		try {
 			await agent.login({ identifier: handle, password });
 		} catch (error) {
 			if (!isUnknownAccount(error)) {
 				throw error;
 			}
-			inviteCode ??= inviteCodeFor(identity.pdsUrl, environment);
+			const code = inviteCode();
 			try {
 				await agent.createAccount({
 					handle,
 					email: `${name}@example.com`,
 					password,
-					inviteCode: await inviteCode,
+					inviteCode: await code,
 				});
 			} catch (createError) {
 				throw new DemoSetupError(
@@ -307,7 +390,7 @@ export async function connectToPds(
 			gateway: new PdsGateway({
 				agent,
 				didResolver,
-				pollIntervalMs: config.pdsPollIntervalMs,
+				...spaceAccess,
 				onError: hooks.onError,
 			}),
 		};
@@ -354,6 +437,39 @@ export async function connectToPds(
 		},
 		stop: async () => {
 			observer?.stop();
+			await following.stop();
+		},
+	};
+}
+
+// The runner's SpaceSync and the endpoint the PDS calls it at, if the target names a URL for it
+async function followSpacesBy(
+	target: PdsTarget,
+	config: DemoConfig,
+	hooks: ConnectionHooks,
+): Promise<{ sync?: SpaceSync; stop(): Promise<void> }> {
+	if (target.spaceNotifyUrl === undefined) {
+		hooks.onNote?.(
+			`No --space-notify-url: the demo's accounts poll their spaces every ${config.pdsPollIntervalMs} ms`,
+		);
+		return { stop: async () => {} };
+	}
+	const notifications = new SpaceNotificationReceiver();
+	const server = await startSpaceNotificationServer(
+		notifications,
+		config.spaceNotifyPort,
+	);
+	const sync = new SpaceSync({
+		endpoint: target.spaceNotifyUrl.replace("{port}", String(server.port)),
+		notifications,
+		resyncIntervalMs: config.spaceResyncIntervalMs,
+		onError: hooks.onError,
+	});
+	return {
+		sync,
+		stop: async () => {
+			sync.stop();
+			await server.close();
 		},
 	};
 }
@@ -418,11 +534,11 @@ async function inviteCodeFor(
 	) {
 		return undefined;
 	}
-	// One code for all demo accounts: the fleet, the zone owner, the operator and the rider
+	// One code for the next INVITE_CODE_USES demo accounts
 	const [code] = await createInviteCodes(
 		pdsUrl,
 		DEFAULT_PDS_CONFIG,
-		{ codeCount: 1, useCount: 20 },
+		{ codeCount: 1, useCount: INVITE_CODE_USES },
 		environment,
 	);
 	return code;
@@ -430,4 +546,11 @@ async function inviteCodeFor(
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+// The firehose of a PDS: its subscribeRepos endpoint, over ws:// or wss://
+function firehoseUrlOf(pdsUrl: string): string {
+	const url = new URL(pdsUrl);
+	url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+	return url.origin;
 }

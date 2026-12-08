@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { P256Keypair } from "@atproto/crypto";
-import { IdResolver } from "@atproto/identity";
+import { MemoryCache } from "@atproto/identity";
 import { WeightedRanking } from "../../services/matching_service/weighted_ranking.js";
 import { CoverageRouting } from "../../services/routing_service/coverage_routing.js";
 import {
@@ -15,9 +15,18 @@ import {
 } from "../protocol/communication/in_memory/at_gateway_localsim.js";
 import type { AtProtocolNetwork } from "../protocol/communication/in_memory/at_protocol_network.js";
 import {
+	installNativeCrypto,
+	NATIVE_CRYPTO_NOTE,
+} from "../protocol/communication/native_crypto.js";
+import {
 	PdsGateway,
 	PdsSpaceAuthority,
 } from "../protocol/communication/network/at_gateway_pds.js";
+import { identityResolverFor } from "../protocol/communication/network/identity_resolver.js";
+import {
+	SpaceNotificationReceiver,
+	SpaceSync,
+} from "../protocol/communication/network/space_sync.js";
 import type {
 	AtprotoGateway,
 	SpaceAuthority,
@@ -29,7 +38,10 @@ import type { MatchingEngine } from "../protocol/interfaces/internal/matching_en
 import type { ProtocolLogEntry } from "../protocol/interfaces/internal/protocol_log.js";
 import type { RequestRouter } from "../protocol/interfaces/internal/request_router.js";
 import type { SpaceService } from "../protocol/interfaces/internal/space_service.js";
-import type { CoordinatorStores } from "../protocol/interfaces/internal/stores.js";
+import type {
+	CoordinatorStores,
+	RevisionStore,
+} from "../protocol/interfaces/internal/stores.js";
 import type { Did } from "../protocol/interfaces/internal/types.js";
 import {
 	ATTESTATION_KEY_FRAGMENT,
@@ -159,7 +171,12 @@ const OPTIONAL_SETTINGS: Readonly<
 	Record<string, Readonly<Record<string, string>>>
 > = {
 	observer: { logFile: "string" },
-	tasks: { refinementBudgetsPerMinute: "object" },
+	runtime: { spaceNotifyUrl: "string", moreFirehoseUrls: "object" },
+	tasks: {
+		refinementBudgetsPerMinute: "object",
+		candidatesPerTaskType: "object",
+		candidateBudgetsPerMinute: "object",
+	},
 };
 
 // Settings whose values need more than the right type: what is wrong with a value, if anything
@@ -169,6 +186,24 @@ const VALUE_CHECKS: Readonly<
 		Readonly<Record<string, (value: unknown) => string | undefined>>
 	>
 > = {
+	runtime: {
+		followSpaces: (value) =>
+			value === "push" || value === "poll"
+				? undefined
+				: 'must be "push" or "poll"',
+		spaceNotifyUrl: (value) =>
+			URL.canParse(value as string) ? undefined : "must be a URL",
+		moreFirehoseUrls: (value) =>
+			Array.isArray(value) &&
+			value.every(
+				(url) =>
+					typeof url === "string" &&
+					URL.canParse(url) &&
+					/^wss?:$/.test(new URL(url).protocol),
+			)
+				? undefined
+				: "must list ws:// or wss:// URLs",
+	},
 	tasks: {
 		// Budgets per task type NSID (TasksConfig.refinementBudgetsPerMinute)
 		refinementBudgetsPerMinute: (value) =>
@@ -179,8 +214,41 @@ const VALUE_CHECKS: Readonly<
 			)
 				? undefined
 				: "must map task type NSIDs to budgets of 0 or more",
+		// Pre-filtered dispatch (ADR-017)
+		candidatesPerTaskType: (value) =>
+			!Array.isArray(value) &&
+			Object.values(value as object).every(
+				(count) => Number.isInteger(count) && (count as number) >= 1,
+			)
+				? undefined
+				: "must map task type NSIDs to whole numbers of 1 or more",
+		candidateBudgetsPerMinute: (value) =>
+			!Array.isArray(value) &&
+			Object.values(value as object).every(
+				(budget) =>
+					typeof budget === "number" && Number.isFinite(budget) && budget >= 0,
+			)
+				? undefined
+				: "must map task type NSIDs to budgets of 0 or more",
+		candidatesPerTask: wholeNumberFrom(1),
+		minCandidatesPerTask: wholeNumberFrom(1),
+		searchBatches: wholeNumberFrom(1),
+		searchGrowthFactor: (value) =>
+			(value as number) >= 1 ? undefined : "must be 1 or more",
+		minAnswerWindowRounds: (value) =>
+			(value as number) >= 1 ? undefined : "must be 1 or more",
 	},
 };
+
+// A value check: a whole number of at least `minimum`
+function wholeNumberFrom(
+	minimum: number,
+): (value: unknown) => string | undefined {
+	return (value) =>
+		Number.isInteger(value) && (value as number) >= minimum
+			? undefined
+			: `must be a whole number of ${minimum} or more`;
+}
 
 // Names the protocol fixes for every coordinator (ADR-006): clients derive them from the DID, so
 // a file may not change them
@@ -481,68 +549,99 @@ export async function startNetworkCoordinator(
 
 	// 2. The attestation key, and the DID document that must publish it with the coordinator
 	// service: without them agents cannot verify assignments, and PDSes deny every write to the
-	// managed spaces (their checkUserAccess call has nowhere to go)
+	// managed spaces (their checkAccess call has nowhere to go)
 	const signer = await P256AttestationSigner.fromPrivateKeyHex(
 		attestationKeyHex,
 		attestationKeyId(coordinator, identity),
 	);
-	const didResolver = new IdResolver({ plcUrl: identity.plcUrl });
+	// DID documents are cached (an hour, then refreshed in the background): the PDS's checkAccess
+	// calls are signed as the coordinator, and each verification resolves its key; without a cache
+	// that is a request to the PLC directory per call. A failed verification refreshes the key
+	const didResolver = identityResolverFor(identity.plcUrl, new MemoryCache());
 	const published = await didResolver.did.resolve(coordinator, true);
 	const problems = identityProblems(published, identity, signer.publicDidKey());
 	if (problems.length > 0) {
 		throw new UnpublishedIdentityError(coordinator, problems);
 	}
 
-	// 3. Storage and network access
+	// 3. Storage and network access. Pushed space changes reach the XRPC server, which therefore
+	//    listens before the coordinator follows any space; its API is attached once it runs
 	const stores = openSqliteStores(data, coordinator);
+	const notifications = new SpaceNotificationReceiver();
+	const syncFor = (revisionStore?: RevisionStore): SpaceSync | undefined =>
+		runtime.followSpaces === "push"
+			? new SpaceSync({
+					endpoint: runtime.spaceNotifyUrl ?? identity.serviceUrl,
+					notifications,
+					...(revisionStore === undefined ? {} : { revisionStore }),
+					resyncIntervalMs: runtime.spaceResyncIntervalMs,
+					onError: (error) => console.error(error),
+				})
+			: undefined;
+	const sync = syncFor(stores.revisions);
 	const gateway = new PdsGateway({
 		agent,
 		didResolver,
-		firehoseService: runtime.firehoseUrl,
+		firehoseService: firehosesOf(runtime),
 		revisionStore: stores.revisions,
+		...(sync === undefined ? {} : { sync }),
 		pollIntervalMs: runtime.spacePollIntervalMs,
 		onError: (error) => console.error(error),
 	});
 	const authority = new PdsSpaceAuthority(agent);
-
-	// 4. The services, the coordinator and its XRPC server
-	const services = await selectServices({ coordinator, gateway, authority });
-	const running = await startCoordinator(
-		{ coordinator, gateway, stores, services, signer, clock: systemClock },
-		configs,
-	);
-	// A server that cannot listen (port in use) stops what already runs
 	let server: RunningXrpcServer;
 	try {
 		server = await startXrpcServer({
-			api: running.api,
 			coordinator,
 			serviceFragment: identity.serviceFragment,
 			resolveSigningKey: (did, forceRefresh) =>
 				didResolver.did.resolveAtprotoKey(did, forceRefresh),
 			clock: systemClock,
 			port: runtime.xrpcPort,
+			spaceNotifications: notifications,
 		});
 	} catch (error) {
-		await running.stop();
+		sync?.stop();
 		stores.close();
 		throw error;
 	}
-	console.log(`Coordinator ${coordinator} listening on port ${server.port}`);
 
-	// 5. The protocol log, if configured: the observer gets a gateway without a revision store,
-	//    so it reads every space from the start, and the feeds the index knows already
+	// 4. The services and the coordinator; a coordinator that cannot start stops the server
+	const services = await selectServices({ coordinator, gateway, authority });
+	let running: RunningCoordinator;
+	try {
+		running = await startCoordinator(
+			{ coordinator, gateway, stores, services, signer, clock: systemClock },
+			configs,
+		);
+	} catch (error) {
+		sync?.stop();
+		await server.close();
+		stores.close();
+		throw error;
+	}
+	server.attach(running.api);
+	console.log(
+		`Coordinator ${coordinator} listening on port ${server.port}; spaces followed by ${runtime.followSpaces}`,
+	);
+
+	// 5. The protocol log, if configured: the observer gets a gateway (and with push, a sync)
+	//    without a revision store, so it reads every space from the start, and the feeds the index
+	//    knows already
 	const { logFile } = configs.observer;
 	let observer: ProtocolObserver | undefined;
+	let observerSync: SpaceSync | undefined;
 	let protocolLog: ReturnType<typeof openProtocolLogFile> | undefined;
 	if (logFile !== undefined) {
 		protocolLog = openProtocolLogFile(logFile);
+		observerSync = syncFor();
 		observer = new ProtocolObserver(
 			{
 				gateway: new PdsGateway({
 					agent,
 					didResolver,
-					firehoseService: runtime.firehoseUrl,
+					firehoseService: firehosesOf(runtime),
+					...(observerSync === undefined ? {} : { sync: observerSync }),
 					pollIntervalMs: runtime.spacePollIntervalMs,
 					onError: (error) => console.error(error),
 				}),
@@ -563,6 +662,8 @@ export async function startNetworkCoordinator(
 		// Every part is stopped even if one fails; the failures are reported together afterwards
 		stop: async () => {
 			observer?.stop();
+			observerSync?.stop();
+			sync?.stop();
 			const failures: unknown[] = [];
 			for (const stopPart of [
 				async () => protocolLog?.close(),
@@ -615,7 +716,7 @@ export interface InMemoryCoordinatorOptions {
 }
 
 // Start a coordinator on the in-memory network with the services main() uses, memory stores and a
-// fresh attestation key, and answer its calls (register, checkUserAccess) on that network.
+// fresh attestation key, and answer its calls (register, checkAccess) on that network.
 // For the demo and tests: nothing is kept, and the key is published nowhere, since the in-memory
 // network resolves no DID documents. All participants must use the same network object.
 export async function startInMemoryCoordinator(
@@ -677,11 +778,20 @@ export async function startInMemoryCoordinator(
 	};
 }
 
+// Every firehose the public-record index follows: the relay's (or the PDS's), and those of further
+// PDSes no relay gathers (RuntimeConfig.moreFirehoseUrls)
+export function firehosesOf(runtime: RuntimeConfig): string[] {
+	return [runtime.firehoseUrl, ...(runtime.moreFirehoseUrls ?? [])];
+}
+
 // Runs when started directly: node dist/core/coordinator/main.js
 if (
 	process.argv[1] !== undefined &&
 	import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
+	if (installNativeCrypto()) {
+		console.log(NATIVE_CRYPTO_NOTE);
+	}
 	coordinatorConfigsFromArguments(process.argv.slice(2))
 		.then(main)
 		.catch((error) => {

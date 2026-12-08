@@ -29,6 +29,11 @@
             "maximum": 600000,
             "description": "Longest the requester will wait for offers. Caps the answer window of the matched feeds."
           },
+          "widestSearch": {
+            "type": "boolean",
+            "default": false,
+            "description": "Start at the widest search, the last batch's number of agents (coordinator.taskState#search), e.g. when the requester keeps a request that the widest search found no agent for."
+          },
           "createdAt": { "type": "string", "format": "datetime" }
         }
       }

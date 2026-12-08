@@ -86,7 +86,7 @@ export async function submitRequest(
 	options: SubmitRequestOptions = {},
 ): Promise<SubmittedRequest> {
 	const { gateway, coordinator, now = () => new Date() } = dependencies;
-	const { selectionMode, maxWaitMs } = options;
+	const { selectionMode, maxWaitMs, widestSearch } = options;
 
 	// Match the SDK's two selection modes; the lexicon's knownValues are open to future values
 	if (
@@ -106,6 +106,7 @@ export async function submitRequest(
 		payload,
 		...(selectionMode === undefined ? {} : { selectionMode }),
 		...(maxWaitMs === undefined ? {} : { maxWaitMs }),
+		...(widestSearch === true ? { widestSearch } : {}),
 		createdAt: l.toDatetimeString(now()),
 	});
 	const taskTypeModule = moduleForPayload(request.payload);
@@ -220,9 +221,10 @@ export class RequesterTask implements TaskHandle {
 	}
 
 	// Follow the task space, retrying while it refuses the requester. The intake write can finish
-	// before the coordinator has created the task space and added the requester, so a refusal is
-	// expected at first; any other failure rejects ready.
+	// before the coordinator has created the task space and added the requester, so the first try
+	// waits a little and a refusal is expected at first; any other failure rejects ready.
 	private async startWatching(): Promise<void> {
+		await this.waitToRetry(this.config.firstTryDelayMs);
 		let delayMs = this.config.firstRetryDelayMs;
 		while (!this.closed) {
 			try {
@@ -246,18 +248,26 @@ export class RequesterTask implements TaskHandle {
 					throw error;
 				}
 
-				// Wait with a doubling delay; close() cuts the wait short
-				await new Promise<void>((resolve) => {
-					const timer = setTimeout(resolve, delayMs);
-					this.wakeRetry = () => {
-						clearTimeout(timer);
-						resolve();
-					};
-				});
-				this.wakeRetry = undefined;
+				// Wait with a doubling delay
+				await this.waitToRetry(delayMs);
 				delayMs = Math.min(delayMs * 2, this.config.maxRetryDelayMs);
 			}
 		}
+	}
+
+	// Wait before a try; close() cuts the wait short
+	private async waitToRetry(delayMs: number): Promise<void> {
+		if (this.closed || delayMs <= 0) {
+			return;
+		}
+		await new Promise<void>((resolve) => {
+			const timer = setTimeout(resolve, delayMs);
+			this.wakeRetry = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+		});
+		this.wakeRetry = undefined;
 	}
 
 	// * * * * * * * * * * * * * * * * * *

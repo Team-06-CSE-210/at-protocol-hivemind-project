@@ -15,8 +15,8 @@ export type AtUri = l.AtUriString;
 export type Nsid = l.NsidString;
 export type Datetime = l.DatetimeString;
 export type TaskId = hivemind.defs.TaskId;
-/** Space address: at://{authority DID}/space/{space type NSID}/{space key}. */
-export type SpaceRef = `at://${string}/space/${string}/${string}`;
+/** Space address: at:space/{authority DID}/{space type NSID}/{space key} (Spaces beta). */
+export type SpaceRef = `at:space/${string}/${string}/${string}`;
 /** Any record or payload, identified by its $type. Payload slots in the general records have this type. */
 export type TypedObject = l.Unknown$TypedObject;
 
@@ -33,6 +33,7 @@ export type RequesterSelection = hivemind.requester.selection.Main;
 export type AgentProfile = hivemind.agent.profile.Main;
 export type AgentOffer = hivemind.agent.offer.Main;
 export type AgentSnapshot = hivemind.agent.offer.AgentSnapshot;
+export type AgentStatus = hivemind.agent.status.Main;
 export type AgentProgress = hivemind.agent.progress.Main;
 export type Dispatch = hivemind.coordinator.dispatch.Main;
 export type TaskState = hivemind.coordinator.taskState.Main;

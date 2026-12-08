@@ -42,7 +42,7 @@ import {
 // which as the space authority may read every space, and reports it as a protocol log
 // (interfaces/internal/protocol_log.ts): every record, when each task reached its next step, and
 // records that break a rule of task_lifecycle.md. It only reads; the coordinator does not depend
-// on it. Calls (register, checkUserAccess) are not records, so it does not see them.
+// on it. Calls (register, checkAccess) are not records, so it does not see them.
 // Used by: main.ts (log file, when ObserverConfig.logFile is set), startInMemoryCoordinator (demo)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -57,6 +57,7 @@ const DISPATCH = hivemind.coordinator.dispatch.$nsid;
 const TASK_STATE = hivemind.coordinator.taskState.$nsid;
 const ASSIGNMENT = hivemind.coordinator.assignment.$nsid;
 const PROGRESS = hivemind.agent.progress.$nsid;
+const STATUS = hivemind.agent.status.$nsid;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Observer
@@ -99,6 +100,11 @@ interface ObservedTask {
 	assignedAgent?: Did;
 	openDispatches: Set<SpaceRef>;
 	milestones: Set<TaskMilestone>;
+	// The winner a dispatch named when it closed (ADR-018)
+	namedWinner?: Did;
+	// Whether the dispatches are checked to be gone: once the task left collecting and, in choose
+	// mode, awaitingSelection (ADR-016)
+	dispatchCheckArmed?: boolean;
 	stopWatch?: () => void;
 }
 
@@ -120,8 +126,8 @@ export class ProtocolObserver {
 		this.onError = dependencies.onError ?? ((error) => console.error(error));
 	}
 
-	// Follow the public records, both intakes and the given feeds; task spaces and new feeds follow
-	// as their requests and declarations arrive
+	// Follow the public records, both intakes (the offer intake unless followOfferIntake is false)
+	// and the given feeds; task spaces and new feeds follow as their requests and declarations arrive
 	async start(): Promise<void> {
 		const { gateway, coordinator, feeds = [] } = this.dependencies;
 		this.stopWatches.add(
@@ -130,7 +136,9 @@ export class ProtocolObserver {
 			),
 		);
 		await this.follow(requestIntakeSpaceRef(coordinator));
-		await this.follow(offerIntakeSpaceRef(coordinator));
+		if (this.config.followOfferIntake !== false) {
+			await this.follow(offerIntakeSpaceRef(coordinator));
+		}
 		for (const feed of feeds) {
 			await this.follow(await feedSpaceRef(coordinator, feed));
 		}
@@ -241,9 +249,11 @@ export class ProtocolObserver {
 	// Records
 	// * * * * * * * * * * * * * * * * * *
 
-	// Log a change, check it against the rules, and update what is known about its task
+	// Log a change, check it against the rules, and update what is known about its task. Agent
+	// statuses are left out: every agent replaces its own at a fixed interval, they belong to no
+	// task, and the log would be mostly them (ADR-017)
 	private receive(change: RecordChange): void {
-		if (this.stopped) {
+		if (this.stopped || change.collection === STATUS) {
 			return;
 		}
 		const { action, author, collection, rkey, record, space } = change;
@@ -361,11 +371,19 @@ export class ProtocolObserver {
 		).catch(this.onError);
 	}
 
-	// A call for offers in a feed space: open until deleted. The coordinator creates the task
-	// space before it dispatches, so a task space still refused can be followed now.
+	// A call for offers in a feed space: open until deleted, or closed by naming the agent the task
+	// was assigned to (ADR-018), who must be the one the signed assignment names. The coordinator
+	// creates the task space before it dispatches, so a task space still refused can be followed now.
 	private dispatch(task: ObservedTask, space: SpaceRef, record: unknown): void {
 		const dispatch = hivemind.coordinator.dispatch.main.parse(record);
 		this.retryNow(taskSpaceRef(this.dependencies.coordinator, task.taskId));
+		if (dispatch.assignedAgent !== undefined) {
+			task.openDispatches.delete(space);
+			task.namedWinner = dispatch.assignedAgent;
+			this.checkWinner(task);
+			this.milestone(task, "dispatched");
+			return;
+		}
 		task.openDispatches.add(space);
 		task.respondBy = Date.parse(dispatch.respondBy);
 		if (dispatch.refine !== undefined) {
@@ -427,7 +445,8 @@ export class ProtocolObserver {
 		}
 		task.assignedAgent ??= state.assignedAgent;
 
-		// Leaving collecting: the coordinator closes the dispatches when it publishes the phase
+		// Leaving collecting; the coordinator closes the dispatches when it publishes the phase, or
+		// in choose mode once the requester selected
 		if (state.phase !== "collecting") {
 			this.collectionEnded(task, state.phase);
 		}
@@ -448,11 +467,29 @@ export class ProtocolObserver {
 		}
 	}
 
+	// A dispatch closed by naming a winner names the agent of the signed assignment. The two come
+	// through different spaces, so the check waits until both are seen
+	private checkWinner(task: ObservedTask): void {
+		const { namedWinner, assignedAgent } = task;
+		if (
+			namedWinner !== undefined &&
+			assignedAgent !== undefined &&
+			namedWinner !== assignedAgent
+		) {
+			this.anomaly(
+				"wrongWinner",
+				`a dispatch names ${namedWinner} as the winner, the assignment ${assignedAgent}`,
+				{ taskId: task.taskId },
+			);
+		}
+	}
+
 	// The signed assignment names the winner, who may hold no other active task (ADR-008). It is
 	// written before the assigned phase, so in auto mode it is the first sign that collection ended.
 	private assignment(task: ObservedTask, record: unknown): void {
 		const { agent } = hivemind.coordinator.assignment.main.parse(record);
 		task.assignedAgent = agent;
+		this.checkWinner(task);
 		this.collectionEnded(task, "assigned");
 		this.milestone(task, "assigned");
 		if (task.endPhase !== undefined) {
@@ -476,17 +513,21 @@ export class ProtocolObserver {
 		}
 	}
 
-	// The task stopped collecting: once, a step, and its dispatches must be gone after the grace period
+	// The task stopped collecting: once, a step. Its dispatches must be gone after the grace period,
+	// except while the requester selects
 	private collectionEnded(task: ObservedTask, phase: string): void {
-		if (task.milestones.has("collected")) {
+		if (!task.milestones.has("collected")) {
+			this.milestone(task, "collected", phase);
+		}
+		if (phase === "awaitingSelection" || task.dispatchCheckArmed) {
 			return;
 		}
-		this.milestone(task, "collected", phase);
+		task.dispatchCheckArmed = true;
 		this.after(this.config.crossSpaceGraceMs, () => {
 			if (task.openDispatches.size > 0) {
 				this.anomaly(
 					"dispatchLeftOpen",
-					`${task.openDispatches.size} dispatch(es) still open ${this.config.crossSpaceGraceMs} ms after the task left collecting`,
+					`${task.openDispatches.size} dispatch(es) still open ${this.config.crossSpaceGraceMs} ms after the task was ${phase}`,
 					{ taskId: task.taskId },
 				);
 			}

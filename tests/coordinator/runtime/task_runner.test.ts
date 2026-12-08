@@ -292,8 +292,10 @@ describe("task runner: auto mode", () => {
 		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 120)));
 		await settle(harness);
 
-		// 3. The faster pickup wins; the dispatch is closed and the assignment counted
+		// 3. The faster pickup wins; the dispatch is closed after the winner joined the task space
+		//    (ADR-016), by naming it (ADR-018), and the assignment counted
 		assert.equal(spaces.phaseOf(taskId), "assigned");
+		assert.equal(spaces.dispatchOpenAtAssign.get(taskId), true);
 		assert.equal(spaces.lastState(taskId)?.assignedAgent, TAXI_TWO);
 		const assignment = spaces.assignments.get(taskId);
 		assert.equal(assignment?.agent, TAXI_TWO);
@@ -302,11 +304,45 @@ describe("task runner: auto mode", () => {
 			assignment?.attestation.signature,
 			new Uint8Array([1, 2, 3]),
 		);
-		assert.equal(spaces.dispatches.size, 0);
+		assert.equal(spaces.hasOpenDispatch(taskId), false);
+		assert.deepEqual(spaces.winnersNamed(taskId), [TAXI_TWO]);
 		assert.equal(
 			await stores.billing.countAssignments(TAXI_TWO, monthOf(START)),
 			1,
 		);
+	});
+
+	test("each state change makes only the writes it adds: the task space and the assignment once", async () => {
+		const harness = await seededHarness();
+		const { spaces } = harness;
+		const taskId = taskIdFor("writesonce");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await settle(harness);
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 300)));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 120)));
+		await settle(harness);
+		// The winner reports progress on the way, then the end
+		for (const [rkey, status] of [
+			["p1", "enRoute"],
+			["p2", "completed"],
+		]) {
+			spaces.pushTaskSpace(
+				taskId,
+				created(TAXI_TWO, rkey, {
+					$type: "com.hivemind-network.agent.progress",
+					status,
+					createdAt: "2026-11-19T12:10:00.000Z",
+				}),
+			);
+			await settle(harness);
+		}
+
+		assert.equal(spaces.phaseOf(taskId), "completed");
+		assert.equal(spaces.calls.get("createTaskSpace"), 1);
+		assert.equal(spaces.calls.get("assign"), 1);
+		// Written while collecting, then once more naming the winner; deleted once it ended
+		assert.deepEqual(spaces.closedDispatches, [`${DOWNTOWN_FEED} ${taskId}`]);
+		assert.equal(spaces.hasOpenDispatch(taskId), false);
 	});
 
 	test("without a covering feed the task ends in noCoverage", async () => {
@@ -477,7 +513,8 @@ describe("task runner: auto mode", () => {
 		harness.spaces.pushOffer(created(TAXI_TWO, "d1", decline(taskId)));
 		await settle(harness);
 
-		// Taxi one's offer is stored; hold the read of who else must answer until it is deleted
+		// Taxi one's offer is stored; hold the runner right after, before it checks whether everyone
+		// asked has answered, until the offer is deleted
 		let release = () => {};
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
@@ -486,16 +523,16 @@ describe("task runner: auto mode", () => {
 		const held = new Promise<void>((resolve) => {
 			reached = resolve;
 		});
-		const { publicIndex } = harness.stores;
-		const listAgentsServing = publicIndex.listAgentsServing.bind(publicIndex);
+		const { tasks } = harness.stores;
+		const put = tasks.put.bind(tasks);
 		let holding = true;
-		publicIndex.listAgentsServing = async (uri) => {
-			if (holding) {
+		tasks.put = async (task) => {
+			await put(task);
+			if (holding && task.offers.some(({ agent }) => agent === TAXI_ONE)) {
 				holding = false;
 				reached();
 				await gate;
 			}
-			return listAgentsServing(uri);
 		};
 		harness.spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
 		await held;
@@ -608,6 +645,28 @@ describe("task runner: choose mode", () => {
 		await advance(harness, DEFAULT_TASKS_CONFIG.selectionWindowMs);
 		assert.equal(harness.spaces.phaseOf(taskId), "expired");
 		assert.equal(harness.spaces.isWatched(taskId), false);
+		assert.equal(harness.spaces.hasOpenDispatch(taskId), false);
+	});
+
+	// An agent looks at the task space once its dispatches close: it won if the space opens
+	// (ADR-016). So they stay open while the requester selects and close after the winner joined
+	test("the dispatches stay open while the requester selects, and close once the winner joined", async () => {
+		const { harness, taskId } = await awaitingSelection("chooseclose");
+		assert.equal(harness.spaces.hasOpenDispatch(taskId), true);
+
+		const state = harness.spaces.lastState(taskId);
+		harness.spaces.pushTaskSpace(
+			taskId,
+			created(RIDER, "self", {
+				$type: "com.hivemind-network.requester.selection",
+				optionId: state?.options?.[0].optionId ?? "",
+				createdAt: "2026-11-19T12:00:05.000Z",
+			}),
+		);
+		await settle(harness);
+		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
+		assert.equal(harness.spaces.dispatchOpenAtAssign.get(taskId), true);
+		assert.equal(harness.spaces.hasOpenDispatch(taskId), false);
 	});
 });
 
@@ -1084,7 +1143,8 @@ describe("task runner: failed writes", () => {
 		harness.spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
 		await harness.runner.settled();
 
-		harness.spaces.failNext("closeDispatch");
+		// Closing it is the write that names the winner (ADR-018)
+		harness.spaces.failNext("writeDispatch");
 		harness.spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 300)));
 		harness.spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 120)));
 		await harness.runner.settled();
@@ -1097,7 +1157,8 @@ describe("task runner: failed writes", () => {
 		await advance(harness, RETRY_MS);
 		assert.equal(harness.spaces.phaseOf(taskId), "assigned");
 		assert.equal(harness.spaces.assignments.get(taskId)?.agent, TAXI_TWO);
-		assert.equal(harness.spaces.dispatches.size, 0);
+		assert.equal(harness.spaces.hasOpenDispatch(taskId), false);
+		assert.deepEqual(harness.spaces.winnersNamed(taskId), [TAXI_TWO]);
 	});
 
 	test("a task that fails to resume is retried on its own; the others resume", async () => {

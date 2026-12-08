@@ -18,7 +18,7 @@ import { COORDINATOR, FakeSpaceService, RIDER, START } from "../fixtures.js";
 // The coordinator's XRPC server over real HTTP: authentication, input checks, error mapping.
 
 const REGISTER = "com.hivemind-network.coordinator.register";
-const CHECK_USER_ACCESS = "com.atproto.managedspace.checkUserAccess";
+const CHECK_ACCESS = "com.atproto.managedspace.checkAccess";
 
 let server: RunningXrpcServer;
 const keys = new Map<Did, Secp256k1Keypair>();
@@ -105,7 +105,7 @@ describe("XRPC server", () => {
 		const wrongMethod = await register(
 			RIDER,
 			{ role: "requester" },
-			await tokenFor(RIDER, CHECK_USER_ACCESS),
+			await tokenFor(RIDER, CHECK_ACCESS),
 		);
 		assert.equal(wrongMethod.status, 401);
 		assert.equal(wrongMethod.body.error, "BadJwtLexiconMethod");
@@ -124,29 +124,35 @@ describe("XRPC server", () => {
 		assert.equal(unknown.status, 501);
 	});
 
-	test("checkUserAccess is answered for the coordinator's own PDS only", async () => {
+	test("checkAccess is answered for the coordinator's own PDS only", async () => {
 		// The rider must be an active requester; registering again changes nothing
 		const registration = await register(RIDER, { role: "requester" });
 		assert.equal(registration.status, 200);
 
-		const query = new URLSearchParams({
-			space: requestIntakeSpaceRef(COORDINATOR),
-			user: RIDER,
-			access: "write",
-		});
-		const ask = async (caller: Did) =>
-			call(`/xrpc/${CHECK_USER_ACCESS}?${query}`, {
-				headers: {
-					authorization: `Bearer ${await tokenFor(caller, CHECK_USER_ACCESS)}`,
+		const ask = async (caller: Did, repo?: Did) =>
+			call(
+				`/xrpc/${CHECK_ACCESS}?${new URLSearchParams({
+					space: requestIntakeSpaceRef(COORDINATOR),
+					...(repo === undefined ? {} : { repo }),
+				})}`,
+				{
+					headers: {
+						authorization: `Bearer ${await tokenFor(caller, CHECK_ACCESS)}`,
+					},
 				},
-			});
+			);
 
-		const fromRider = await ask(RIDER);
+		const fromRider = await ask(RIDER, RIDER);
 		assert.equal(fromRider.status, 403);
 
-		const fromAuthority = await ask(COORDINATOR);
+		// A requester writes requests into the request intake; only the coordinator reads it
+		const fromAuthority = await ask(COORDINATOR, RIDER);
 		assert.equal(fromAuthority.status, 200);
-		assert.deepEqual(fromAuthority.body, { authorized: true });
+		assert.deepEqual(fromAuthority.body, { read: false, write: true });
+
+		// A syncer that names no account gets neither
+		const withoutRepo = await ask(COORDINATOR);
+		assert.deepEqual(withoutRepo.body, { read: false, write: false });
 	});
 
 	test("the scheme name Bearer is matched in any case", async () => {

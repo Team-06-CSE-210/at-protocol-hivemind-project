@@ -2,7 +2,10 @@ import type {
 	BillingPlan,
 	CommandLimits,
 	CoordinatorTask,
+	CrowdRider,
+	CrowdStats,
 	DemoEvent,
+	DemoSetup,
 	NextTimeScale,
 	Operator,
 	ProtocolStep,
@@ -42,12 +45,19 @@ export interface DemoState {
 	routing?: string;
 	// What the runner's commands may ask for; none until its first snapshot
 	limits?: CommandLimits;
+	// While the runner starts: how far it is
+	setup?: DemoSetup;
+	// The crowd of riders besides the page's, if there is one
+	crowd?: CrowdStats;
+	// Its riders who wait at their pickups
+	crowdRiders: CrowdRider[];
 }
 
 export const EMPTY_DEMO_STATE: DemoState = {
 	zones: [],
 	operators: [],
 	taxis: [],
+	crowdRiders: [],
 	tasks: {},
 	steps: [],
 	anomalies: 0,
@@ -82,6 +92,9 @@ export function applyDemoEvent(
 				nextTimeScale: event.nextTimeScale,
 				routing: event.routing,
 				limits: event.limits,
+				setup: event.setup,
+				crowd: event.crowd,
+				crowdRiders: event.crowdRiders ?? [],
 			};
 		}
 		case "zone":
@@ -98,8 +111,25 @@ export function applyDemoEvent(
 					operator.did === event.operator.did ? event.operator : operator,
 				),
 			};
-		case "taxiMoved":
-			return updateTaxi(state, event.did, { position: event.position });
+		// Many taxis at once: one new state for all of them
+		case "taxisMoved": {
+			const moved = new Map(
+				event.moves.map(({ did, position }) => [did, position]),
+			);
+			return {
+				...state,
+				taxis: state.taxis.map((taxi) => {
+					const position = moved.get(taxi.did);
+					return position === undefined ? taxi : { ...taxi, position };
+				}),
+			};
+		}
+		case "setup":
+			return { ...state, setup: event.setup };
+		case "crowd":
+			return { ...state, crowd: event.crowd };
+		case "crowdRiders":
+			return { ...state, crowdRiders: event.riders };
 		case "taxiStatus":
 			return updateTaxi(state, event.did, { status: event.status });
 		case "taxiCourse":
@@ -155,14 +185,6 @@ function updateTaxi(
 // Display name of a taxi by DID; the DID itself for an account the page does not know
 export function taxiNameOf(state: DemoState, did: string): string {
 	return state.taxis.find((taxi) => taxi.did === did)?.displayName ?? did;
-}
-
-// Colour of a taxi's operator
-export function colorOf(state: DemoState, taxi: Taxi): string {
-	return (
-		state.operators.find(({ did }) => did === taxi.operatorDid)?.color ??
-		"#F2B705"
-	);
 }
 
 // The ride under way: not yet in an end phase

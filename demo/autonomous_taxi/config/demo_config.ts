@@ -1,10 +1,11 @@
 import type { CommandLimits } from "../demo_events.js";
 import type { PlaceNamesConfig } from "../place_names.js";
 import type { OsrmRoutingConfig } from "../simulation/road_routes.js";
+import type { OperatorShade } from "../zone_colors.js";
 
 // Settings of the demo runner (run_demo.ts) that are not part of the scenario: where the map
 // follows the demo, how much history a map that connects late receives, what the page's commands
-// may ask for, and where the taxis' routes and the addresses come from.
+// may ask for, where the taxis' routes and the addresses come from, and the shades of the taxis.
 // Used by: run_demo.ts, event_stream.ts, rider_app.ts
 
 export interface DemoConfig {
@@ -27,6 +28,12 @@ export interface DemoConfig {
 	readonly commandLimits: CommandLimits;
 	// Protocol steps a page that connects late receives in its first snapshot
 	readonly maxStepsInSnapshot: number;
+	// Real milliseconds the taxis' moves are gathered for before they go out to the pages as one
+	// event
+	readonly moveBatchMs: number;
+	// The crowd of riders besides the page's (crowd.ts, run_demo.ts --crowd): the mean real
+	// milliseconds a rider pauses between rides at the fleet's time scale
+	readonly crowdPauseMs: number;
 	// Coordinator tasks the runner keeps for a page that connects late: the latest ones, so a
 	// demo that runs for days does not keep every ride
 	readonly maxTasksInSnapshot: number;
@@ -41,19 +48,27 @@ export interface DemoConfig {
 	// new time scale takes effect at the next round, so the offers of one round all count in the
 	// same simulated seconds
 	readonly assignmentIntervalMs: number;
-	// Wait between a taxi's looks at the task space of a task it accepted (AssignmentConfig);
-	// short, so the winner starts soon on the in-memory network
+	// In memory: wait before a taxi tries again a task space it could not reach
+	// (AssignmentConfig); a refusal is final (ADR-016)
 	readonly accessRetryMs: number;
 	// Wait between the protocol observer's attempts to follow a task space the coordinator has
 	// not created yet; short, so the observer's timings stay close on the in-memory network
 	readonly observerRetryMs: number;
-	// On a PDS (--network): how often the participants and the observer check the spaces they
+	// On a PDS (--network), with push (ADR-016): port of the endpoint the PDS notifies of changes
+	// in the spaces the demo's accounts follow (0: any free one). On a deployment the runner is
+	// told the URL the PDS reaches it at (run_demo.ts --space-notify-url); the local PDS reaches
+	// localhost
+	readonly spaceNotifyPort: number;
+	// With push: every this many ms each followed space is listed again, in case a notification
+	// was lost
+	readonly spaceResyncIntervalMs: number;
+	// On a PDS without push: how often the participants and the observer check the spaces they
 	// follow for new records (PdsGateway polls; the coordinator has its own interval). Every
 	// participant polls every space it follows, so the PDS's load grows with the fleet: at 500 ms
 	// the 17 accounts of the current scenario kept the demo PDS at full CPU
 	readonly pdsPollIntervalMs: number;
 	// On a PDS: wait between attempts at a space that refuses for now (a feed space being
-	// created, a task space before the assignment), for taxis and observer alike
+	// created) or could not be reached, for taxis and observer alike
 	readonly networkRetryMs: number;
 	// The observer reads the spaces on its own schedule, so its log can trail the rider; the
 	// ride's report waits this long at most for the observer to log the ride's end
@@ -76,6 +91,10 @@ export interface DemoConfig {
 	readonly roadsideMinMeters: number;
 	// Where the addresses near the rider's places come from (place_names.ts)
 	readonly placeNames: PlaceNamesConfig;
+	// The taxis on the map take their zone's colour (scenario.json), in a shade per operator
+	// that serves the zone, in the scenario's order: the first operator gets the first shade, and
+	// the shades go round if there are more operators (zone_colors.ts)
+	readonly operatorShades: readonly OperatorShade[];
 }
 
 export const DEFAULT_DEMO_CONFIG: DemoConfig = {
@@ -95,6 +114,8 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 		passengers: { min: 1, max: 8 },
 	},
 	maxStepsInSnapshot: 500,
+	moveBatchMs: 250,
+	crowdPauseMs: 60_000,
 	maxTasksInSnapshot: 50,
 	selectionDelayMs: 2_000,
 	// Long enough for taxis to finish rides or move, short enough that the rider sees it try
@@ -103,6 +124,8 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	assignmentIntervalMs: 10_000,
 	accessRetryMs: 250,
 	observerRetryMs: 10,
+	spaceNotifyPort: 8_788,
+	spaceResyncIntervalMs: 60_000,
 	pdsPollIntervalMs: 1_000,
 	networkRetryMs: 500,
 	observedEndWaitMs: 10_000,
@@ -152,4 +175,14 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 			"hivemind-taxi-demo (https://github.com/Team-06-CSE-210/at-protocol-hivemind-project)",
 		timeoutMs: 4_000,
 	},
+	// The zone's own colour, then a hue a little to either side, lighter or darker, then only
+	// much lighter or darker: apart enough to tell the operators of one zone, close enough to
+	// stay the zone's (a wider turn makes red magenta, the request's colour, or violet blue)
+	operatorShades: [
+		{ hueDegrees: 0, lightnessPercent: 0 },
+		{ hueDegrees: 10, lightnessPercent: 14 },
+		{ hueDegrees: -10, lightnessPercent: -14 },
+		{ hueDegrees: 0, lightnessPercent: 26 },
+		{ hueDegrees: 0, lightnessPercent: -24 },
+	],
 };

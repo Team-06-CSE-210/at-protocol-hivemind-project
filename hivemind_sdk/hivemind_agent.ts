@@ -36,6 +36,7 @@ import {
 	moduleForPayload,
 	taskTypeOf,
 } from "../core/protocol/type_definition/task_types/task_index.js";
+import { AgentStatusReporter } from "./agent_status.js";
 import {
 	type AssignmentConfig,
 	DEFAULT_ASSIGNMENT_CONFIG,
@@ -75,10 +76,15 @@ export interface AgentOfferRouterDependencies {
 	onError(error: unknown, change: RecordChange): void;
 	// Observe completed Gateway writes; this is not an acknowledgement from the coordinator
 	onSent?(offer: AgentOffer, rkey: string): void;
-	// Learn that a task's collection ended (all its dispatches deleted) and what the agent's record
-	// in the offer intake may hold: an accept (a write of it was tried and no decline replaced
-	// it), a decline, or nothing. AgentAssignmentRunner.closed checks an accepted task for a win
-	onClosed?(taskId: TaskId, answer: OfferDecision | undefined): void;
+	// Learn that a task's collection ended (all its dispatches closed: named a winner, ADR-018, or
+	// deleted), who won if a dispatch named one, and what the agent's record in the offer intake
+	// may hold: an accept (a write of it was tried and no decline replaced it), a decline, or
+	// nothing. AgentAssignmentRunner.closed checks an accepted task for a win
+	onClosed?(
+		taskId: TaskId,
+		answer: OfferDecision | undefined,
+		winner?: Did,
+	): void;
 	// Inject time, record keys and retry waits for deterministic tests
 	now?: () => Date;
 	createRkey?: () => string;
@@ -111,8 +117,10 @@ interface PendingOffer {
 export class AgentOfferRouter {
 	private readonly offers = new Map<TaskId, PendingOffer>();
 	private readonly taskByDispatch = new Map<string, TaskId>();
-	// The dispatches of each task that are not deleted yet; a task can arrive through several feeds
+	// The dispatches of each task that are not closed yet; a task can arrive through several feeds
 	private readonly dispatchesByTask = new Map<TaskId, Set<string>>();
+	// The winner a closed dispatch named, until onClosed tells of it (ADR-018)
+	private readonly winners = new Map<TaskId, Did>();
 	private readonly feedSpaces = new Set<SpaceRef>();
 	private readonly work = new Set<Promise<void>>();
 	private readonly unwatch: Array<() => void> = [];
@@ -314,18 +322,7 @@ export class AgentOfferRouter {
 		}
 		const dispatchKey = `${change.space}/${change.rkey}`;
 		if (change.action === "delete") {
-			const taskId = this.taskByDispatch.get(dispatchKey);
-			if (taskId === undefined) {
-				return;
-			}
-			const pending = this.offers.get(taskId);
-			if (pending) {
-				pending.closed = true;
-			}
-			// The coordinator deletes dispatches when collection ends; they do not come back
-			this.taskByDispatch.delete(dispatchKey);
-			this.dispatchesByTask.get(taskId)?.delete(dispatchKey);
-			this.forgetIfClosed(taskId);
+			this.close(dispatchKey);
 			return;
 		}
 		const parsed = hivemind.coordinator.dispatch.main.safeParse(change.record);
@@ -333,6 +330,12 @@ export class AgentOfferRouter {
 			return;
 		}
 		const dispatch = parsed.value;
+		// Closed by naming the agent the task went to (ADR-018): it is not answered any more, and
+		// the agents that answered learn whether they won without asking for the task space
+		if (dispatch.assignedAgent !== undefined) {
+			this.close(dispatchKey, dispatch.assignedAgent);
+			return;
+		}
 		const previousTask = this.taskByDispatch.get(dispatchKey);
 		if (previousTask && previousTask !== dispatch.taskId) {
 			return;
@@ -351,6 +354,11 @@ export class AgentOfferRouter {
 				await this.refine(pending, dispatch);
 				return;
 			}
+		}
+		// A pre-filtered dispatch is answered only by the agents it names (ADR-017); one not named
+		// leaves it, and answers if a wider search names it later
+		if (pending === undefined && !this.isNamed(dispatch)) {
+			return;
 		}
 		if (pending?.closed || pending?.sent) {
 			return;
@@ -454,6 +462,15 @@ export class AgentOfferRouter {
 		}
 	}
 
+	// Whether the dispatch lets this agent answer: it names no candidates, or names this agent
+	private isNamed(dispatch: Dispatch): boolean {
+		const { self } = this.dependencies;
+		return (
+			dispatch.candidates === undefined ||
+			(self !== undefined && dispatch.candidates.includes(self))
+		);
+	}
+
 	// Whether this dispatch asks this agent for a precise offer in place of its quick accept, and
 	// still may: once per task, while the refinement's respondBy has not passed
 	private askedToRefine(pending: PendingOffer, dispatch: Dispatch): boolean {
@@ -528,10 +545,29 @@ export class AgentOfferRouter {
 		}
 	}
 
-	// Forget a task once all its dispatches are deleted and no decision or write is running, so a
-	// long-running agent keeps state only for open dispatches. Nothing is lost: a deleted dispatch
-	// does not come back, and a withdrawal after collection would change nothing. onClosed hears of
-	// each forgotten task once
+	// A dispatch closed: deleted, or naming the winner. Closed dispatches do not open again; the
+	// delete that follows a named winner, or a replay of the closed record, changes nothing
+	private close(dispatchKey: string, winner?: Did): void {
+		const taskId = this.taskByDispatch.get(dispatchKey);
+		if (taskId === undefined) {
+			return;
+		}
+		const pending = this.offers.get(taskId);
+		if (pending) {
+			pending.closed = true;
+		}
+		if (winner !== undefined) {
+			this.winners.set(taskId, winner);
+		}
+		this.taskByDispatch.delete(dispatchKey);
+		this.dispatchesByTask.get(taskId)?.delete(dispatchKey);
+		this.forgetIfClosed(taskId);
+	}
+
+	// Forget a task once all its dispatches are closed and no decision or write is running, so a
+	// long-running agent keeps state only for open dispatches. Nothing is lost: a closed dispatch
+	// does not open again, and a withdrawal after collection would change nothing. onClosed hears
+	// of each forgotten task once, with the winner if a dispatch named one
 	private forgetIfClosed(taskId: TaskId): void {
 		if (
 			(this.dispatchesByTask.get(taskId)?.size ?? 0) > 0 ||
@@ -542,10 +578,12 @@ export class AgentOfferRouter {
 		const tracked =
 			this.dispatchesByTask.has(taskId) || this.offers.has(taskId);
 		const answer = answerIn(this.offers.get(taskId));
+		const winner = this.winners.get(taskId);
 		this.dispatchesByTask.delete(taskId);
 		this.offers.delete(taskId);
+		this.winners.delete(taskId);
 		if (tracked) {
-			this.dependencies.onClosed?.(taskId, answer);
+			this.dependencies.onClosed?.(taskId, answer, winner);
 		}
 	}
 
@@ -635,17 +673,19 @@ export class AgentOfferRouter {
 // Assignments (K5)
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// The assignment portion of AgentClient: once an accepted task's collection ends, open its task
-// space. Access means the agent won (task_lifecycle.md, Who learns what); a refusal for the
-// whole access window (assignment_config.ts) means it lost. A declined task cannot be won, so it
-// counts as lost as soon as it closes. A won assignment is acted on only if its attestation
-// verifies, it names this agent and task, and no other assignment is being carried out
-// (ADR-008). The agent's other open tasks are then declined, and the behavior carries the task
-// out, writing agent.progress into the task space until the coordinator ends the task
+// The assignment portion of AgentClient: once an accepted task's collection ends, learn whether the
+// agent won (task_lifecycle.md, Who learns what). A dispatch that named another agent as the
+// winner means it lost, without a look at the task space (ADR-018); otherwise the runner opens the
+// task space, and access means the agent won, a refusal that it lost. Only a failure to reach the
+// space host is tried again, through the access window (assignment_config.ts). A declined task
+// cannot be won, so it counts as lost as soon as it closes. A won assignment is acted on only if
+// its attestation verifies, it names this agent and task, and no other assignment is being
+// carried out (ADR-008). The agent's other open tasks are then declined, and the behavior carries
+// the task out, writing agent.progress into the task space until the coordinator ends the task
 // (completed, or cancelled by the requester).
 //
 // Wiring with AgentOfferRouter:
-//   onClosed: (taskId, answer) => runner.closed(taskId, answer)
+//   onClosed: (taskId, answer, winner) => runner.closed(taskId, answer, winner)
 //   declineOthers: (won) => router.declineOthers(won)
 
 // The longest wait setTimeout supports; Node waits 1 ms instead of anything longer
@@ -664,6 +704,9 @@ export interface AgentAssignmentRunnerDependencies {
 	behavior: Pick<AgentBehavior, "onAssignment" | "onLost">;
 	// Decline the agent's other open tasks once it has won one, e.g. AgentOfferRouter.declineOthers
 	declineOthers(won: TaskId): Promise<void>;
+	// An assignment is about to be carried out, and it is over: the agent is busy in between, e.g.
+	// for AgentStatusReporter (ADR-017)
+	onBusy?(busy: boolean): void;
 	// Report what the runner could not do: an assignment it refused, a decline or progress write
 	// that failed, a task space it could not open, or a behavior that threw
 	onError(error: unknown, taskId: TaskId): void;
@@ -714,14 +757,24 @@ export class AgentAssignmentRunner {
 		this.config = config;
 	}
 
-	// From AgentOfferRouterDependencies.onClosed: the task's collection ended. An accepted task is
-	// won if its task space opens within the access window, and lost if it stays refused; a
-	// declined one is lost now. A task the agent did not answer is none of its business
-	closed(taskId: TaskId, answer: OfferDecision | undefined): void {
+	// From AgentOfferRouterDependencies.onClosed: the task's dispatches closed. A declined task is
+	// lost now, and so is an accepted one whose dispatch named another agent as the winner
+	// (ADR-018): only the winner opens the task space. Without a named winner (a coordinator before
+	// ADR-018, or a closing update the feed replaced before it was read), an accepted task is won if
+	// its task space opens and lost if it is refused. A task the agent did not answer is none of
+	// its business
+	closed(
+		taskId: TaskId,
+		answer: OfferDecision | undefined,
+		winner?: Did,
+	): void {
 		if (this.stopped || answer === undefined || this.checking.has(taskId)) {
 			return;
 		}
-		if (answer === "decline") {
+		if (
+			answer === "decline" ||
+			(winner !== undefined && winner !== this.dependencies.gateway.did)
+		) {
 			this.lose(taskId);
 			return;
 		}
@@ -774,9 +827,10 @@ export class AgentAssignmentRunner {
 		}
 	}
 
-	// Follow the task space, trying again while it is refused: the coordinator adds the winner
-	// when it assigns, which in choose mode waits for the requester's selection. A refusal through
-	// the whole access window means the task went to another agent
+	// Follow the task space once the task's dispatches closed. The coordinator closes them only
+	// after the winner joined the task space, and in choose mode not before the requester selected
+	// (ADR-016), so a refusal means the task went to another agent: no looking again. A failure to
+	// reach the space host is tried again, with waits doubling, through the access window
 	private async open(taskId: TaskId): Promise<void> {
 		const space = taskSpaceRef(this.dependencies.coordinator, taskId);
 		let waitedMs = 0;
@@ -798,16 +852,17 @@ export class AgentAssignmentRunner {
 				}
 				return;
 			} catch (error) {
+				if (error instanceof SpaceAccessDeniedError) {
+					this.checking.delete(taskId);
+					this.lose(taskId);
+					return;
+				}
 				const delayMs = this.retryDelay(
 					attempt,
 					this.config.maxAccessRetryDelayMs,
 				);
 				if (waitedMs + delayMs > this.config.accessWindowMs) {
 					this.checking.delete(taskId);
-					if (error instanceof SpaceAccessDeniedError) {
-						this.lose(taskId);
-						return;
-					}
 					throw error;
 				}
 				waitedMs += delayMs;
@@ -903,6 +958,7 @@ export class AgentAssignmentRunner {
 				return;
 			}
 			this.active = taskId;
+			this.dependencies.onBusy?.(true);
 			// The reporter of this run; it writes nothing once the run is over
 			const run = { over: false };
 			try {
@@ -930,6 +986,7 @@ export class AgentAssignmentRunner {
 			} finally {
 				run.over = true;
 				this.active = undefined;
+				this.dependencies.onBusy?.(false);
 			}
 		} finally {
 			this.checking.delete(taskId);
@@ -1036,6 +1093,8 @@ export interface HivemindAgentDependencies {
 export class HivemindAgent implements AgentClient {
 	private readonly router: AgentOfferRouter;
 	private readonly assignments: AgentAssignmentRunner;
+	// Reports the behavior's status, if it has one (ADR-017)
+	private readonly status?: AgentStatusReporter;
 
 	constructor(
 		private readonly options: AgentClientOptions,
@@ -1049,7 +1108,21 @@ export class HivemindAgent implements AgentClient {
 			trustedCoordinators,
 			onError,
 			now,
+			statusIntervalMs,
 		} = options;
+		if (behavior.status !== undefined) {
+			const status = behavior.status.bind(behavior);
+			this.status = new AgentStatusReporter({
+				gateway,
+				coordinator,
+				status,
+				...(statusIntervalMs === undefined
+					? {}
+					: { intervalMs: statusIntervalMs }),
+				onError: (error) => onError(error),
+				...(now === undefined ? {} : { now }),
+			});
+		}
 		this.assignments = new AgentAssignmentRunner(
 			{
 				gateway,
@@ -1058,6 +1131,10 @@ export class HivemindAgent implements AgentClient {
 				verifier: dependencies.verifier ?? networkVerifier(),
 				behavior,
 				declineOthers: (won) => this.router.declineOthers(won),
+				onBusy: (busy) =>
+					busy
+						? this.status?.assignmentStarted()
+						: this.status?.assignmentEnded(),
 				onError: (error) => onError(error),
 				now,
 				sleep: dependencies.sleep,
@@ -1071,7 +1148,8 @@ export class HivemindAgent implements AgentClient {
 			behavior,
 			self: gateway.did,
 			onError: (error) => onError(error),
-			onClosed: (taskId, answer) => this.assignments.closed(taskId, answer),
+			onClosed: (taskId, answer, winner) =>
+				this.assignments.closed(taskId, answer, winner),
 			now,
 		});
 	}
@@ -1095,7 +1173,8 @@ export class HivemindAgent implements AgentClient {
 	}
 
 	// Publish the profile, then follow the feeds it lists and answer their dispatches; a task the
-	// agent accepted is checked for an assignment once its collection ends
+	// agent accepted is checked for an assignment once its collection ends. Once the feeds are
+	// followed, the behavior's status is reported (ADR-017)
 	// -> rejects if a feed space cannot be followed, e.g. before the operator enrolled the agent;
 	//    the profile is published first either way, so enrollment can go ahead
 	async start(): Promise<void> {
@@ -1108,11 +1187,13 @@ export class HivemindAgent implements AgentClient {
 			await this.assignments.stop();
 			throw error;
 		}
+		this.status?.start();
 	}
 
-	// Stop following the feeds and task spaces and wait for answers already being written and for
-	// an assignment being carried out
+	// Stop reporting the status, following the feeds and task spaces, and wait for answers
+	// already being written and for an assignment being carried out
 	async stop(): Promise<void> {
+		await this.status?.stop();
 		await this.router.stop();
 		await this.assignments.stop();
 	}

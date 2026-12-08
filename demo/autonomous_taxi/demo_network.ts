@@ -6,6 +6,7 @@ import type {
 	FeedDeclaration,
 	GeoPoint,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { DEFAULT_STATUS_INTERVAL_MS } from "../../hivemind_sdk/agent_status.js";
 import {
 	type AssignmentConfig,
 	DEFAULT_ASSIGNMENT_CONFIG,
@@ -22,6 +23,7 @@ import {
 	type TaxiConfig,
 	type TaxiFleetConfig,
 } from "./simulation/taxi_behavior.js";
+import { scaledIntervalMs } from "./simulation/time_scale.js";
 
 // The taxi demo's participants, onboarded in the order of README step 7 (items 2 to 4): the feed owners
 // and their zones, the operators and their taxis, the rider. Each has its own account and gateway
@@ -47,6 +49,10 @@ const RIDER = "rider";
 // long"), so the in-memory network checks the same limit to catch a long name before a PDS does
 const MAX_ACCOUNT_LENGTH = 18;
 
+// Taxis set up at once: each takes a few calls to its PDS and the coordinator, so a large fleet
+// starts in a fraction of the time one after another would take
+const SETUP_CONCURRENCY = 8;
+
 // How often a taxi tries its feeds while the coordinator indexes the zones: on a PDS a zone's feed
 // space appears a moment after the declaration
 const FEED_ATTEMPTS = 40;
@@ -63,14 +69,14 @@ export interface DemoScenario {
 		displayName: string;
 		feeds: Array<{
 			rkey: string;
+			// The zone's colour on the map, and its taxis' (zone_colors.ts); not part of the record
+			color: string;
 			declaration: Omit<FeedDeclaration, "$type" | "coordinator" | "createdAt">;
 		}>;
 	}>;
 	operators: Array<{
 		name: string;
 		displayName: string;
-		// Its taxis' colour on the map
-		color: string;
 		// Record keys of the feeds its taxis follow
 		feeds: string[];
 		// Ids of its vehicles in taxi_fleet.json
@@ -101,6 +107,8 @@ export interface DemoNetworkHooks {
 	): void;
 	// A call to the coordinator; records reach the protocol log instead
 	onCall(step: DemoCall): void;
+	// Another taxi follows its feeds: how many are ready, of how many
+	onTaxiReady?(ready: number, total: number): void;
 	// Failures in background work: the agents
 	onError(error: unknown): void;
 }
@@ -115,13 +123,14 @@ export interface DemoFeed {
 	rkey: string;
 	owner: Did;
 	ownerName: string;
+	// The zone's colour on the map (scenario.json)
+	color: string;
 	declaration: Draft<FeedDeclaration>;
 }
 
 export interface DemoOperator {
 	did: Did;
 	displayName: string;
-	color: string;
 	// Its registration status at the coordinator (active once it pays)
 	status: string;
 	// The feeds its taxis follow
@@ -194,6 +203,7 @@ export async function startDemoNetwork(
 				rkey: feed.rkey,
 				owner: account.did,
 				ownerName: owner.displayName,
+				color: feed.color,
 				declaration,
 			});
 		}
@@ -202,8 +212,8 @@ export async function startDemoNetwork(
 	const feedByUri = new Map(feeds.map((feed) => [feed.uri, feed]));
 
 	// 2. The operators and their taxis (step 7, item 3): registration, then each taxi's profile, its
-	//    enrollment, its place on private feeds, and its feeds. A taxi looks at the task space of a
-	//    task it accepted every retryMs, so the winner starts soon
+	//    enrollment, its place on private feeds, and its feeds. A taxi tries a task space it could
+	//    not reach again after retryMs, so the winner starts soon
 	const assignmentConfig: AssignmentConfig = {
 		...DEFAULT_ASSIGNMENT_CONFIG,
 		retryDelayMs: connection.retryMs,
@@ -227,12 +237,16 @@ export async function startDemoNetwork(
 			throw failed.reason;
 		}
 	};
+	const totalTaxis = [...vehicles.values()].reduce(
+		(sum, operatorVehicles) => sum + operatorVehicles.length,
+		0,
+	);
 	try {
 		for (const operatorConfig of scenario.operators) {
 			const operatorFeeds = operatorConfig.feeds.map(
 				(rkey) => feedByRkey.get(rkey) as DemoFeed,
 			);
-			// Where the operator's taxis cruise while free: its zones
+			// Where the operator's taxis cruise while free: its zones, or a taxi's own (homeZone)
 			const home =
 				operatorFeeds.length === 0
 					? undefined
@@ -241,6 +255,15 @@ export async function startDemoNetwork(
 								({ declaration }) => declaration.coverage as Coverage,
 							),
 						);
+			const homeOf = (vehicle: TaxiConfig) => {
+				const own =
+					vehicle.homeZone === undefined
+						? undefined
+						: feedByRkey.get(vehicle.homeZone);
+				return own === undefined
+					? home
+					: new HomeArea([own.declaration.coverage as Coverage]);
+			};
 			const operator = await registerOperator(
 				connection,
 				operatorConfig,
@@ -250,15 +273,16 @@ export async function startDemoNetwork(
 			operators.push({
 				did: operator.did,
 				displayName: operatorConfig.displayName,
-				color: operatorConfig.color,
 				status: operator.status,
 				feeds: operatorFeeds.map(({ uri }) => uri),
 			});
-			for (const vehicle of vehicles.get(operatorConfig.name) ?? []) {
+			// The operator's taxis, SETUP_CONCURRENCY at a time; each is ready once it follows its feeds
+			const setUpTaxi = async (vehicle: TaxiConfig) => {
 				const taxi = await connection.participant(
 					`${ACCOUNT_PREFIX}${vehicle.id}`,
 				);
 				names.set(taxi.did, vehicle.displayName);
+				const taxiHome = homeOf(vehicle);
 				const behavior = new TaxiBehavior(vehicle, {
 					timeScale: fleet.timeScale,
 					tickMs: fleet.tickMs,
@@ -269,7 +293,7 @@ export async function startDemoNetwork(
 					...(fleet.cruise === undefined
 						? {}
 						: { cruise: { config: fleet.cruise, budget: cruiseBudget } }),
-					...(home === undefined ? {} : { home }),
+					...(taxiHome === undefined ? {} : { home: taxiHome }),
 					onMove: (position) => hooks.onMove(taxi.did, position),
 					router,
 					onCourse: (points, onRoads, legEnd) =>
@@ -294,6 +318,14 @@ export async function startDemoNetwork(
 						behavior,
 						trustedCoordinators: [coordinator],
 						onError: hooks.onError,
+						// The status for the coordinator's pre-filter (ADR-017), less often the
+						// faster the simulation runs
+						statusIntervalMs: () =>
+							scaledIntervalMs(
+								fleet.statusIntervalMs ?? DEFAULT_STATUS_INTERVAL_MS,
+								behavior.currentTimeScale,
+								fleet.timeScale,
+							),
 					},
 					{ verifier: connection.verifier, assignmentConfig },
 				);
@@ -328,8 +360,19 @@ export async function startDemoNetwork(
 					vehicle,
 					behavior,
 				});
-			}
+				hooks.onTaxiReady?.(taxis.length, totalTaxis);
+			};
+			await inBatches(
+				vehicles.get(operatorConfig.name) ?? [],
+				SETUP_CONCURRENCY,
+				setUpTaxi,
+			);
 		}
+		// In the fleet's order, however the setups interleaved
+		const order = new Map(fleet.vehicles.map(({ id }, index) => [id, index]));
+		taxis.sort(
+			(a, b) => (order.get(a.vehicle.id) ?? 0) - (order.get(b.vehicle.id) ?? 0),
+		);
 
 		// 3. The rider (step 7, item 4): registers; requests follow when the rider asks for a ride
 		const rider = await connection.participant(`${ACCOUNT_PREFIX}${RIDER}`);
@@ -512,5 +555,29 @@ async function startWhenFeedsOpen(
 			}
 			await sleep(retryMs);
 		}
+	}
+}
+
+// Run fn over the items, at most `concurrency` at a time; rejects with the first failure once the
+// running ones are done
+async function inBatches<Item>(
+	items: readonly Item[],
+	concurrency: number,
+	fn: (item: Item) => Promise<void>,
+): Promise<void> {
+	let next = 0;
+	const workers = Array.from(
+		{ length: Math.min(concurrency, items.length) },
+		async () => {
+			while (next < items.length) {
+				const item = items[next++];
+				await fn(item);
+			}
+		},
+	);
+	const results = await Promise.allSettled(workers);
+	const failed = results.find((result) => result.status === "rejected");
+	if (failed !== undefined) {
+		throw failed.reason;
 	}
 }

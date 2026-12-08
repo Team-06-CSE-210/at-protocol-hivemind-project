@@ -3,7 +3,6 @@ import { createServer } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { AtpAgent } from "@atproto/api";
 import { P256Keypair } from "@atproto/crypto";
-import { IdResolver } from "@atproto/identity";
 import { l } from "@atproto/lex";
 import { LOCAL_IDENTITY_CONFIG } from "../../core/coordinator/config/identity_config.js";
 import { LOCAL_RUNTIME_CONFIG } from "../../core/coordinator/config/runtime_config.js";
@@ -18,26 +17,30 @@ import {
 	startLocalHivemindPds,
 } from "../../core/hivemind_pds/start_local.js";
 import { PdsGateway } from "../../core/protocol/communication/network/at_gateway_pds.js";
+import { identityResolverFor } from "../../core/protocol/communication/network/identity_resolver.js";
 import { SpaceAccessDeniedError } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import { taskSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import { DEFAULT_DEMO_CONFIG } from "../../demo/autonomous_taxi/config/demo_config.js";
 import { connectToPds } from "../../demo/autonomous_taxi/demo_connection.js";
 import { submitRequest } from "../../hivemind_sdk/hivemind_requester.js";
 import {
+	callsByTaxi,
 	expectedCalls,
 	milestonesOf,
 	runScenarioRide,
 } from "../applications/autonomous_taxi/scenario_ride.js";
 
 // T1 (#42): the release's acceptance check. One ride from request to completed on a real PDS and
-// PLC directory (@atproto/dev-env, frozen Spaces alpha) with every real part: the coordinator as
+// PLC directory (@atproto/dev-env, frozen Spaces public beta) with every real part: the coordinator as
 // main.js runs it (startNetworkCoordinator: its services, the XRPC server the PDS asks, the
 // identity check), and the demo's participants with the SDK clients and TaxiBehavior through
-// PdsGateway, onboarded as npm run demo -- --network local does. About half a minute.
+// PdsGateway, onboarded as npm run demo -- --network local does. Both follow their spaces by push
+// (ADR-016), as on the local network. About half a minute.
 
 const COORDINATOR_PASSWORD = "coordinator-password";
 const DEMO_PASSWORD = "demo-password";
-// Fast polling keeps the test short; the coordinator's default is 2 s, the demo's 1 s
+// Fast polling keeps the test short where something still polls: the stranger's gateway, and the
+// waits between tries; the coordinator's default is 2 s, the demo's 1 s
 const POLL_INTERVAL_MS = 100;
 
 // A free port for the coordinator's XRPC server; its URL goes into the DID document first
@@ -95,9 +98,14 @@ describe("one ride on the local network", () => {
 			t,
 			(hooks) =>
 				connectToPds(
-					{ configs, handleDomain: "test" },
+					{
+						configs,
+						handleDomain: "test",
+						spaceNotifyUrl: "http://localhost:{port}",
+					},
 					{
 						...DEFAULT_DEMO_CONFIG,
+						spaceNotifyPort: 0,
 						pdsPollIntervalMs: POLL_INTERVAL_MS,
 						networkRetryMs: POLL_INTERVAL_MS,
 					},
@@ -112,7 +120,7 @@ describe("one ride on the local network", () => {
 
 		// Onboarding: no payment service, so the operator is active at once (paymentRequired)
 		assert.deepEqual(
-			ride.calls.map(({ summary }) => summary),
+			callsByTaxi(ride),
 			expectedCalls(ride, { paymentFirst: false }),
 		);
 
@@ -148,7 +156,7 @@ describe("one ride on the local network", () => {
 		});
 		const gateway = new PdsGateway({
 			agent,
-			didResolver: new IdResolver({ plcUrl: local.plcUrl }),
+			didResolver: identityResolverFor(local.plcUrl),
 			pollIntervalMs: POLL_INTERVAL_MS,
 		});
 

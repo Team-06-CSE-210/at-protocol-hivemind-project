@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "Call for offers: a request as the coordinator routes it into one feed's space. Names no requester. The dispatch is open while it exists; the coordinator deletes it when the task is assigned, cancelled or runs out of time.",
+      "description": "Call for offers: a request as the coordinator routes it into one feed's space. Names no requester. The dispatch is open while it exists without assignedAgent. When the task is assigned the coordinator closes it by naming the agent (ADR-018) and deletes it once the task ends; a task that ends without an assignment (cancelled, no offers, out of time) has its dispatches deleted at once.",
       "key": "any",
       "record": {
         "type": "object",
@@ -21,10 +21,21 @@
             "format": "datetime",
             "description": "End of the answer window. Offers after this time are ignored, except precise offers from the agents refine names."
           },
+          "candidates": {
+            "type": "array",
+            "items": { "type": "string", "format": "did" },
+            "maxLength": 500,
+            "description": "Pre-filtered dispatch (ADR-017): the agents asked to answer, chosen by their agent.status. Only they may answer; the others leave the dispatch, and answer if a wider search names them later. Absent: every agent of the feed may answer."
+          },
           "refine": {
             "type": "ref",
             "ref": "#refinement",
-            "description": "Two-step offers (ADR-013): set when collection of quick offers ends (respondBy passed, or every eligible agent answered) and the coordinator asks the agents of the best quick offers for precise ones."
+            "description": "Two-step offers (ADR-013): set when collection of quick offers ends (respondBy passed, or every agent asked answered) and the coordinator asks the agents of the best quick offers for precise ones."
+          },
+          "assignedAgent": {
+            "type": "string",
+            "format": "did",
+            "description": "Set when the coordinator closes the call for offers because the task was assigned (ADR-018): the agent it went to, already a member of the task space. Every other agent that answered lost the task and does not ask for the task space. Readers of the feed see who won; a tag only the winner recognises can replace the DID later."
           },
           "createdAt": { "type": "string", "format": "datetime" }
         }

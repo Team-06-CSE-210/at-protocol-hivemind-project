@@ -9,6 +9,7 @@ import {
 	ConfigFileError,
 	coordinatorConfigsFromArguments,
 	DEFAULT_COORDINATOR_CONFIGS,
+	firehosesOf,
 	LOCAL_COORDINATOR_CONFIGS,
 	startCoordinator,
 	startInMemoryCoordinator,
@@ -225,6 +226,20 @@ describe("the coordinator's command line", () => {
 		);
 	});
 
+	test("--config adds the firehoses of further PDSes, as a demo with a PDS of its own needs (ADR-019)", async () => {
+		const configs = await coordinatorConfigsFromArguments([
+			"--config",
+			configFile({ runtime: { moreFirehoseUrls: ["ws://demo-pds:2583"] } }),
+		]);
+		assert.deepEqual(firehosesOf(configs.runtime), [
+			DEFAULT_COORDINATOR_CONFIGS.runtime.firehoseUrl,
+			"ws://demo-pds:2583",
+		]);
+		assert.deepEqual(firehosesOf(DEFAULT_COORDINATOR_CONFIGS.runtime), [
+			DEFAULT_COORDINATOR_CONFIGS.runtime.firehoseUrl,
+		]);
+	});
+
 	test("a misspelled setting, a wrong type or an unknown flag stops the start", async () => {
 		for (const content of [
 			{ identity: { pdsURL: "https://pds.example.com" } },
@@ -250,6 +265,9 @@ describe("the coordinator's command line", () => {
 					},
 				},
 			},
+			// Further firehoses are a list of WebSocket URLs
+			{ runtime: { moreFirehoseUrls: "ws://demo-pds:2583" } },
+			{ runtime: { moreFirehoseUrls: ["https://demo-pds.example.org"] } },
 			// The protocol fixes the names of the DID entries (ADR-006)
 			{ identity: { attestationKeyFragment: "demo_attestation" } },
 			{ identity: { serviceFragment: "demo_coordinator" } },

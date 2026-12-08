@@ -28,6 +28,7 @@ import {
 	RequesterTask,
 	submitRequest,
 } from "../../hivemind_sdk/hivemind_requester.js";
+import { DEFAULT_TASK_FOLLOWING_CONFIG } from "../../hivemind_sdk/task_following_config.js";
 import {
 	COORDINATOR,
 	RIDER,
@@ -138,7 +139,8 @@ const payload = rideRequest(taskIdFor("test")).payload;
 const timestamp = () => l.toDatetimeString(new Date());
 
 // The coordinator repeats a failed task-space write until it lands (ADR-007), so access can come
-// late; the handle keeps trying, at most once per maxRetryDelayMs (1 s)
+// late; the handle keeps trying, at most once per maxRetryDelayMs (4 s). Each tick ends one wait:
+// the one before the first try, then one per refusal
 test("keeps retrying task-space access until the coordinator grants it", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 
@@ -160,15 +162,47 @@ test("keeps retrying task-space access until the coordinator grants it", async (
 	const task: TaskHandle = await requester.request(payload);
 	t.after(() => task.close());
 
-	for (let attempt = 0; attempt < 12; attempt += 1) {
+	for (let attempt = 0; attempt < 13; attempt += 1) {
 		await setImmediate();
-		t.mock.timers.tick(1_000);
+		t.mock.timers.tick(DEFAULT_TASK_FOLLOWING_CONFIG.maxRetryDelayMs);
 	}
 	await setImmediate();
 	await task.ready;
 	assert.equal(watches.mock.callCount(), 13);
 	task.close();
 	assert.equal(stop.mock.callCount(), 1);
+});
+
+// Each try costs a delegation token and an authorization, so the first waits half a second and the
+// waits between tries double: 500 ms, 1 s, 2 s, then 4 s each
+test("waits longer between tries the longer access takes", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+
+	const gateway = new LocalSimGateway(new AtProtocolNetwork(), RIDER);
+	t.mock.method(gateway, "putSpaceRecord", async () => {});
+	const watches = t.mock.method(gateway, "watchSpace", async () => {
+		throw new SpaceAccessDeniedError("SpaceNotFound");
+	});
+	const requester = new HivemindRequester({
+		coordinator: COORDINATOR,
+		gateway,
+	});
+	const task: TaskHandle = await requester.request(payload);
+	t.after(() => task.close());
+
+	// Tries by the end of each second, for 12 s
+	const tries: number[] = [];
+	for (let second = 1; second <= 12; second += 1) {
+		for (let step = 0; step < 4; step += 1) {
+			await setImmediate();
+			t.mock.timers.tick(250);
+		}
+		await setImmediate();
+		tries.push(watches.mock.callCount());
+	}
+	// At 0.5, 1, 2, 4, 8 and 12 s: none right after the request write
+	assert.deepEqual(tries, [2, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6]);
+	task.close();
 });
 
 test("reports an unexpected watch startup failure through TaskHandle.ready", async (t) => {
@@ -657,5 +691,6 @@ test("can cancel before the task space is available", async (t) => {
 	assert.deepEqual(deletes.mock.calls[0].arguments, [intake, collection, key]);
 	task.close();
 	await task.ready;
-	assert.equal(watches.mock.callCount(), 1);
+	// Cancelled before the first try, so it never asked for the task space
+	assert.equal(watches.mock.callCount(), 0);
 });

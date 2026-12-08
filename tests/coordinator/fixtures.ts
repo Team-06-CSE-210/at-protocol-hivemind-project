@@ -226,6 +226,8 @@ export class FakeSpaceService implements SpaceService {
 	// Open dispatches, by "feed taskId"
 	readonly dispatches = new Map<string, Dispatch>();
 	readonly closedDispatches: string[] = [];
+	// Per assigned task: whether its dispatches were still open when the winner joined
+	readonly dispatchOpenAtAssign = new Map<TaskId, boolean>();
 	intakesSetUp = false;
 
 	private readonly requestListeners = new Set<ChangeListener>();
@@ -253,7 +255,7 @@ export class FakeSpaceService implements SpaceService {
 	async setUpFeedSpace(feed: AtUri): Promise<SpaceRef> {
 		this.failIfAsked("setUpFeedSpace");
 		this.feedSpaces.add(feed);
-		return `at://${COORDINATOR}/space/com.hivemind-network.space.feed/${feed.length}`;
+		return `at:space/${COORDINATOR}/com.hivemind-network.space.feed/${feed.length}`;
 	}
 
 	async writeDispatch(feed: AtUri, dispatch: Dispatch): Promise<void> {
@@ -281,6 +283,25 @@ export class FakeSpaceService implements SpaceService {
 	async assign(taskId: TaskId, assignment: Assignment): Promise<void> {
 		this.failIfAsked("assign");
 		this.assignments.set(taskId, assignment);
+		this.dispatchOpenAtAssign.set(taskId, this.hasOpenDispatch(taskId));
+	}
+
+	// Whether any dispatch of the task is open: written, and not closed by naming a winner
+	// (ADR-018)
+	hasOpenDispatch(taskId: TaskId): boolean {
+		return [...this.dispatches].some(
+			([key, dispatch]) =>
+				key.endsWith(` ${taskId}`) && dispatch.assignedAgent === undefined,
+		);
+	}
+
+	// The winners the task's dispatches name, one per dispatch closed that way
+	winnersNamed(taskId: TaskId): Did[] {
+		return [...this.dispatches]
+			.filter(([key]) => key.endsWith(` ${taskId}`))
+			.flatMap(([, dispatch]) =>
+				dispatch.assignedAgent === undefined ? [] : [dispatch.assignedAgent],
+			);
 	}
 
 	async watchTaskSpace(
@@ -315,7 +336,11 @@ export class FakeSpaceService implements SpaceService {
 		return release;
 	}
 
+	// How often each method was called, failed calls included
+	readonly calls = new Map<keyof SpaceService, number>();
+
 	private failIfAsked(method: keyof SpaceService): void {
+		this.calls.set(method, (this.calls.get(method) ?? 0) + 1);
 		const remaining = this.failures.get(method) ?? 0;
 		if (remaining > 0) {
 			this.failures.set(method, remaining - 1);

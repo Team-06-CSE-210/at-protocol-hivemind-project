@@ -55,6 +55,12 @@ export class LoadMonitor {
 		);
 	}
 
+	// What is left of a budget per minute after what was asked for in the last minute; negative
+	// once overspent. Used for any count, e.g. the agents pre-filtered dispatches name (ADR-017)
+	budgetLeft(taskType: Nsid, budgetPerMinute: number): number {
+		return budgetPerMinute - this.askedInWindow(taskType);
+	}
+
 	// The coordinator asked this many agents for precise offers, now or at the given time (a
 	// restart counts what the stored tasks asked for)
 	record(taskType: Nsid, count: number, at: Date = this.clock.now()): void {

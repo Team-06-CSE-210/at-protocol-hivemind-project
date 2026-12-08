@@ -53,6 +53,7 @@ function taxi(): Taxi {
 		displayName: "Taxi 1",
 		operatorDid: OPERATOR,
 		operatorName: "Robotaxi Co.",
+		color: "#E5484D",
 		model: "Test car",
 		plate: "TEST 1",
 		seats: 4,
@@ -169,7 +170,10 @@ test("a page that connects late starts from what the events left", async (t) => 
 		onRoads: false,
 		legEnd: 1,
 	};
-	stream.send({ type: "taxiMoved", did: TAXI_ONE, position: BALBOA_PARK });
+	stream.send({
+		type: "taxisMoved",
+		moves: [{ did: TAXI_ONE, position: BALBOA_PARK }],
+	});
 	stream.send({ type: "taxiStatus", did: TAXI_ONE, status: "enRoute" });
 	stream.send({ type: "taxiCourse", did: TAXI_ONE, course });
 	// A taxi the scene does not have: left out
@@ -214,6 +218,24 @@ test("the snapshot holds the latest ride or why there is none, never both", asyn
 	const riding = await snapshotOf(url);
 	assert.deepEqual(riding.ride, RIDE);
 	assert.equal(riding.refusal, undefined);
+});
+
+test("the snapshot holds the crowd's riders who wait now", async (t) => {
+	const { stream, url } = await listening(t);
+	assert.equal((await snapshotOf(url)).crowdRiders, undefined);
+
+	const waiting = { taskId: "crowd-task", pickup: LITTLE_ITALY };
+	stream.send({ type: "crowdRiders", riders: [waiting] });
+	stream.send({
+		type: "crowdRiders",
+		riders: [{ ...waiting, taxi: TAXI_ONE }],
+	});
+	assert.deepEqual((await snapshotOf(url)).crowdRiders, [
+		{ ...waiting, taxi: TAXI_ONE },
+	]);
+
+	stream.send({ type: "crowdRiders", riders: [] });
+	assert.deepEqual((await snapshotOf(url)).crowdRiders, []);
 });
 
 test("the snapshot holds only the latest steps", async (t) => {
@@ -337,4 +359,46 @@ test("only an allowed origin gets CORS headers", async (t) => {
 	// The page's own /runner proxy sends no Origin and needs none
 	const sameOrigin = await fetch(`${url}/elsewhere`);
 	assert.equal(sameOrigin.headers.get("access-control-allow-origin"), null);
+});
+
+test("taxi moves go out together, each taxi at its latest position", async (t) => {
+	const { stream, url } = await listening(t);
+	const events = firstEvents(url, 2);
+	// Let the page connect first
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	stream.moveTaxi(TAXI_ONE, LITTLE_ITALY);
+	stream.moveTaxi(TAXI_ONE, BALBOA_PARK);
+
+	const [, moved] = await events;
+	assert.deepEqual(moved, {
+		type: "taxisMoved",
+		moves: [{ did: TAXI_ONE, position: BALBOA_PARK }],
+	});
+	assert.deepEqual((await snapshotOf(url)).taxis[0].position, BALBOA_PARK);
+});
+
+test("while the runner starts, a page sees how far it is, and the scene once it runs", async (t) => {
+	const { stream, url } = await listening(t);
+	stream.send({
+		type: "setup",
+		setup: { taxisReady: 3, taxis: 10, ridersReady: 0, riders: 5 },
+	});
+	assert.deepEqual((await snapshotOf(url)).setup, {
+		taxisReady: 3,
+		taxis: 10,
+		ridersReady: 0,
+		riders: 5,
+	});
+
+	const events = firstEvents(url, 3);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	stream.send({ type: "setup" });
+	stream.resendSnapshot();
+	const [, ready, again] = await events;
+	assert.deepEqual(ready, { type: "setup" });
+	assert.equal(again.type, "snapshot");
+	assert.equal(
+		(again as Extract<DemoEvent, { type: "snapshot" }>).setup,
+		undefined,
+	);
 });

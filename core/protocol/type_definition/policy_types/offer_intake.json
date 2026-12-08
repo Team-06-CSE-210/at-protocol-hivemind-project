@@ -1,6 +1,6 @@
 {
   "spaceType": "com.hivemind-network.space.offerIntake",
-  "description": "The coordinator's offer inbox. Agents write offers and declines; only the coordinator reads.",
+  "description": "The coordinator's offer inbox. Agents write offers, declines and their status; only the coordinator reads.",
   "policy": {
     "$type": "com.atproto.managedspace.policy",
     "managingApp": "{coordinator}#hivemind_coordinator",
@@ -9,6 +9,7 @@
   "spaceKey": "main",
   "read": ["coordinator"],
   "write": {
-    "com.hivemind-network.agent.offer": ["agent"]
+    "com.hivemind-network.agent.offer": ["agent"],
+    "com.hivemind-network.agent.status": ["agent"]
   }
 }

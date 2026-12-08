@@ -1,11 +1,13 @@
 # The Hivemind PDS as the demo deployment runs it (docker-compose.yml): @atproto/pds from the
-# lockfile of this repository, so the PDS speaks the same Spaces alpha as the coordinator (ADR-001).
+# lockfile of this repository, so the PDS speaks the same Spaces public beta as the coordinator (ADR-015).
 # Built from the repository root: docker compose build pds
 FROM node:24-bookworm-slim
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY deploy/pds_server.mjs ./
+COPY core/protocol/communication/native_crypto.ts ./
+COPY core/hivemind_pds/actor_db_pool.ts ./
 USER node
 EXPOSE 2583
 CMD ["node", "pds_server.mjs"]

@@ -6,6 +6,11 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { LocalSimService } from "../../protocol/communication/in_memory/at_protocol_network.js";
+import {
+	handleNotification,
+	isNotificationCall,
+} from "../../protocol/communication/network/space_notification_server.js";
+import type { SpaceNotificationReceiver } from "../../protocol/communication/network/space_sync.js";
 import * as hivemind from "../../protocol/generated/com/hivemind-network.js";
 import {
 	type AccessKind,
@@ -30,15 +35,21 @@ import type { Clock } from "../library/clock.js";
 //
 // POST /xrpc/com.hivemind-network.coordinator.register        participants, via their PDS
 // POST /xrpc/com.hivemind-network.coordinator.setFeedMember   feed owners, via their PDS
-// GET  /xrpc/com.atproto.managedspace.checkUserAccess         the coordinator's own PDS only
+// GET  /xrpc/com.atproto.managedspace.checkAccess             the coordinator's own PDS only
 // GET  /.well-known/did.json                                  when a DID document is given
+// POST /xrpc/com.atproto.space.confirmRegistration            space hosts, with spaceNotifications
+// POST /xrpc/com.atproto.space.notifySpaceUpdate              (no service auth: the token in the
+//                                                             body is the proof, ADR-016)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Types
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 export interface XrpcServerOptions {
-	api: CoordinatorApi;
+	// Without one, the server answers only the space hosts' notifications (and the DID document)
+	// until attach() gives it one: the coordinator follows spaces by push only once its server
+	// listens, while the API needs the running coordinator. Calls before answer 503 NotReady
+	api?: CoordinatorApi;
 	coordinator: Did;
 	serviceFragment: string;
 	resolveSigningKey: ResolveSigningKey;
@@ -46,17 +57,21 @@ export interface XrpcServerOptions {
 	port: number;
 	// Served at /.well-known/did.json if the coordinator also answers for its did:web domain
 	didDocument?: DidDocument;
+	// Where the space hosts' notifications for the coordinator's SpaceSync go
+	spaceNotifications?: SpaceNotificationReceiver;
 }
 
 export interface RunningXrpcServer {
 	readonly port: number;
+	// The API to answer with from now on
+	attach(api: CoordinatorApi): void;
 	close(): Promise<void>;
 }
 
 const METHODS = {
 	register: "com.hivemind-network.coordinator.register",
 	setFeedMember: "com.hivemind-network.coordinator.setFeedMember",
-	checkUserAccess: "com.atproto.managedspace.checkUserAccess",
+	checkAccess: "com.atproto.managedspace.checkAccess",
 } as const satisfies Record<string, Nsid>;
 
 // Larger than any input the two procedures take
@@ -80,8 +95,16 @@ class XrpcFailure extends Error {
 export async function startXrpcServer(
 	options: XrpcServerOptions,
 ): Promise<RunningXrpcServer> {
+	let api = options.api;
 	const server: Server = createServer((request, response) => {
-		route(options, request)
+		if (
+			options.spaceNotifications !== undefined &&
+			isNotificationCall(request)
+		) {
+			handleNotification(options.spaceNotifications, request, response);
+			return;
+		}
+		route(options, api, request)
 			.then((body) => sendJson(response, 200, body))
 			.catch((error: unknown) => sendFailure(response, error));
 	});
@@ -95,6 +118,9 @@ export async function startXrpcServer(
 	});
 	return {
 		port: (server.address() as AddressInfo).port,
+		attach: (running) => {
+			api = running;
+		},
 		close: () =>
 			new Promise<void>((resolve, reject) =>
 				server.close((error) => (error ? reject(error) : resolve())),
@@ -104,9 +130,10 @@ export async function startXrpcServer(
 
 async function route(
 	options: XrpcServerOptions,
+	attached: CoordinatorApi | undefined,
 	request: IncomingMessage,
 ): Promise<unknown> {
-	const { api, coordinator } = options;
+	const { coordinator } = options;
 	const url = new URL(request.url ?? "/", "http://coordinator.invalid");
 	const method = request.method ?? "GET";
 
@@ -117,6 +144,10 @@ async function route(
 	) {
 		return options.didDocument;
 	}
+	if (attached === undefined) {
+		throw new XrpcFailure(503, "NotReady", "The coordinator is starting");
+	}
+	const api = attached;
 
 	// 2. Procedures: authenticated caller, then the input checked against the lexicon
 	if (method === "POST" && url.pathname === `/xrpc/${METHODS.register}`) {
@@ -137,13 +168,11 @@ async function route(
 		return {};
 	}
 
-	// 3. The access check, asked by the authority's PDS, i.e. signed as the coordinator itself
-	if (method === "GET" && url.pathname === `/xrpc/${METHODS.checkUserAccess}`) {
-		const caller = await authenticate(
-			options,
-			request,
-			METHODS.checkUserAccess,
-		);
+	// 3. The access check, asked by the authority's PDS, i.e. signed as the coordinator itself:
+	//    may the repo read the space, and may it write. Without a repo (a syncer that is no
+	//    account) neither. clientId (the app's OAuth client) plays no part here
+	if (method === "GET" && url.pathname === `/xrpc/${METHODS.checkAccess}`) {
+		const caller = await authenticate(options, request, METHODS.checkAccess);
 		if (caller !== coordinator) {
 			throw new XrpcFailure(
 				403,
@@ -152,25 +181,19 @@ async function route(
 			);
 		}
 		const space = url.searchParams.get("space");
-		const user = url.searchParams.get("user");
-		const access = url.searchParams.get("access");
-		if (
-			space === null ||
-			user === null ||
-			(access !== "read" && access !== "write")
-		) {
-			throw new XrpcFailure(
-				400,
-				"InvalidRequest",
-				"space, user and access are required",
-			);
+		const repo = url.searchParams.get("repo");
+		if (space === null) {
+			throw new XrpcFailure(400, "InvalidRequest", "space is required");
 		}
-		const authorized = await api.checkUserAccess(
-			space as SpaceRef,
-			user as Did,
-			access as AccessKind,
+		if (repo === null) {
+			return { read: false, write: false };
+		}
+		const [read, write] = await Promise.all(
+			(["read", "write"] as const).map((access: AccessKind) =>
+				api.checkUserAccess(space as SpaceRef, repo as Did, access),
+			),
 		);
-		return { authorized };
+		return { read, write };
 	}
 
 	if (url.pathname.startsWith("/xrpc/")) {

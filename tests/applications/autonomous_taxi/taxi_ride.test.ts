@@ -103,6 +103,43 @@ describe("ride task type", () => {
 		assert.equal(coarse.passengers, 2);
 	});
 
+	test("candidates are scored by their distance to the pickup, if they have seats enough", () => {
+		const request = rideTaskType.parseRequest(validRequest);
+		const capacity = (
+			seats: number,
+			$type = "com.hivemind-network.mobility.ride#capacity",
+		) => ({ $type, seats }) as unknown as TypedObject;
+		const near = rideTaskType.candidateScore(request, {
+			position: request.pickup,
+		});
+		const far = rideTaskType.candidateScore(request, {
+			position: request.dropoff,
+			capacity: capacity(4),
+		});
+		assert.equal(near, 0);
+		assert.ok(far !== undefined && far > 1_000);
+		// Two passengers: a vehicle with one seat cannot serve the ride
+		assert.equal(
+			rideTaskType.candidateScore(request, {
+				position: request.pickup,
+				capacity: capacity(1),
+			}),
+			undefined,
+		);
+		// Another task type's capacity says nothing about seats; no position comes last
+		assert.equal(
+			rideTaskType.candidateScore(request, {
+				position: request.pickup,
+				capacity: capacity(1, "com.example.delivery#capacity"),
+			}),
+			0,
+		);
+		assert.equal(
+			rideTaskType.candidateScore(request, {}),
+			Number.POSITIVE_INFINITY,
+		);
+	});
+
 	test("a ride's service points are its pickup and its drop-off", () => {
 		const request = rideTaskType.parseRequest(validRequest);
 		assert.deepEqual(rideTaskType.servicePoints(request), [

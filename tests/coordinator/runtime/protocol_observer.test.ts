@@ -3,7 +3,10 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { TID } from "@atproto/common-web";
 import { l } from "@atproto/lex";
-import { DEFAULT_OBSERVER_CONFIG } from "../../../core/coordinator/config/observer_config.js";
+import {
+	DEFAULT_OBSERVER_CONFIG,
+	type ObserverConfig,
+} from "../../../core/coordinator/config/observer_config.js";
 import { ManualClock } from "../../../core/coordinator/library/clock.js";
 import { ProtocolObserver } from "../../../core/coordinator/runtime/protocol_observer.js";
 import {
@@ -59,7 +62,7 @@ const CONFIG = {
 	afterEndFollowMs: GRACE_MS,
 };
 
-async function observedWorld() {
+async function observedWorld(config: ObserverConfig = CONFIG) {
 	const network = new AtProtocolNetwork();
 	network.registerService(coordinatorServiceId(COORDINATOR), {
 		checkUserAccess: async () => true,
@@ -83,7 +86,7 @@ async function observedWorld() {
 			clock,
 			onEntry: (entry) => entries.push(entry),
 		},
-		CONFIG,
+		config,
 	);
 	await observer.start();
 	const gatewayOf = (did: Did) => new LocalSimGateway(network, did);
@@ -270,6 +273,34 @@ test("logs every record of a ride and when each step was reached", async (t) => 
 	);
 });
 
+// The demo's runner with a crowd of riders: every answer would be read once more than the
+// coordinator reads it, so it leaves the offer intake alone and logs the rest of the ride
+test("without the offer intake, logs no answers and still follows the ride", async (t) => {
+	const world = await observedWorld({ ...CONFIG, followOfferIntake: false });
+	t.after(() => world.observer.stop());
+	const taskId = taskIdFor("nointake");
+
+	await openTask(world, taskId);
+	await answer(world, TAXI_ONE, taskId);
+	await world.settle(5);
+	await world.spaces.assign(taskId, assignment(taskId, TAXI_ONE));
+	await world.spaces.writeTaskState(taskId, state("assigned", TAXI_ONE));
+	await report(world, TAXI_ONE, taskId, "completed");
+	await world.spaces.writeTaskState(taskId, state("completed", TAXI_ONE));
+	await world.settle(GRACE_MS);
+
+	assert.deepEqual(world.anomalies(), []);
+	assert.deepEqual(
+		world.timings().map(({ milestone }) => milestone),
+		["requested", "collected", "assigned", "ended"],
+	);
+	assert.ok(
+		world.entries.every(
+			(entry) => entry.type !== "record" || entry.place !== "offerIntake",
+		),
+	);
+});
+
 test("flags a record written by the wrong role, and a phase after the end phase", async (t) => {
 	const world = await observedWorld();
 	t.after(() => world.observer.stop());
@@ -328,6 +359,44 @@ test("flags an agent assigned to two active tasks once the grace period passed",
 	);
 });
 
+// ADR-018: assigned, the coordinator closes the dispatch by naming the winner and deletes it once
+// the task ended
+test("a dispatch closed by naming the winner counts as closed, and must name the agent of the assignment", async (t) => {
+	const world = await observedWorld();
+	t.after(() => world.observer.stop());
+	await world.spaces.setUpFeedSpace(DOWNTOWN_FEED);
+	await world
+		.gatewayOf(FEED_OWNER)
+		.putRecord(
+			hivemind.feed.declaration.$nsid,
+			"downtown",
+			feedDeclaration() as unknown as TypedObject,
+		);
+	await world.settle();
+	// The task goes to `agent`; its dispatch names `named`
+	const award = async (taskId: TaskId, agent: Did, named: Did) => {
+		await openTask(world, taskId);
+		await answer(world, agent, taskId);
+		await world.settle(5);
+		await world.spaces.assign(taskId, assignment(taskId, agent));
+		await world.spaces.writeDispatch(DOWNTOWN_FEED, {
+			...dispatchFor(taskId, 30_000),
+			assignedAgent: named,
+		});
+		await world.spaces.writeTaskState(taskId, state("assigned", agent));
+	};
+	await award(taskIdFor("named"), TAXI_ONE, TAXI_ONE);
+	await world.settle(GRACE_MS);
+	assert.deepEqual(world.anomalies(), []);
+
+	await award(taskIdFor("misnamed"), TAXI_TWO, TAXI_ONE);
+	await world.settle(GRACE_MS);
+	assert.deepEqual(
+		world.anomalies().map(({ rule }) => rule),
+		["wrongWinner"],
+	);
+});
+
 test("flags a dispatch left open, a late offer and an invalid record", async (t) => {
 	const world = await observedWorld();
 	t.after(() => world.observer.stop());
@@ -365,6 +434,48 @@ test("flags a dispatch left open, a late offer and an invalid record", async (t)
 		world.anomalies().map(({ rule }) => rule),
 		["invalidRecord", "lateOffer", "dispatchLeftOpen"],
 	);
+});
+
+test("leaves agent statuses out of the log, and does not count a dispatch open during selection as left open", async (t) => {
+	const world = await observedWorld();
+	t.after(() => world.observer.stop());
+	await world.spaces.setUpFeedSpace(DOWNTOWN_FEED);
+	await world
+		.gatewayOf(FEED_OWNER)
+		.putRecord(
+			hivemind.feed.declaration.$nsid,
+			"downtown",
+			feedDeclaration() as unknown as TypedObject,
+		);
+	await world.settle();
+	const taskId = taskIdFor("statusnotlogged");
+	await openTask(world, taskId);
+	const logged = world.entries.length;
+
+	// A taxi reports its status (ADR-017)
+	await world.gatewayOf(TAXI_ONE).putSpaceRecord(
+		offerIntakeSpaceRef(COORDINATOR),
+		hivemind.agent.status.$nsid,
+		"self",
+		l.asUnknown$TypedObject({
+			$type: hivemind.agent.status.$nsid,
+			operationalStatus: "available",
+			updatedAt: l.toDatetimeString(START),
+		}),
+	);
+	// The requester chooses: the dispatch stays open meanwhile (ADR-016)
+	await world.spaces.writeTaskState(taskId, state("awaitingSelection"));
+	await world.settle(GRACE_MS);
+	assert.ok(
+		world.entries
+			.slice(logged)
+			.every(
+				(entry) =>
+					entry.type !== "record" ||
+					entry.collection !== hivemind.agent.status.$nsid,
+			),
+	);
+	assert.deepEqual(world.anomalies(), []);
 });
 
 test("a precise offer seen before the dispatch that asked for it is not late", async (t) => {

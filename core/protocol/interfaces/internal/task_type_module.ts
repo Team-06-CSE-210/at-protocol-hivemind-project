@@ -1,4 +1,5 @@
 import type {
+	AgentStatus,
 	FeatureValue,
 	GeoPoint,
 	Nsid,
@@ -67,4 +68,15 @@ export interface TaskTypeModule<RequestPayload, OfferPayload> {
 
 	/** Two-step offers, if agents of the task type answer quick ones first. None: every offer is final as written. */
 	readonly refinement?: RefinementProfile;
+
+	/**
+	 * Pre-filtered dispatch (ADR-017): how well an available agent fits a request by its status
+	 * (agent.status), lower is better; undefined if it cannot serve the request at all. Cheap and
+	 * loose on purpose: it only picks whom to ask, and the agents' offers decide. Rides: the
+	 * distance from the vehicle's coarse position to the pickup, for vehicles with seats enough.
+	 */
+	candidateScore(
+		request: RequestPayload,
+		status: Pick<AgentStatus, "position" | "capacity">,
+	): number | undefined;
 }

@@ -1,14 +1,29 @@
-// The Hivemind PDS for the demo deployment: @atproto/pds at the frozen Spaces alpha every package
-// of this repository uses (ADR-001), started like services/pds/index.ts in bluesky-social/atproto.
+// The Hivemind PDS for the demo deployment: @atproto/pds at the frozen Spaces public beta every
+// package of this repository uses (0.6.4, ADR-015), started like services/pds/index.ts in
+// bluesky-social/atproto.
 // Settings and secrets come from the PDS_* environment variables (pds.env, docker-compose.yml).
 import { envToCfg, envToSecrets, PDS, readEnv } from "@atproto/pds";
+// P-256 through node:crypto (core/protocol/communication/native_crypto.ts, copied here by
+// Dockerfile.pds; Node 24 loads it as TypeScript); HIVEMIND_NATIVE_CRYPTO=0 in pds.env turns it off
+import { installNativeCrypto, NATIVE_CRYPTO_NOTE } from "./native_crypto.ts";
+// Account databases kept open between requests (core/hivemind_pds/actor_db_pool.ts, copied here by
+// Dockerfile.pds); HIVEMIND_DB_POOL=0 in pds.env turns it off
+import { DB_POOL_NOTE, installActorDbPool } from "./actor_db_pool.ts";
+
+if (installNativeCrypto()) {
+	console.log(NATIVE_CRYPTO_NOTE);
+}
 
 const env = readEnv();
 const pds = await PDS.create(envToCfg(env), envToSecrets(env));
+const pool = installActorDbPool(pds.ctx.actorStore);
+if (pool !== undefined) {
+	console.log(DB_POOL_NOTE);
+}
 
 // Caddy asks here before it gets a certificate on demand (Caddyfile): yes for the PDS itself and
 // for the handles of its accounts, no for anything else. The published PDS images serve this
-// route; @atproto/pds of this alpha does not, so without it no handle would get a certificate
+// route; @atproto/pds 0.6.4 does not, so without it no handle would get a certificate
 pds.app.get("/tls-check", async (request, response) => {
 	try {
 		const { domain } = request.query;
@@ -41,6 +56,7 @@ await pds.start();
 console.log(`PDS listening on port ${env.port}`);
 
 process.on("SIGTERM", async () => {
+	await pool?.closeAll();
 	await pds.destroy();
 	process.exit(0);
 });

@@ -140,32 +140,32 @@ export class AtprotoSpaces implements SpaceService {
 	): Promise<() => void> {
 		return this.watchIntake(
 			requestIntakeSpaceRef(this.coordinator),
-			hivemind.requester.request.$nsid,
+			[hivemind.requester.request.$nsid],
 			onChange,
 		);
 	}
 
-	// Follow the offer intake: the offers already in it, then new, changed and deleted ones.
-	// TaskRunner validates the offers, checks the agents and the deadlines.
+	// Follow the offer intake: the offers and agent statuses (ADR-017) already in it, then new,
+	// changed and deleted ones. TaskRunner validates them, checks the agents and the deadlines.
 	watchOfferIntake(
 		onChange: (change: RecordChange) => void,
 	): Promise<() => void> {
 		return this.watchIntake(
 			offerIntakeSpaceRef(this.coordinator),
-			hivemind.agent.offer.$nsid,
+			[hivemind.agent.offer.$nsid, hivemind.agent.status.$nsid],
 			onChange,
 		);
 	}
 
-	// Follow one intake and pass on its own collection only
+	// Follow one intake and pass on its own collections only
 	private watchIntake(
 		space: SpaceRef,
-		collection: string,
+		collections: readonly string[],
 		onChange: (change: RecordChange) => void,
 	): Promise<() => void> {
 		return this.gateway.watchSpace(space, (change) => {
 			// Access is per space, not per collection, so pass on the intake's own records only
-			if (change.space === space && change.collection === collection) {
+			if (change.space === space && collections.includes(change.collection)) {
 				onChange(change);
 			}
 		});

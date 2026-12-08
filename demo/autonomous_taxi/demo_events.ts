@@ -33,6 +33,8 @@ export interface Zone {
 	// AT-URI of the feed.declaration record
 	uri: string;
 	displayName: string;
+	// Its colour on the map, and the colour of the taxis that cruise in it (zone_colors.ts)
+	color: string;
 	coverage: Coverage;
 	access: "public" | "private";
 	// Display name of the feed owner that declared it
@@ -55,8 +57,6 @@ export interface Zone {
 export interface Operator {
 	did: string;
 	displayName: string;
-	// Colour of its taxis on the map
-	color: string;
 	// Its registration status at the coordinator
 	status: string;
 	taxiDids: string[];
@@ -116,6 +116,10 @@ export interface Taxi {
 	operatorDid: string;
 	// Display name of the operator that enrolled it
 	operatorName: string;
+	// AT-URI of the zone it belongs to, and its colour on the map: the zone's, in its operator's
+	// shade there (zone_colors.ts). No zone for a taxi whose operator follows no feed
+	zone?: string;
+	color: string;
 	model: string;
 	plate: string;
 	seats: number;
@@ -203,6 +207,9 @@ export interface Ride {
 	riderDropoff?: GeoPoint;
 	passengers: number;
 	phase?: TaskPhase;
+	// How widely the coordinator searches (taskState#search, ADR-017): the batch under way, of how
+	// many, and the taxis asked so far; kept in the end phase
+	search?: { batch: number; batches: number; candidates: number };
 	// Ranked options in choose mode, best first
 	options: RideOption[];
 	// Choose mode: the deadline for the selection
@@ -365,11 +372,18 @@ export type DemoEvent =
 			// Name of the route service, if any
 			routing?: string;
 			limits: CommandLimits;
+			// While the runner starts: how far it is; none once the demo runs
+			setup?: DemoSetup;
+			// The crowd of riders besides the page's, if there is one
+			crowd?: CrowdStats;
+			// Its riders who wait at their pickups
+			crowdRiders?: CrowdRider[];
 	  }
 	| { type: "zone"; zone: Zone }
 	// An operator changed: its status after a payment, or its invoice after an assignment
 	| { type: "operator"; operator: Operator }
-	| { type: "taxiMoved"; did: string; position: GeoPoint }
+	// Taxis moved since the last such event, each to its latest position (DemoConfig.moveBatchMs)
+	| { type: "taxisMoved"; moves: TaxiMove[] }
 	| { type: "taxiStatus"; did: string; status: TaxiStatus }
 	// A taxi starts a leg of its ride (course), or the ride is over (none)
 	| { type: "taxiCourse"; did: string; course?: Course }
@@ -382,7 +396,47 @@ export type DemoEvent =
 	| { type: "coordinatorTask"; task: CoordinatorTask }
 	| { type: "step"; step: ProtocolStep }
 	// The time scale now, and a new one that waits for the next assignment round, if any
-	| { type: "timeScale"; timeScale: number; next?: NextTimeScale };
+	| { type: "timeScale"; timeScale: number; next?: NextTimeScale }
+	// The runner starts (setup), or now runs (none); a new snapshot with the scene follows
+	| { type: "setup"; setup?: DemoSetup }
+	| { type: "crowd"; crowd: CrowdStats }
+	// A rider of the crowd started or stopped waiting at the pickup, or learned its taxi: all who
+	// wait now
+	| { type: "crowdRiders"; riders: CrowdRider[] };
+
+// One taxi's new position
+export interface TaxiMove {
+	did: string;
+	position: GeoPoint;
+}
+
+// How far the runner is while it starts: the taxis that follow their feeds, and the riders of the
+// crowd registered, of how many
+export interface DemoSetup {
+	taxisReady: number;
+	taxis: number;
+	ridersReady: number;
+	riders: number;
+}
+
+// The crowd of riders besides the page's (crowd.ts): how many, and how their rides went
+export interface CrowdStats {
+	riders: number;
+	requests: number;
+	assigned: number;
+	completed: number;
+	noOffers: number;
+	otherEnds: number;
+}
+
+// A rider of the crowd who waits at the pickup: from the request until the taxi has them on board
+// or the ride ends without them
+export interface CrowdRider {
+	taskId: string;
+	pickup: GeoPoint;
+	// DID of the taxi assigned, once one is
+	taxi?: string;
+}
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Commands

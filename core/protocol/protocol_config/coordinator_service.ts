@@ -1,7 +1,7 @@
 import type { Did } from "../interfaces/internal/types.js";
 
 // The coordinator's two entries in its DID document (ADR-006). Requesters, operators and agents
-// call the coordinator's XRPC procedures through its service entry; PDSes reach checkUserAccess
+// call the coordinator's XRPC procedures through its service entry; PDSes reach checkAccess
 // through it. Agents check assignments against its attestation key.
 // Used by: hivemind_sdk/ (AtprotoGateway.callProcedure, attestation_verifier.ts),
 // core/coordinator/config/identity_config.ts, core/coordinator/main.ts
