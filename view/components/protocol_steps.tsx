@@ -4,6 +4,7 @@ import type {
 	StepCategory,
 } from "../../demo/autonomous_taxi/demo_events";
 import { NSID_PREFIX } from "../library/message_types";
+import type { DistanceUnit } from "../library/units";
 import type { ViewConfig } from "../view_config";
 
 // The protocol inspector at the bottom of the page: every step on the protocol with its time,
@@ -13,7 +14,8 @@ import type { ViewConfig } from "../view_config";
 // the log entry each step comes from (the observer's JSON line, as
 // core/coordinator/runtime/protocol_observer.ts writes it). A click on a step shows its record on
 // the right. Only the demo sees all of this: the observer reads every space with the
-// coordinator's account; no participant can. Drag the top edge to resize, or Expand and Shrink.
+// coordinator's account; no participant can. Drag the top edge to resize; Hide leaves only the
+// bar, with its filters and switches (among them the page's choice of kilometers or miles).
 // Used by: components/demo_view.tsx
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -50,17 +52,24 @@ interface ProtocolInspectorProps {
 	// Task of the ride in the Ride tab
 	currentTaskId?: string;
 	config: ViewConfig;
+	// Kilometers or miles on the whole page, and the viewer's switch between them: it sits here,
+	// with the page's other switches
+	unit: DistanceUnit;
+	onUnit(unit: DistanceUnit): void;
 }
 
 export default function ProtocolInspector({
 	steps,
 	currentTaskId,
 	config,
+	unit,
+	onUnit,
 }: ProtocolInspectorProps) {
 	const { initial, min, maxShare } = config.inspectorHeight;
 	const [height, setHeight] = useState(initial);
 	const [dragging, setDragging] = useState(false);
-	const [expanded, setExpanded] = useState(false);
+	// Hidden: only the bar with its filters and switches is left, the steps are out of the way
+	const [collapsed, setCollapsed] = useState(false);
 	const [hidden, setHidden] = useState<Set<StepCategory>>(new Set());
 	const [currentOnly, setCurrentOnly] = useState(false);
 	const [showLog, setShowLog] = useState(false);
@@ -82,7 +91,6 @@ export default function ProtocolInspector({
 		const startY = event.clientY;
 		const startHeight = height;
 		setDragging(true);
-		setExpanded(false);
 		const move = (moveEvent: PointerEvent) =>
 			setHeight(
 				Math.min(
@@ -119,16 +127,18 @@ export default function ProtocolInspector({
 
 	return (
 		<section
-			className="inspector"
-			style={{ height }}
+			className={`inspector${collapsed ? " is-collapsed" : ""}`}
+			style={collapsed ? undefined : { height }}
 			aria-labelledby="inspector-heading"
 		>
-			{/* A pointer-only resize handle; Expand and Shrink do the same from the keyboard */}
-			<div
-				className={`inspector__resize${dragging ? " is-dragging" : ""}`}
-				onPointerDown={startResize}
-				title="Drag to resize"
-			/>
+			{/* A pointer-only resize handle, while the steps show */}
+			{!collapsed && (
+				<div
+					className={`inspector__resize${dragging ? " is-dragging" : ""}`}
+					onPointerDown={startResize}
+					title="Drag to resize"
+				/>
+			)}
 			<header className="inspector__bar">
 				<h2 id="inspector-heading">Protocol inspector</h2>
 				<span className="inspector__count">
@@ -170,20 +180,29 @@ export default function ProtocolInspector({
 					/>
 					Show log entries
 				</label>
+				<label
+					className="toggle-field toggle-field--inline"
+					title="Distances on this page in miles and feet instead of kilometers and meters. The protocol's records stay in meters."
+				>
+					<input
+						type="checkbox"
+						checked={unit === "mi"}
+						onChange={(event) => onUnit(event.target.checked ? "mi" : "km")}
+					/>
+					Miles
+				</label>
 				<button
 					type="button"
 					className="text-button"
-					aria-expanded={expanded}
-					onClick={() => {
-						setHeight(expanded ? initial : maxHeight());
-						setExpanded(!expanded);
-					}}
+					aria-expanded={!collapsed}
+					aria-controls="inspector-body"
+					onClick={() => setCollapsed(!collapsed)}
 				>
-					{expanded ? "Shrink" : "Expand"}
+					{collapsed ? "Show" : "Hide"}
 				</button>
 			</header>
 
-			<div className="inspector__body">
+			<div className="inspector__body" id="inspector-body" hidden={collapsed}>
 				<ol className="trace-list" aria-label="Protocol steps, newest first">
 					{shown.length === 0 && (
 						<li className="trace-list__empty">

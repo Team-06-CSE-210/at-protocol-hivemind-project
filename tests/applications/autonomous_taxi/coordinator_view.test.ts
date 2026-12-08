@@ -106,7 +106,7 @@ function watch() {
 	const seenBy = {
 		task: undefined as CoordinatorTask | undefined,
 		statuses: [] as [string, TaxiStatus][],
-		assigned: [] as string[],
+		completed: [] as [string, number][],
 		over: [] as [string, string][],
 	};
 	const view = new CoordinatorView({
@@ -114,7 +114,8 @@ function watch() {
 		onTask: (task) => {
 			seenBy.task = task;
 		},
-		onAssignment: (agent) => seenBy.assigned.push(agent),
+		onRideCompleted: (agent, fareMinor) =>
+			seenBy.completed.push([agent, fareMinor]),
 		onTaxiStatus: (did, status) => seenBy.statuses.push([did, status]),
 		onRideOver: (taskId, agent) => seenBy.over.push([taskId, agent]),
 	});
@@ -224,7 +225,8 @@ test("the assignment makes one taxi assigned and frees the others that offered",
 		taskState("assigned"),
 	);
 
-	assert.deepEqual(seenBy.assigned, [TAXI_ONE]);
+	// Assigned is not completed: nothing to pay for yet
+	assert.deepEqual(seenBy.completed, []);
 	assert.equal(seenBy.task?.assignedAgent, TAXI_ONE);
 	assert.equal(seenBy.task?.phase, "assigned");
 	assert.deepEqual(seenBy.statuses, [
@@ -291,6 +293,27 @@ test("the assigned taxi's reports say what it does, and its last one frees it", 
 	// The taxi finished the ride itself: nothing to end
 	observe(taskState("completed"));
 	assert.deepEqual(seenBy.over, []);
+});
+
+test("a completed ride is reported once, at the fare of its assignment's terms", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		assignment(TAXI_ONE),
+		taskState("assigned"),
+		progress(TAXI_ONE, "completed"),
+	);
+	assert.deepEqual(seenBy.completed, []);
+
+	// The task's end counts, and a repeated end record does not count again
+	observe(taskState("completed"), taskState("completed"));
+	assert.deepEqual(seenBy.completed, [[TAXI_ONE, 1_450]]);
+});
+
+test("a ride that did not complete is not reported", () => {
+	const { seenBy, observe } = watch();
+	observe(assignment(TAXI_ONE), taskState("assigned"), taskState("cancelled"));
+
+	assert.deepEqual(seenBy.completed, []);
 });
 
 test("a ride cancelled after the assignment frees its taxi, and a late report does not hold it again", () => {

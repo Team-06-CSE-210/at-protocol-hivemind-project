@@ -155,9 +155,7 @@ async function main(): Promise<void> {
 	// The runner's per-entry work: words for the terminal and the page, the coordinator view
 	const stream = new EventStream(config, fleet.timeScale, {
 		currency: "USD",
-		monthlyFeePerAgentMinor: 0,
-		includedAssignmentsPerAgent: 0,
-		feePerThousandExtraAssignmentsMinor: 0,
+		rideFeePercent: 0,
 	});
 	const send: EventStream["send"] = (event) => {
 		counters.events++;
@@ -179,7 +177,7 @@ async function main(): Promise<void> {
 				send({ type: "coordinatorTask", task });
 			}
 		},
-		onAssignment: () => {},
+		onRideCompleted: () => {},
 		onTaxiStatus: (did, status) => {
 			send({ type: "taxiStatus", did, status });
 			crowd?.noteTaxiStatus(did, status);

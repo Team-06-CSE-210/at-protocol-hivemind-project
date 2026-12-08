@@ -93,9 +93,7 @@ async function listening(
 }> {
 	const stream = new EventStream(CONFIG, 10, {
 		currency: "USD",
-		monthlyFeePerAgentMinor: 2_000,
-		includedAssignmentsPerAgent: 100,
-		feePerThousandExtraAssignmentsMinor: 500,
+		rideFeePercent: 2,
 	});
 	stream.setScene({
 		zones: [],
@@ -217,9 +215,7 @@ test("a page gets the scene and the command limits as a snapshot, then every eve
 		operators: [],
 		billingPlan: {
 			currency: "USD",
-			monthlyFeePerAgentMinor: 2_000,
-			includedAssignmentsPerAgent: 100,
-			feePerThousandExtraAssignmentsMinor: 500,
+			rideFeePercent: 2,
 		},
 		taxis: [taxi()],
 		you: { name: "Thomas" },

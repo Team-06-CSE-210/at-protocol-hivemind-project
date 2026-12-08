@@ -15,7 +15,12 @@ import {
 	rideUnderWay,
 	taxiNameOf,
 } from "../library/demo_state";
-import { coordinatesOf, metersBetween } from "../library/geo_points";
+import { metersBetween } from "../library/geo_points";
+import {
+	type DistanceUnit,
+	distanceOf,
+	shortDistanceOf,
+} from "../library/units";
 import type { ViewConfig } from "../view_config";
 
 // The Ride tab, split by who can see what:
@@ -106,6 +111,8 @@ interface RideTabProps {
 	state: DemoState;
 	task?: CoordinatorTask;
 	config: ViewConfig;
+	// Kilometers or miles, the viewer's choice (library/units.ts)
+	unit: DistanceUnit;
 	focusedZone?: string;
 	onFocusZone(uri: string): void;
 	// A click on the pickup or the destination: show it on the map
@@ -117,6 +124,7 @@ export default function RideTab({
 	state,
 	task,
 	config,
+	unit,
 	focusedZone,
 	onFocusZone,
 	onShowPlace,
@@ -140,6 +148,7 @@ export default function RideTab({
 					<ActiveRide
 						ride={ride}
 						places={state.riderPlaces}
+						unit={unit}
 						shownOptions={config.shownOptions}
 						timeScale={state.timeScale}
 						nameOf={nameOf}
@@ -150,6 +159,7 @@ export default function RideTab({
 					<RequestForm
 						state={state}
 						config={config}
+						unit={unit}
 						onShowPlace={onShowPlace}
 						send={send}
 					/>
@@ -206,9 +216,10 @@ export default function RideTab({
 function RequestForm({
 	state,
 	config,
+	unit,
 	onShowPlace,
 	send,
-}: Pick<RideTabProps, "state" | "config" | "onShowPlace" | "send">) {
+}: Pick<RideTabProps, "state" | "config" | "unit" | "onShowPlace" | "send">) {
 	const { ride, refusal, riderPlaces } = state;
 	const [passengers, setPassengers] = useState(2);
 	// What the runner takes; before its first snapshot, only the number shown
@@ -285,36 +296,31 @@ function RequestForm({
 				</p>
 			)}
 			{riderPlaces !== undefined && (
-				<Places places={riderPlaces} onShow={onShowPlace} />
+				<Places places={riderPlaces} unit={unit} onShow={onShowPlace} />
 			)}
+			<p className="ride-form__hint">
+				Drag the pins on the map to set your pickup and destination.
+			</p>
 			{/* Before any taxi has offered: the drive between the places and the nearest free taxi's
 			    way to the pickup, both along the roads, from the runner's one look at them */}
 			{riderPlaces?.tripSeconds !== undefined &&
 				riderPlaces.tripMeters !== undefined && (
-					<p className="trip-estimate">
+					<p
+						className="trip-estimate"
+						title={`${distanceOf(riderPlaces.tripMeters, unit)} by road, as of when the places were set. Each taxi's own times come with its offer.`}
+					>
+						Estimated trip duration:{" "}
+						<strong>{minutesOf(riderPlaces.tripSeconds)} ride</strong>
 						{wait === undefined ? (
-							<>
-								No free taxi is near enough right now. The drive itself takes{" "}
-								<strong>about {minutesOf(riderPlaces.tripSeconds)}</strong>
-							</>
+							". No free taxi is near right now."
 						) : (
 							<>
-								<strong>
-									About {minutesOf(wait + riderPlaces.tripSeconds)}
-								</strong>{" "}
-								to the destination with the nearest free taxi: {minutesOf(wait)}{" "}
-								until it is at the pickup, {minutesOf(riderPlaces.tripSeconds)}{" "}
-								for the drive
+								{" "}
+								+ <strong>{minutesOf(wait)} until pickup</strong>
 							</>
-						)}{" "}
-						({(riderPlaces.tripMeters / 1000).toFixed(1)} km). By road, as of
-						when the places were set; each taxi's own times come with its offer.
+						)}
 					</p>
 				)}
-			<p className="ride-form__hint">
-				On the map: drag the rider to move the pickup, drag the cross-hair to
-				move the destination. Click a place above to see it on the map.
-			</p>
 
 			<div className="field-row">
 				<span id="passengers-label">Passengers</span>
@@ -479,13 +485,15 @@ function NotInZonePrompt({ onConfirm }: { onConfirm(): void }) {
 	);
 }
 
-// Where the ride starts and ends: the address near each, for the viewer to recognise the place,
-// and the coordinates, which are what the request carries
+// Where the ride starts and ends: the address near each, for the viewer to recognise the place.
+// The request carries the coordinates, which the inspector shows with its record
 function Places({
 	places,
+	unit,
 	onShow,
 }: {
 	places: RiderPlaces;
+	unit: DistanceUnit;
 	onShow(point: GeoPoint): void;
 }) {
 	return (
@@ -496,6 +504,7 @@ function Places({
 				point={places.pickup}
 				address={places.pickupAddress}
 				roadside={places.pickupRoadside}
+				unit={unit}
 				onShow={onShow}
 			/>
 			<Place
@@ -504,6 +513,7 @@ function Places({
 				point={places.dropoff}
 				address={places.dropoffAddress}
 				roadside={places.dropoffRoadside}
+				unit={unit}
 				onShow={onShow}
 			/>
 		</dl>
@@ -511,14 +521,15 @@ function Places({
 }
 
 // One place, on a line of its own: the street on the first line (cut short with an ellipsis, the
-// whole address in its tooltip; a click shows the place on the map), the area and the
-// coordinates below; and, for a place off the road, how far away at the roadside the taxi stops
+// whole address in its tooltip; a click shows the place on the map), the area below; and, for a
+// place off the road, how far away at the roadside the taxi stops
 function Place({
 	kind,
 	label,
 	point,
 	address,
 	roadside,
+	unit,
 	onShow,
 }: {
 	kind: "pickup" | "dropoff";
@@ -526,6 +537,7 @@ function Place({
 	point: GeoPoint;
 	address?: string;
 	roadside?: GeoPoint;
+	unit: DistanceUnit;
 	onShow(point: GeoPoint): void;
 }) {
 	// "3852 First Avenue, San Diego": the street, then the area
@@ -542,14 +554,13 @@ function Place({
 				>
 					{street}
 				</button>
-				<span className="place__where">
-					{area.length > 0 && <span>{area.join(", ")}</span>}
-					<code>{coordinatesOf(point)}</code>
-				</span>
+				{area.length > 0 && (
+					<span className="place__where">{area.join(", ")}</span>
+				)}
 				{roadside !== undefined && (
 					<span className="place__roadside">
 						Off the road: the taxi stops at the roadside,{" "}
-						{Math.round(metersBetween(point, roadside))} m away
+						{shortDistanceOf(metersBetween(point, roadside), unit)} away
 					</span>
 				)}
 			</dd>
@@ -561,6 +572,7 @@ function Place({
 function ActiveRide({
 	ride,
 	places,
+	unit,
 	shownOptions,
 	timeScale,
 	nameOf,
@@ -569,6 +581,7 @@ function ActiveRide({
 }: {
 	ride: Ride;
 	places?: RiderPlaces;
+	unit: DistanceUnit;
 	shownOptions: number;
 	// Simulated seconds per real second
 	timeScale: number;
@@ -607,10 +620,13 @@ function ActiveRide({
 				))}
 			</ol>
 
-			{places !== undefined && <Places places={places} onShow={onShowPlace} />}
+			{places !== undefined && (
+				<Places places={places} unit={unit} onShow={onShowPlace} />
+			)}
 
 			{(ride.phase === undefined || ride.phase === "collecting") && (
-				<p>
+				<p className="waiting-note">
+					<span className="waiting-dots" aria-hidden="true" />
 					The request for {ride.passengers} passenger
 					{ride.passengers === 1 ? "" : "s"} is with the coordinator.{" "}
 					{searchText(ride.search)}
@@ -689,7 +705,7 @@ function ActiveRide({
 							</div>
 							<div>
 								<dt>Trip</dt>
-								<dd>{(terms.tripDistanceMeters / 1000).toFixed(1)} km</dd>
+								<dd>{distanceOf(terms.tripDistanceMeters, unit)}</dd>
 							</div>
 							<div>
 								<dt>{onBoard ? "Trip time" : "Pickup in"}</dt>
@@ -769,10 +785,13 @@ function CoordinatorView({
 	return (
 		<div className="coordinator-task">
 			<p className="coordinator-task__phase">
-				<span
-					className={`phase-mark ${phase?.mark ?? "is-open"}`}
-					aria-hidden="true"
-				/>
+				{/* Still open (collecting, or waiting for the rider's choice): dots that turn, so the
+				    wait shows; decided: a dot in the outcome's colour */}
+				{(phase?.mark ?? "is-open") === "is-open" ? (
+					<span className="waiting-dots" aria-hidden="true" />
+				) : (
+					<span className={`phase-mark ${phase?.mark}`} aria-hidden="true" />
+				)}
 				{phase?.label ?? "Request received"}
 				<span className="coordinator-task__counts">
 					{task.offers.length} of {eligible} taxis answered

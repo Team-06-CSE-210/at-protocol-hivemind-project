@@ -283,17 +283,22 @@ function PlainMap({
 		() => [...zones].sort((a, b) => areaOf(b.coverage) - areaOf(a.coverage)),
 		[zones],
 	);
-	const matched = new Set(task?.dispatchedZones ?? []);
+	// Offers are being collected for the page's request: no taxi is assigned yet
+	const collecting =
+		underWay &&
+		task?.assignedAgent === undefined &&
+		(ride?.phase === undefined ||
+			ride.phase === "collecting" ||
+			ride.phase === "awaitingSelection");
+	// The feeds the request went to stand out only for that long: with a taxi assigned, and after
+	// the ride, every zone is back in its own colour
+	const matched = new Set(collecting ? (task?.dispatchedZones ?? []) : []);
 	// The operators whose taxis got the call for offers: those on a feed the request went to
 	const called = new Set(
 		zones
 			.filter(({ uri }) => matched.has(uri))
 			.flatMap(({ operatorDids }) => operatorDids),
 	);
-	const collecting =
-		ride?.phase === undefined ||
-		ride.phase === "collecting" ||
-		ride.phase === "awaitingSelection";
 
 	return (
 		<>
@@ -353,7 +358,7 @@ function PlainMap({
 					/>
 				))}
 
-				{underWay && collecting && places !== undefined && (
+				{collecting && places !== undefined && (
 					<CallsForOffers
 						pickup={places.pickup.roadside ?? places.pickup.pin}
 						taxis={taxis.filter(({ did, operatorDid }) =>
@@ -520,8 +525,9 @@ function waitText(taxis: Taxi[], taxi: string | undefined): string {
 		: `${coming} is on its way`;
 }
 
-// One zone: its coverage as a circle or polygon in its colour, named in a tooltip. A zone the
-// current request went to is outlined in magenta; the zone the Spaces tab points out is filled
+// One zone: its coverage as a circle or polygon in its colour, named in a tooltip. A zone that is
+// asked for offers on the page's request is outlined in magenta, until a taxi is assigned; the
+// zone the Spaces tab points out is filled
 function ZoneShape({
 	zone,
 	colors,
@@ -933,7 +939,7 @@ function Legend({
 			))}
 			<div className="map-legend__row">
 				<LegendLine color={colors.magenta} dashArray={ZONE_DASH.public} />
-				Feed the request was sent to
+				Feed asked for offers right now
 			</div>
 			<div className="map-legend__row">
 				<LegendLine color={colors.magenta} />

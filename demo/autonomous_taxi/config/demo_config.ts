@@ -1,5 +1,6 @@
 import type { CommandLimits } from "../demo_events.js";
 import type { PlaceNamesConfig } from "../place_names.js";
+import type { RideFeeConfig } from "../ride_fees.js";
 import type { OsrmRoutingConfig } from "../simulation/road_routes.js";
 import type { UsersConfig } from "../user_sessions.js";
 import type { OperatorShade } from "../zone_colors.js";
@@ -39,6 +40,9 @@ export interface DemoConfig {
 	// back. Changes of who is present settle for presenceSettleMs first
 	readonly sharedFrom: number;
 	readonly sharedTimeScale: number;
+	// What operators pay Hivemind in the demo: a share of every completed ride's fare
+	// (ride_fees.ts)
+	readonly rideFee: RideFeeConfig;
 	readonly presenceSettleMs: number;
 	// How often the other people's riders on the map are brought up to date, at most
 	readonly ridersSyncMs: number;
@@ -139,6 +143,7 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	},
 	sharedFrom: 2,
 	sharedTimeScale: 5,
+	rideFee: { percent: 2, currency: "USD" },
 	presenceSettleMs: 5_000,
 	ridersSyncMs: 5_000,
 	commandLimits: {
