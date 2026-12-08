@@ -72,7 +72,9 @@ import { LoadMonitor } from "./load_monitor.js";
 // Dispatches are pre-filtered (ADR-017): each names the agents that may answer, those that fit
 // the task best by the status they report into the offer intake (AgentStatusIndex), as many as
 // the task type's batch and the load allow. While none of them takes the task, the next batch
-// asks more, up to searchBatches; then the task ends in noOffers.
+// asks more, up to searchBatches; then the task ends in noOffers. With assignment rounds each
+// batch lasts until a round, also one that finds no agent to add: the search widens only after
+// a round that could not assign the task.
 //
 // Every state change is stored first, marked as not yet published, and then published: the space
 // writes and billing the state implies, all idempotent (commit, sync, publish). Writes that fail
@@ -540,7 +542,9 @@ export class TaskRunner {
 
 		// 4. The task space exists in every case, so the requester can read the phase. With feeds,
 		//    the first batch of agents to ask (ADR-017); a request that keeps an earlier one starts
-		//    at the widest. With no agent free to ask, the task ends in noOffers at once
+		//    at the widest. With assignment rounds the batch runs its round even with no agent free
+		//    to ask yet: one freed meanwhile is asked by the next. Without, the task ends in noOffers
+		//    at once
 		const now = clock.now();
 		const task: TaskRecord = {
 			taskId,
@@ -931,6 +935,11 @@ export class TaskRunner {
 		if (isRefining(task)) {
 			return preciseAnswersComplete(task);
 		}
+		// A batch that asks no one (with assignment rounds, none was free yet) waits for no answer:
+		// the next round ends it
+		if (task.search?.candidates.length === 0) {
+			return true;
+		}
 		return everyEligibleAgentAnswered(
 			task.search === undefined
 				? await this.eligibleAgents(task)
@@ -1303,10 +1312,13 @@ export class TaskRunner {
 	// Pre-filtered dispatch (ADR-017)
 	// * * * * * * * * * * * * * * * * * *
 
-	// Start the first batch from `from` on that names agents not asked before: those asked before
-	// stay asked, their answers count, and the answer window starts again. Each batch names as many
-	// in all as batchSize allows; only the agents it adds count against the budget. False if no
-	// batch up to the last finds an agent to add
+	// Start the batch `from`: it names the agents asked before, who stay asked and whose answers
+	// count, and the free agents not asked yet, as many in all as batchSize allows; only those it
+	// adds count against the budget. The answer window starts again. With assignment rounds a batch
+	// that finds no agent to add runs all the same, so each batch lasts until a round and the
+	// search widens only after a round that could not assign the task; its call for offers is not
+	// written again (publish). Without rounds such a batch is skipped, as nothing but its answer
+	// window would end it. False if no batch up to the last runs
 	private async startBatch(
 		task: TaskRecord,
 		from: number,
@@ -1335,10 +1347,12 @@ export class TaskRunner {
 				),
 			);
 			const added = free.slice(0, Math.max(0, size - asked.length));
-			if (added.length === 0) {
+			if (added.length === 0 && !this.roundsRun()) {
 				continue;
 			}
-			this.candidateMonitor.record(taskType, added.length, now);
+			if (added.length > 0) {
+				this.candidateMonitor.record(taskType, added.length, now);
+			}
 			task.search = { batch, batches, candidates: [...asked, ...added] };
 			task.refinement = undefined;
 			const deadline = respondBy(
@@ -1360,7 +1374,7 @@ export class TaskRunner {
 	}
 
 	// None of the agents asked so far took the task: the next batch asks more of them; with none
-	// left to ask, the task ends in noOffers with its search marked as done (the last batch), so
+	// left to run, the task ends in noOffers with its search marked as done (the last batch), so
 	// the requester knows even the widest found no agent
 	private async widenOrFinish(task: TaskRecord): Promise<void> {
 		const { search } = task;
@@ -1616,9 +1630,15 @@ export class TaskRunner {
 		//    task is assigned they close by naming the winner, who joined the task space before
 		//    (ADR-018): the agents that answered learn from the feed whether they won, and only the
 		//    winner opens the task space. They are deleted once the task ends, and at once when it
-		//    ends without an assignment
+		//    ends without an assignment. While collecting, a call is written again only when it
+		//    asks someone new (a batch that adds agents, a refinement): every agent of a feed reads
+		//    each change of it. One that names no agent is not written at all
 		if (state.phase === "collecting") {
-			await this.writeDispatches(task);
+			const call = callFor(task);
+			if (call !== undefined && written.call !== call) {
+				await this.writeDispatches(task);
+				written.call = call;
+			}
 		} else if (
 			state.phase === "assigned" &&
 			assignment !== undefined &&
@@ -1918,6 +1938,25 @@ function isRefining(task: TaskRecord): boolean {
 // refinement's respondBy
 function collectionDeadline(task: TaskRecord): string | undefined {
 	return isRefining(task) ? task.refinement?.respondBy : task.state.respondBy;
+}
+
+// What a collecting task's call for offers asks, as a key that changes when it asks someone new:
+// the agents it names (ADR-017) and those asked for a precise offer, until when (ADR-013). A
+// task stored before ADR-017 names none and asks every eligible agent. Undefined: it asks no one
+function callFor(task: TaskRecord): string | undefined {
+	const { search, refinement } = task;
+	if (
+		search !== undefined &&
+		search.candidates.length === 0 &&
+		(refinement === undefined || refinement.agents.length === 0)
+	) {
+		return undefined;
+	}
+	return JSON.stringify([
+		search?.candidates ?? "every eligible agent",
+		refinement?.agents ?? [],
+		refinement?.respondBy ?? "",
+	]);
 }
 
 // Whether an agent's answer still counts: only from the candidates the dispatches name (ADR-017),

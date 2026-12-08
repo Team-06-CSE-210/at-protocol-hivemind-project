@@ -189,7 +189,7 @@ describe("assignment rounds", () => {
 		assert.deepEqual(harness.errors, []);
 	});
 
-	test("a task the round has no free taxi for ends in noOffers", async (context) => {
+	test("a task the rounds have no free taxi for widens one batch a round, then ends in noOffers", async (context) => {
 		const harness = await seededHarness();
 		context.after(() => harness.runner.stop());
 		const { spaces } = harness;
@@ -211,7 +211,20 @@ describe("assignment rounds", () => {
 
 		await advance(harness, 10_000);
 		assert.equal(spaces.assignments.get(first)?.agent, TAXI_ONE);
+		// No taxi left to add: the next batch asks no one new, and waits for the next round all
+		// the same, so a taxi freed meanwhile could still take the task
+		assert.equal(spaces.phaseOf(second), "collecting");
+		assert.equal(spaces.lastState(second)?.search?.batch, 2);
+		await advance(harness, 10_000);
+		assert.equal(spaces.phaseOf(second), "collecting");
+		assert.equal(spaces.lastState(second)?.search?.batch, 3);
+		await advance(harness, 10_000);
 		assert.equal(spaces.phaseOf(second), "noOffers");
+		assert.deepEqual(spaces.lastState(second)?.search, {
+			batch: 3,
+			batches: 3,
+			candidates: 2,
+		});
 		assert.deepEqual(harness.errors, []);
 	});
 

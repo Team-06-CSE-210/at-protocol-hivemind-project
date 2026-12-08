@@ -232,7 +232,71 @@ describe("pre-filtered dispatch", () => {
 		});
 	});
 
-	test("with no free taxi to ask, the task ends in noOffers at once", async (context) => {
+	test("with assignment rounds, a batch with no taxi to add still waits its round, and its call is not written again", async (context) => {
+		const world = await harness({ ...CONFIG, assignmentIntervalMs: 10_000 });
+		context.after(() => world.runner.stop());
+		const writes: string[] = [];
+		const writeDispatch = world.spaces.writeDispatch.bind(world.spaces);
+		world.spaces.writeDispatch = async (feed, dispatch) => {
+			writes.push((dispatch.candidates ?? []).join(","));
+			await writeDispatch(feed, dispatch);
+		};
+		world.report(TAXI_ONE, { position: NEAR_PICKUP });
+		world.report(TAXI_TWO, { position: FAR_FROM_PICKUP });
+		for (const taxi of [TAXI_THREE, TAXI_FOUR]) {
+			world.report(taxi, { operationalStatus: "busy" });
+		}
+		const taskId = taskIdFor("pacedsearch");
+		world.spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await world.settled();
+		world.spaces.pushOffer(created(TAXI_ONE, "d1", decline(taskId)));
+		world.spaces.pushOffer(created(TAXI_TWO, "d2", decline(taskId)));
+		await world.settled();
+		// Everyone asked has answered; the round ends the batch, not the answers
+		assert.equal(world.spaces.lastState(taskId)?.search?.batch, 1);
+
+		// The first round: batch 2 finds no free taxi to add, and runs all the same
+		world.clock.advanceBy(10_000);
+		await world.settled();
+		assert.equal(world.spaces.phaseOf(taskId), "collecting");
+		assert.deepEqual(world.spaces.lastState(taskId)?.search, {
+			batch: 2,
+			batches: 2,
+			candidates: 2,
+		});
+		// The second round: the last batch found no taker either
+		world.clock.advanceBy(10_000);
+		await world.settled();
+		assert.equal(world.spaces.phaseOf(taskId), "noOffers");
+		// One call for offers, written once: the batch that asked no one new did not write it again
+		assert.deepEqual(writes, [`${TAXI_ONE},${TAXI_TWO}`]);
+	});
+
+	test("with assignment rounds and no free taxi yet, the search runs its rounds, and asks a taxi freed meanwhile", async (context) => {
+		const world = await harness({ ...CONFIG, assignmentIntervalMs: 10_000 });
+		context.after(() => world.runner.stop());
+		for (const taxi of [TAXI_ONE, TAXI_TWO, TAXI_THREE, TAXI_FOUR]) {
+			world.report(taxi, { operationalStatus: "busy" });
+		}
+		const taskId = taskIdFor("nofreeyet");
+		world.spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await world.settled();
+		assert.equal(world.spaces.phaseOf(taskId), "collecting");
+		// A call that names no one is not written
+		assert.equal(world.candidatesOf(taskId), undefined);
+
+		world.report(TAXI_TWO, { position: NEAR_PICKUP });
+		world.clock.advanceBy(10_000);
+		await world.settled();
+		assert.deepEqual(world.candidatesOf(taskId), [TAXI_TWO]);
+		world.spaces.pushOffer(created(TAXI_TWO, "o1", rideOffer(taskId, 60)));
+		await world.settled();
+		world.clock.advanceBy(10_000);
+		await world.settled();
+		assert.equal(world.spaces.assignments.get(taskId)?.agent, TAXI_TWO);
+	});
+
+	test("without assignment rounds and no free taxi to ask, the task ends in noOffers at once", async (context) => {
 		const world = await harness();
 		context.after(() => world.runner.stop());
 		for (const taxi of [TAXI_ONE, TAXI_TWO, TAXI_THREE, TAXI_FOUR]) {
