@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -17,6 +18,7 @@ import {
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
 import type { Did } from "../../core/protocol/interfaces/internal/types.js";
 import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
+import { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
 import {
 	DEFAULT_DEMO_CONFIG,
 	type DemoConfig,
@@ -24,7 +26,11 @@ import {
 } from "./config/demo_config.js";
 import { CoordinatorView } from "./coordinator_view.js";
 import { Crowd } from "./crowd.js";
-import { type CommandContext, runCommand } from "./demo_commands.js";
+import {
+	type CommandContext,
+	changeTimeScale,
+	runCommand,
+} from "./demo_commands.js";
 import {
 	type ConnectionHooks,
 	connectInMemory,
@@ -36,8 +42,10 @@ import type {
 	Coverage,
 	GeoPoint,
 	Invoice,
+	MapRider,
 	Operator,
 	Ride,
+	RiderPlaces,
 	TaxiStatus,
 	Zone,
 } from "./demo_events.js";
@@ -48,16 +56,19 @@ import {
 	type DemoScenario,
 	startDemoNetwork,
 } from "./demo_network.js";
-import { EventStream } from "./event_stream.js";
+import { type CommandHandler, EventStream } from "./event_stream.js";
 import { placeNamerOf } from "./place_names.js";
 import { RepeatedStates, type StepDraft, stepOf } from "./protocol_steps.js";
 import { RiderApp } from "./rider_app.js";
+import { RoadCells } from "./simulation/road_cells.js";
 import {
 	OsrmRoadRouter,
 	routeServiceOf,
 	straightLineDistance,
 } from "./simulation/road_routes.js";
 import {
+	drawZone,
+	rideFrom,
 	type SpawnZonesConfig,
 	scaledFleet,
 	seededRandom,
@@ -66,6 +77,11 @@ import {
 } from "./simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
 import { scaledIntervalMs } from "./simulation/time_scale.js";
+import {
+	SignInRefusal,
+	type UserHooks,
+	UserSessions,
+} from "./user_sessions.js";
 import { taxiColorOf } from "./zone_colors.js";
 
 // D1 (#41): the taxi network, live on the demo page (D2, view/). The coordinator, the SDK clients
@@ -108,6 +124,17 @@ const NO_ADDRESS = "No address found near this point";
 // The demo's size on a server, where the flags are fixed in docker-compose.yml: by name
 // (DemoConfig.sizes), or as --taxis and --crowd would give it
 const SIZE_VARIABLE = "HIVEMIND_DEMO_SIZE";
+// The accounts of the people's riders: demo-u- and random hex, one new account per sign-in
+const PERSON_ACCOUNT_PREFIX = "demo-u-";
+const PERSON_ACCOUNT_BYTES = 5;
+
+// A person signed in: their rider's account and app
+interface Person {
+	did: Did;
+	displayName: string;
+	app: RiderApp;
+}
+type Hooks = UserHooks<Person>;
 const TAXIS_VARIABLE = "HIVEMIND_DEMO_TAXIS";
 const CROWD_VARIABLE = "HIVEMIND_DEMO_CROWD";
 
@@ -159,7 +186,7 @@ async function main(): Promise<void> {
 	// What operators pay: the coordinator's default plan, which the in-memory coordinator and the
 	// local one run with. The page shows each operator's invoice under it
 	const billing = DEFAULT_BILLING_CONFIG;
-	const stream = new EventStream(config, { pickup, dropoff }, fleet.timeScale, {
+	const stream = new EventStream(config, fleet.timeScale, {
 		currency: billing.currency,
 		monthlyFeePerAgentMinor: billing.monthlyFeePerAgentMinor,
 		includedAssignmentsPerAgent: billing.includedAssignmentsPerAgent,
@@ -184,30 +211,54 @@ async function main(): Promise<void> {
 		logFile === undefined ? undefined : openProtocolLogFile(logFile);
 	let anomalies = 0;
 	let nextStepId = 0;
+	// The people's riders by DID, each with the session it belongs to, and the tasks of each
+	// session (from the request on), the newest
+	const sessionOfRider = new Map<string, string>();
+	const taskOwners = new Map<string, string>();
+	const ownTask = (taskId: string, session: string) => {
+		taskOwners.set(taskId, session);
+		if (taskOwners.size > config.maxTasksRemembered) {
+			const [oldest] = taskOwners.keys();
+			taskOwners.delete(oldest);
+		}
+	};
 
-	// Show a step on the page and in the terminal
-	const show = (draft: StepDraft) => {
+	// Show a step in the terminal, and on the pages it is for: a person's own (a call made for
+	// them, or a step of their task) on theirs, a step without a task on every page; a step of a
+	// task no one here asked for on none
+	const show = (draft: StepDraft, session?: string) => {
 		const step = { id: nextStepId++, ...draft };
 		const where = step.place === undefined ? step.kind : step.place;
 		const who = step.actor === undefined ? "" : `${step.actor}: `;
 		console.log(`[${where}] ${who}${step.summary}`);
-		stream.send({ type: "step", step });
+		const owner =
+			session ??
+			(step.taskId === undefined ? undefined : taskOwners.get(step.taskId));
+		if (owner !== undefined) {
+			stream.sendTo(owner, { type: "step", step });
+		} else if (step.taskId === undefined) {
+			stream.send({ type: "step", step });
+		}
 	};
-	const showCall = (call: DemoCall) =>
-		show({
-			at: new Date().toISOString(),
-			kind: "call",
-			category: "setup",
-			...call,
-		});
+	const showCall = (call: DemoCall, session?: string) =>
+		show(
+			{
+				at: new Date().toISOString(),
+				kind: "call",
+				category: "setup",
+				...call,
+			},
+			session,
+		);
 	// What each taxi does, as its records show it; a taxi not in here is free
 	const taxiStatuses = new Map<string, TaxiStatus>();
 	const coordinatorView = new CoordinatorView({
 		zoneOfSpace: (space) => zoneBySpace.get(space),
-		// The crowd's tasks only count (crowd stats); the page shows its own rider's
+		// The crowd's tasks only count (crowd stats); a person's page shows their own
 		onTask: (task) => {
-			if (!crowd?.owns(task.taskId)) {
-				stream.send({ type: "coordinatorTask", task });
+			const owner = taskOwners.get(task.taskId);
+			if (owner !== undefined) {
+				stream.sendTo(owner, { type: "coordinatorTask", task });
 			}
 		},
 		// One more assignment on the invoice of the taxi's operator
@@ -284,7 +335,18 @@ async function main(): Promise<void> {
 				wake();
 			}
 		}
-		// The crowd's rides only count; the page follows its own rider's step by step
+		// A request one of the people's riders wrote makes its task theirs, from its first entry
+		if (
+			entry.type === "record" &&
+			entry.place === "requestIntake" &&
+			entry.taskId !== undefined
+		) {
+			const owner = sessionOfRider.get(entry.author);
+			if (owner !== undefined) {
+				ownTask(entry.taskId, owner);
+			}
+		}
+		// The crowd's rides only count; each page follows its own rider's step by step
 		crowd?.observe(entry);
 		if (entry.taskId !== undefined && crowd?.owns(entry.taskId)) {
 			return;
@@ -301,6 +363,9 @@ async function main(): Promise<void> {
 	const reportError = (error: unknown) => console.error("Demo error:", error);
 	// The crowd of riders, once the taxis run
 	let crowd: Crowd | undefined;
+	// Places on the roads the demo knows: the taxis' starts and the roads their courses took. The
+	// crowd's rides and each person's first places are drawn from them (road_cells.ts)
+	const knownRoads = new RoadCells();
 
 	// The route service the taxis and the rider's app share: one pace for all their requests
 	const routing = routeServiceOf(config.roadRouting, process.env);
@@ -323,8 +388,9 @@ async function main(): Promise<void> {
 			: `Routes: ${routing.service.name}`,
 	);
 
-	// 0. With the page: the stream listens while the runner starts, so the page shows how far it
-	//    is; commands wait until the demo runs (context, below)
+	// 0. With the page: the stream listens while the runner starts. People sign in once the demo
+	//    runs, each with a rider of their own (user_sessions.ts; setUpPerson, below), and until
+	//    then a sign-in says how far the runner is
 	const totalTaxis = fleet.vehicles.length;
 	let setup = {
 		taxisReady: 0,
@@ -332,22 +398,39 @@ async function main(): Promise<void> {
 		ridersReady: 0,
 		riders: crowdRiders,
 	};
-	let context: CommandContext | undefined;
+	const starting = () =>
+		`The demo is still starting: ${setup.taxisReady} of ${setup.taxis} taxis are ready`;
+	let setUpPerson: Hooks["setUp"] | undefined;
+	let tearDownPerson: Hooks["tearDown"] = async () => {};
+	let onPersonCommand: CommandHandler | undefined;
+	let presenceChanged = () => {};
+	const sessions = new UserSessions<Person>(
+		config.users,
+		UserSessions.credentialsFrom(process.env),
+		{
+			setUp: async (session, name) => {
+				if (setUpPerson === undefined) {
+					throw new SignInRefusal(503, starting());
+				}
+				return setUpPerson(session, name);
+			},
+			tearDown: (session) => tearDownPerson(session),
+			busy: ({ app }) => app.placesLocked,
+			onPresent: () => presenceChanged(),
+			onEnded: (session, reason) => stream.closeSession(session, reason),
+			onError: reportError,
+		},
+	);
 	if (!headless) {
 		stream.send({ type: "setup", setup });
-		stream.listen(
-			() => {},
-			async (command) => {
-				if (context === undefined) {
-					throw new Error(
-						`The demo is still starting: ${setup.taxisReady} of ${setup.taxis} taxis are ready`,
-					);
-				}
-				await runCommand(command, context);
-			},
-		);
+		stream.listen(sessions, async (command, session) => {
+			if (onPersonCommand === undefined) {
+				throw new Error(starting());
+			}
+			await onPersonCommand(command, session);
+		});
 		console.log(
-			`Starting: the page shows how far at http://localhost:${config.eventsPort}${config.eventsPath}`,
+			`Starting: the page signs in at http://localhost:${config.eventsPort}${config.sessionPath}${UserSessions.credentialsFrom(process.env).password === undefined ? " (no DEMO_PASSWORD: anyone may sign in)" : ""}`,
 		);
 	}
 	const progress = (change: Partial<typeof setup>) => {
@@ -393,9 +476,9 @@ async function main(): Promise<void> {
 			{
 				onMove: (did, position: GeoPoint) => stream.moveTaxi(did, position),
 				onCourse: (did, points, onRoads, legEnd) => {
-					// Roads for the crowd's rides
+					// Roads for the crowd's rides and the people's first places
 					if (onRoads) {
-						crowd?.noteRoads(points);
+						knownRoads.note(points);
 					}
 					stream.send({
 						type: "taxiCourse",
@@ -469,10 +552,12 @@ async function main(): Promise<void> {
 				status: "idle",
 			}),
 		),
-		riderPlaces: { pickup, dropoff },
 		timeScale: fleet.timeScale,
 		...(routing === undefined ? {} : { routing: routing.service.name }),
 	});
+
+	// The taxis start on roads (the added ones were put there): the first roads the demo knows
+	knownRoads.note(fleet.vehicles.map(({ start }) => start));
 
 	// The crowd: its riders register, then ask for rides in the public zones until the end
 	if (crowdRiders > 0) {
@@ -482,7 +567,7 @@ async function main(): Promise<void> {
 				pauseMs: config.crowdPauseMs,
 				zones: weightedZones(scenario, spawn.riders),
 				// With a route service, rides go between places on the roads the demo knows
-				...(router === undefined ? {} : { onKnownRoads: true }),
+				...(router === undefined ? {} : { roads: knownRoads }),
 			},
 			{
 				onStats: (stats) => stream.send({ type: "crowd", crowd: stats }),
@@ -493,8 +578,6 @@ async function main(): Promise<void> {
 			(intervalMs) =>
 				scaledIntervalMs(intervalMs, stream.timeScale, fleet.timeScale),
 		);
-		// The taxis start on roads (the added ones were put there): the first roads the crowd knows
-		crowd.noteRoads(fleet.vehicles.map(({ start }) => start));
 		await crowd.setUp(connection, world.coordinator, (ready) =>
 			progress({ ridersReady: ready }),
 		);
@@ -509,18 +592,21 @@ async function main(): Promise<void> {
 		stream.resendSnapshot();
 	}
 
-	// The address near the rider's pickup or dropoff, for the page: looked up now and whenever
-	// the page moves the place; dropped if the place has moved again meanwhile
+	// The address near a person's pickup or dropoff, for their page: looked up now and whenever
+	// they move the place; dropped if the place has moved again meanwhile
 	const placeNamer = placeNamerOf(config.placeNames, process.env, reportError);
-	const namePlace = (place: "pickup" | "dropoff") => {
-		const point = stream.riderPlaces[place];
+	const namePlace = (session: string, place: "pickup" | "dropoff") => {
+		const point = stream.riderPlacesOf(session)?.[place];
+		if (point === undefined) {
+			return;
+		}
 		placeNamer.nameOf(point).then((address) => {
-			const places = stream.riderPlaces;
-			if (places[place] !== point) {
+			const places = stream.riderPlacesOf(session);
+			if (places === undefined || places[place] !== point) {
 				return;
 			}
 			const shown = address ?? NO_ADDRESS;
-			stream.send({
+			stream.sendTo(session, {
 				type: "riderPlaces",
 				places:
 					place === "pickup"
@@ -529,54 +615,22 @@ async function main(): Promise<void> {
 			});
 		}, reportError);
 	};
-	// 3. The rider's app, which the page or the headless run drives
-	const rider = new RiderApp(
-		world,
-		config,
-		router,
-		{
-			onRequesting: () => {
-				requested = true;
-			},
-			onRide: (ride) => stream.send({ type: "ride", ride }),
-			onRefused: (reason) => {
-				console.log(`[rider app] ${reason}`);
-				stream.send({ type: "rideRefused", reason });
-			},
-			onWaiting: (waiting) => {
-				stream.send({
-					type: "riderWaiting",
-					...(waiting === undefined ? {} : { waiting }),
-				});
-			},
-			// Followed like a ride the page requested (context, below)
-			onRetry: (ended) => context?.onRide(ended),
-			onError: (error) =>
-				console.error("[rider app] Waiting for a taxi failed:", error),
-		},
-		// Its waits last longer the faster the simulation runs
-		(intervalMs) =>
-			scaledIntervalMs(intervalMs, stream.timeScale, fleet.timeScale),
-	);
 
-	// Where the free taxi nearest to the pickup is, of those a request of the rider could reach:
-	// of an active operator on a feed the rider may post to, and within the distance the taxi
-	// picks up from by its own first look (the straight line times roadDistanceFactor). Nearest
-	// as the crow flies; how long it needs along the roads the route service tells
-	const nearestFreeTaxi = (pickup: GeoPoint): GeoPoint | undefined => {
+	// Where the free taxi nearest to a person's pickup is, of those a request of their rider could
+	// reach: of an active operator on a feed the rider may post to, and within the distance the
+	// taxi picks up from by its own first look (the straight line times roadDistanceFactor).
+	// Nearest as the crow flies; how long it needs along the roads the route service tells
+	const nearestFreeTaxi = (
+		session: string,
+		pickup: GeoPoint,
+	): GeoPoint | undefined => {
 		const reachable = new Set(
 			world.operators
 				.filter(
 					({ did, feeds }) =>
 						operators.find((operator) => operator.did === did)?.status ===
 							"active" &&
-						feeds.some((uri) => {
-							const zone = stream.zoneOf(uri);
-							return (
-								zone !== undefined &&
-								(zone.access === "public" || zone.riderAllowed === true)
-							);
-						}),
+						feeds.some((uri) => stream.riderMayPost(session, uri)),
 				)
 				.map(({ did }) => did),
 		);
@@ -600,19 +654,26 @@ async function main(): Promise<void> {
 		return nearest;
 	};
 
-	// Where a taxi would stop for the rider's places, how long the drive between them is and how
-	// long the nearest free taxi needs to the pickup, for the page: asked whenever a place moves
+	// Where a taxi would stop for a person's places, how long the drive between them is and how
+	// long the nearest free taxi needs to the pickup, for their page: asked whenever a place moves
 	// (the road one place is reached by depends on the other) and after a ride (the taxis are
 	// elsewhere); dropped if a place has moved again meanwhile. All from one route request: the
 	// second call is answered from the first one's road check
-	const suggestRoadside = () => {
-		const asked = stream.riderPlaces;
+	const suggestRoadside = (session: string, app: RiderApp) => {
+		const asked = stream.riderPlacesOf(session);
+		if (asked === undefined) {
+			return;
+		}
 		const lookAhead = async () => {
-			const nearest = nearestFreeTaxi(asked.pickup);
-			const roadside = await rider.roadsideOf(asked, nearest);
-			const trip = await rider.tripOf(asked);
-			const places = stream.riderPlaces;
-			if (places.pickup !== asked.pickup || places.dropoff !== asked.dropoff) {
+			const nearest = nearestFreeTaxi(session, asked.pickup);
+			const roadside = await app.roadsideOf(asked, nearest);
+			const trip = await app.tripOf(asked);
+			const places = stream.riderPlacesOf(session);
+			if (
+				places === undefined ||
+				places.pickup !== asked.pickup ||
+				places.dropoff !== asked.dropoff
+			) {
 				return;
 			}
 			const {
@@ -623,7 +684,7 @@ async function main(): Promise<void> {
 				waitSeconds: _wait,
 				...rest
 			} = places;
-			stream.send({
+			stream.sendTo(session, {
 				type: "riderPlaces",
 				places: {
 					...rest,
@@ -648,19 +709,12 @@ async function main(): Promise<void> {
 		};
 		lookAhead().catch(reportError);
 	};
-	const onPlaceMoved = (place: "pickup" | "dropoff") => {
-		namePlace(place);
-		suggestRoadside();
-	};
 	if (!headless) {
 		// With the page, the free taxis drive their rounds; headless they stand, so the run
 		// asks the route service only for its ride
 		for (const { behavior } of world.taxis) {
 			behavior.startCruising();
 		}
-		namePlace("pickup");
-		namePlace("dropoff");
-		suggestRoadside();
 	}
 
 	// The observer reads the spaces on its own schedule, so its log can trail the rider: wait
@@ -696,8 +750,15 @@ async function main(): Promise<void> {
 		return observed;
 	};
 
-	// 4. Headless: the scenario's ride at once, then the end
+	// 3. Headless: the scenario's rider requests the scenario's ride at once, then the end
 	if (headless) {
+		const rider = new RiderApp(world.rider.client, config, router, {
+			onRequesting: () => {
+				requested = true;
+			},
+			onRide: () => {},
+			onRefused: (reason) => console.log(`[rider app] ${reason}`),
+		});
 		const started = await rider.request({
 			pickup,
 			dropoff,
@@ -720,15 +781,99 @@ async function main(): Promise<void> {
 		return;
 	}
 
-	// 4. With the page: rides on its command; changes that wait for the next round, by key
+	// 4. With the page: every person who signs in gets a rider of their own, a new account, and
+	//    first places drawn as the crowd's rides are (a zone by the riders' shares, a place on a
+	//    known road, a destination 1 to 15 km away that a zone covering both serves), so the people
+	//    spread over the map. After a ride the taxis are elsewhere: the wait is looked at again
+	const riderZones = weightedZones(scenario, spawn.riders);
+	const firstPlaces = (): RiderPlaces =>
+		rideFrom(
+			drawZone(riderZones, Math.random),
+			riderZones,
+			Math.random,
+			router === undefined ? undefined : knownRoads,
+		) ?? { pickup, dropoff };
+	const followRide = (session: string, app: RiderApp, ended: Promise<Ride>) =>
+		ended
+			.then(report)
+			.then(() => suggestRoadside(session, app))
+			.catch((error) => console.error("The ride failed:", error));
+	setUpPerson = async (session, name) => {
+		const account = await connection.participant(
+			`${PERSON_ACCOUNT_PREFIX}${randomBytes(PERSON_ACCOUNT_BYTES).toString("hex")}`,
+		);
+		names.set(account.did, name);
+		const client = new HivemindRequester({
+			gateway: account.gateway,
+			coordinator: world.coordinator,
+		});
+		const registration = await client.register();
+		stream.openSession(session, name, firstPlaces());
+		sessionOfRider.set(account.did, session);
+		showCall(
+			{
+				place: "coordinator call",
+				actor: name,
+				summary: `registered as requester: ${registration.status}`,
+			},
+			session,
+		);
+		const app: RiderApp = new RiderApp(
+			client,
+			config,
+			router,
+			{
+				onRequesting: () => {
+					requested = true;
+				},
+				onRide: (ride) => {
+					ownTask(ride.taskId, session);
+					stream.sendTo(session, { type: "ride", ride });
+				},
+				onRefused: (reason) => {
+					console.log(`[${name}] ${reason}`);
+					stream.sendTo(session, { type: "rideRefused", reason });
+				},
+				onWaiting: (waiting) =>
+					stream.sendTo(session, {
+						type: "riderWaiting",
+						...(waiting === undefined ? {} : { waiting }),
+					}),
+				// Followed like a ride the page requested
+				onRetry: (ended) => followRide(session, app, ended),
+				onError: (error) =>
+					console.error(`[${name}] Waiting for a taxi failed:`, error),
+			},
+			// Its waits last longer the faster the simulation runs
+			(intervalMs) =>
+				scaledIntervalMs(intervalMs, stream.timeScale, fleet.timeScale),
+		);
+		namePlace(session, "pickup");
+		namePlace(session, "dropoff");
+		suggestRoadside(session, app);
+		console.log(`Signed in: ${name} (${sessions.all.length + 1} signed in)`);
+		return { did: account.did, displayName: name, app };
+	};
+	// A session ended: a ride under way is cancelled, and the rider's account deleted
+	tearDownPerson = async ({ rider: { did, displayName, app } }) => {
+		await app.leave().catch(reportError);
+		sessionOfRider.delete(did);
+		const deleted = await connection.removeParticipant(did);
+		console.log(
+			`Signed out: ${displayName}${deleted ? ", account deleted" : " (the account stays: no PDS_ADMIN_PASSWORD)"}`,
+		);
+	};
+
+	// The settings everyone shares, locked while many people use the demo
+	let shared = false;
+	const lockedReason = (people: number) =>
+		`Locked while ${people} people use the demo, at ${config.sharedTimeScale}x`;
 	const scheduled = new Map<string, ReturnType<typeof setTimeout>>();
-	context = {
+	const context: CommandContext = {
 		world,
 		stream,
-		rider,
 		limits: config.commandLimits,
 		onCall: showCall,
-		onPlaceMoved,
 		onOperatorStatus: (did: string, status: string) => {
 			operators = operators.map((operator) =>
 				operator.did === did ? { ...operator, status } : operator,
@@ -737,13 +882,6 @@ async function main(): Promise<void> {
 			if (operator !== undefined) {
 				stream.send({ type: "operator", operator });
 			}
-		},
-		onRide: (ended: Promise<Ride>) => {
-			// After the ride the taxis are elsewhere: look at the wait for the next one again
-			ended
-				.then(report)
-				.then(suggestRoadside)
-				.catch((error) => console.error("The ride failed:", error));
 		},
 		// The coordinator's rounds run at the multiples of its interval since 1970 (ADR-012); on a
 		// PDS that is the deployment config's. Without rounds a new speed applies at once
@@ -764,9 +902,113 @@ async function main(): Promise<void> {
 				),
 			);
 		},
+		locked: () => (shared ? lockedReason(sessions.present) : undefined),
 	};
+
+	// Who is present: every change goes to the pages at once. Once it has settled
+	// (presenceSettleMs), sharedFrom people or more share the demo: the crowd stops asking (its
+	// riders finish their rides), the free taxis park in their zones, the time scale goes to
+	// sharedTimeScale at the next round, and the settings everyone shares are locked. Fewer, and
+	// the crowd asks again, the taxis cruise, and the settings open
+	let settling: ReturnType<typeof setTimeout> | undefined;
+	const sendPresence = () => {
+		const people = sessions.present;
+		stream.send({
+			type: "presence",
+			presence: {
+				people,
+				shared,
+				...(shared ? { lockedReason: lockedReason(people) } : {}),
+			},
+		});
+	};
+	const settlePresence = () => {
+		const nowShared = sessions.present >= config.sharedFrom;
+		if (nowShared !== shared) {
+			shared = nowShared;
+			console.log(
+				shared
+					? `${sessions.present} people present: no crowd, taxis park, ${config.sharedTimeScale}x, settings locked`
+					: `${sessions.present} present: the crowd asks again, taxis cruise, settings open`,
+			);
+			if (shared) {
+				crowd?.stopAsking();
+				for (const { behavior } of world.taxis) {
+					behavior.park();
+				}
+				if (stream.timeScale !== config.sharedTimeScale) {
+					changeTimeScale(context, config.sharedTimeScale);
+				}
+			} else {
+				crowd?.start();
+				for (const { behavior } of world.taxis) {
+					behavior.startCruising();
+				}
+			}
+		}
+		sendPresence();
+	};
+	presenceChanged = () => {
+		sendPresence();
+		clearTimeout(settling);
+		settling = setTimeout(settlePresence, config.presenceSettleMs);
+	};
+	sendPresence();
+
+	// The people's riders on the map, every ridersSyncMs if they changed: where each person present
+	// waits (their pickup, or their ride's until the taxi has them on board), never a destination
+	let lastRiders = "";
+	const syncRiders = () => {
+		const riders: MapRider[] = [];
+		for (const { id, name, pages, rider } of sessions.all) {
+			const places = stream.riderPlacesOf(id);
+			if (pages === 0 || places === undefined) {
+				continue;
+			}
+			const ride = rider.app.currentRide;
+			if (ride === undefined) {
+				riders.push({ name, pickup: places.pickup });
+			} else if (ride.progress !== "inProgress") {
+				riders.push({
+					name,
+					pickup: ride.riderPickup ?? ride.pickup,
+					...(ride.assignedAgent === undefined
+						? {}
+						: { taxi: ride.assignedAgent }),
+				});
+			}
+		}
+		const json = JSON.stringify(riders);
+		if (json !== lastRiders) {
+			lastRiders = json;
+			stream.send({ type: "riders", riders });
+		}
+	};
+	setInterval(syncRiders, config.ridersSyncMs).unref();
+
+	// A person's command, as their rider and for their page
+	onPersonCommand = async (command, session) => {
+		const person = sessions.get(session);
+		if (person === undefined) {
+			throw new Error("Sign in first");
+		}
+		const { app } = person.rider;
+		await runCommand(command, context, {
+			session,
+			rider: person.rider,
+			onRequest: () => sessions.touch(session),
+			onPlaceMoved: (place) => {
+				namePlace(session, place);
+				suggestRoadside(session, app);
+			},
+			onRide: (ended) => followRide(session, app, ended as Promise<Ride>),
+			onRiderAllowed: (zoneUri, allowed) =>
+				stream.setRiderAllowed(session, zoneUri, allowed),
+		});
+	};
+	sessions.start();
 	console.log(
-		`Ready: run the demo page (view/) and request rides there, or follow the events with curl -N http://localhost:${config.eventsPort}${config.eventsPath}. Press Ctrl+C to stop.`,
+		`Ready: run the demo page (view/), sign in and request rides there. Press Ctrl+C to stop.`,
 	);
 }
 

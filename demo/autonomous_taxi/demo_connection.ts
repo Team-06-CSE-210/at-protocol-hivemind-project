@@ -56,9 +56,9 @@ const MEMORY_COORDINATOR: Did = "did:plc:demo-coordinator";
 export const DEMO_PASSWORD_VARIABLE = "HIVEMIND_DEMO_PASSWORD";
 // An invite code for a PDS that requires one, if PDS_ADMIN_PASSWORD is not at hand
 export const DEMO_INVITE_CODE_VARIABLE = "HIVEMIND_DEMO_INVITE_CODE";
-// Uses of an invite code the runner makes with PDS_ADMIN_PASSWORD: the demo's accounts at its
-// default size, and a few more
-const INVITE_CODE_USES = 20;
+// Uses of an invite code the runner makes with PDS_ADMIN_PASSWORD: the next accounts it creates,
+// the demo's own at its default size and those of the people who sign in
+const INVITE_CODE_USES = 50;
 
 // The local PDS of start_local.ts serves handles under .test
 const LOCAL_HANDLE_DOMAIN = "test";
@@ -91,6 +91,9 @@ export interface DemoConnection {
 	// Log a demo account in, e.g. "demo-rider", and give it its own gateway; on a PDS an account
 	// that does not exist yet is created first
 	participant(name: string): Promise<Participant>;
+	// Delete a demo account no one needs any more (a person's rider once their session ends). On a
+	// PDS only with PDS_ADMIN_PASSWORD; without it the account stays. Whether it was deleted
+	removeParticipant(did: Did): Promise<boolean>;
 	// Checks the taxis' assignments against the coordinator's attestation key
 	verifier: AttestationVerifier;
 	// Whether a protocol observer runs, so that onProtocolLog sees every step; on a PDS only with
@@ -167,6 +170,8 @@ export async function connectInMemory(
 			const did = `did:plc:${name}` as Did;
 			return { did, gateway: new LocalSimGateway(network, did) };
 		},
+		// Nothing to delete: an account here is only its DID
+		removeParticipant: async () => true,
 		verifier: new DidAttestationVerifier({
 			resolveDidDocument: async (did) =>
 				did === coordinator.did ? document : null,
@@ -396,9 +401,38 @@ export async function connectToPds(
 		};
 	};
 
+	// An account deleted by the PDS admin (com.atproto.admin.deleteAccount)
+	const adminPassword = environment[DEFAULT_PDS_CONFIG.adminPasswordVariable];
+	const removeParticipant = async (did: Did): Promise<boolean> => {
+		if (adminPassword === undefined || adminPassword === "") {
+			return false;
+		}
+		const credentials = Buffer.from(`admin:${adminPassword}`).toString(
+			"base64",
+		);
+		const response = await fetch(
+			`${accountsPdsUrl}/xrpc/com.atproto.admin.deleteAccount`,
+			{
+				method: "POST",
+				headers: {
+					authorization: `Basic ${credentials}`,
+					"content-type": "application/json",
+				},
+				body: JSON.stringify({ did }),
+			},
+		);
+		if (!response.ok) {
+			throw new Error(
+				`Deleting ${did} failed: ${response.status} ${await response.text()}`,
+			);
+		}
+		return true;
+	};
+
 	return {
 		coordinator,
 		participant,
+		removeParticipant,
 		verifier: new DidAttestationVerifier({
 			resolveDidDocument: (did, forceRefresh) =>
 				didResolver.did.resolve(did, forceRefresh),
@@ -511,27 +545,25 @@ function isUnknownAccount(error: unknown): boolean {
 	);
 }
 
-// The invite code for new demo accounts: from the environment, or a fresh one from the PDS admin
-// if the PDS requires invites and its admin password is at hand. All new accounts share it, so a
-// code from the environment must allow one use per new account (six for the scenario's zone
-// owner, operator, three taxis and rider).
+// The invite code for new demo accounts: a fresh one from the PDS admin if the PDS requires invites
+// and its admin password is at hand, else the one in the environment. Every person who signs in
+// gets an account of their own, so a code from the environment runs out; one the runner makes is
+// followed by the next once its uses are spent. A code from the environment must allow one use
+// per new account (twenty-four for the scenario's zone owners, operators, vehicles and rider).
 async function inviteCodeFor(
 	pdsUrl: string,
 	environment: Readonly<Record<string, string | undefined>>,
 ): Promise<string | undefined> {
 	const given = environment[DEMO_INVITE_CODE_VARIABLE];
-	if (given !== undefined && given !== "") {
+	const adminPassword = environment[DEFAULT_PDS_CONFIG.adminPasswordVariable];
+	const canMake = adminPassword !== undefined && adminPassword !== "";
+	if (!canMake && given !== undefined && given !== "") {
 		return given;
 	}
 	const { data } = await new AtpAgent({
 		service: pdsUrl,
 	}).com.atproto.server.describeServer();
-	const adminPassword = environment[DEFAULT_PDS_CONFIG.adminPasswordVariable];
-	if (
-		!data.inviteCodeRequired ||
-		adminPassword === undefined ||
-		adminPassword === ""
-	) {
+	if (!data.inviteCodeRequired || !canMake) {
 		return undefined;
 	}
 	// One code for the next INVITE_CODE_USES demo accounts

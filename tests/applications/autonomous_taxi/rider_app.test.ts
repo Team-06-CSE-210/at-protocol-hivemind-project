@@ -23,6 +23,7 @@ import {
 	type RoadRouter,
 } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
+import type { HivemindRequester } from "../../../hivemind_sdk/hivemind_requester.js";
 import { BALBOA_PARK, LITTLE_ITALY } from "../../coordinator/fixtures.js";
 import { readDemoConfig } from "./scenario_ride.js";
 
@@ -77,7 +78,7 @@ function router(answers: {
 function appWithout(roads: RoadRouter | undefined) {
 	const refusals: string[] = [];
 	const app = new RiderApp(
-		undefined as unknown as DemoNetwork,
+		undefined as unknown as HivemindRequester,
 		DEFAULT_DEMO_CONFIG,
 		roads,
 		{
@@ -317,7 +318,7 @@ async function appOnNetwork(
 	const waits: (RiderWaiting | undefined)[] = [];
 	const retries: Promise<Ride>[] = [];
 	let requesting = 0;
-	const app = new RiderApp(world, config, undefined, {
+	const app = new RiderApp(world.rider.client, config, undefined, {
 		onRide: (ride) => rides.push(ride),
 		onRequesting: () => {
 			requesting++;

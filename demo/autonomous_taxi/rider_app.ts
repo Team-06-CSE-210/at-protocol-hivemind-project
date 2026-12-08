@@ -3,6 +3,7 @@ import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js
 import type { TaskHandle } from "../../core/protocol/interfaces/internal/client_lib.js";
 import { isEndPhase } from "../../core/protocol/interfaces/internal/task_phases.js";
 import type { TaskState } from "../../core/protocol/interfaces/internal/types.js";
+import type { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
 import type { DemoConfig } from "./config/demo_config.js";
 import type {
 	GeoPoint,
@@ -13,7 +14,6 @@ import type {
 	RideTerms,
 	TaskPhase,
 } from "./demo_events.js";
-import type { DemoNetwork } from "./demo_network.js";
 import {
 	durationOf,
 	lengthOf,
@@ -120,7 +120,8 @@ export class RiderApp {
 	};
 
 	constructor(
-		private readonly world: DemoNetwork,
+		// The rider's own requester client, registered with the coordinator
+		private readonly client: HivemindRequester,
 		private readonly config: DemoConfig,
 		private readonly router: RoadRouter | undefined,
 		private readonly hooks: RiderAppHooks,
@@ -181,7 +182,7 @@ export class RiderApp {
 		this.lastRequest = request;
 		// A request made while the rider waits for a taxi keeps searching as widely as the last
 		// search got (ADR-017)
-		const task = await this.world.rider.client.request(
+		const task = await this.client.request(
 			l.asUnknown$TypedObject({ ...payload, $type: RIDE_REQUEST_TYPE }),
 			{
 				selectionMode,
@@ -298,6 +299,21 @@ export class RiderApp {
 
 	// The rider stops waiting: no more requests, and a request still collecting offers is
 	// cancelled. Nothing to do if the rider does not wait
+	// The ride under way, if any: from the request until it ends
+	get currentRide(): Ride | undefined {
+		return this.current?.ride;
+	}
+
+	// The rider leaves (signs out): no more waiting, and a ride under way cancelled
+	async leave(): Promise<void> {
+		await this.stopWaiting();
+		const current = this.current;
+		if (current !== undefined) {
+			this.endWaiting();
+			await current.task.cancel();
+		}
+	}
+
 	async stopWaiting(): Promise<void> {
 		if (this.waiting === undefined) {
 			return;

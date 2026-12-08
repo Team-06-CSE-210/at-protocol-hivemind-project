@@ -157,6 +157,8 @@ export class TaxiBehavior implements AgentBehavior {
 	// Whether the taxi cruises while free, and the number of its current round: a round ends
 	// when another begins, a ride starts or the taxi stops
 	private cruises = false;
+	// Whether the taxi parks while free (park): back into its zones, then standing
+	private parks = false;
 	private round = 0;
 	// The roads the taxi last drove, joined: its ride's last leg or its round. Once the rounds'
 	// budget is spent, a free taxi drives them to and fro again, without asking the route service
@@ -209,7 +211,18 @@ export class TaxiBehavior implements AgentBehavior {
 	// router, the taxi stands still as before
 	startCruising(): void {
 		this.cruises = true;
+		this.parks = false;
 		this.cruise();
+	}
+
+	// Park whenever free, from now on: the round under way ends, a taxi outside its zones drives
+	// back in (now, or once its ride is over), then it stands until a ride comes. startCruising()
+	// lets it drive rounds again
+	park(): void {
+		this.cruises = false;
+		this.parks = true;
+		this.round++;
+		this.parkInside();
 	}
 
 	// Stop for good: no more rounds, e.g. when the demo ends
@@ -432,7 +445,11 @@ export class TaxiBehavior implements AgentBehavior {
 			this.showCourse([]);
 			this.riding = undefined;
 			this.busy = false;
-			this.cruise();
+			if (this.parks) {
+				this.parkInside();
+			} else {
+				this.cruise();
+			}
 		}
 	}
 
@@ -501,6 +518,27 @@ export class TaxiBehavior implements AgentBehavior {
 		};
 		// The router never rejects; a round that fails otherwise only leaves the taxi standing
 		drive().catch(() => {});
+	}
+
+	// A parked taxi outside its zones drives back in, at the roads' own speed; inside, or without
+	// zones, it stays where it is
+	private parkInside(): void {
+		const { home } = this.simulation;
+		if (
+			!this.parks ||
+			home === undefined ||
+			this.busy ||
+			this.stopped ||
+			home.contains(this.position)
+		) {
+			return;
+		}
+		const round = ++this.round;
+		const live = () => round === this.round && !this.busy && !this.stopped;
+		const tickMs =
+			this.simulation.cruise?.config.tickMs ?? this.simulation.tickMs;
+		// The router never rejects; a way back that fails otherwise only leaves the taxi standing
+		this.driveBack(home, tickMs, live).catch(() => {});
 	}
 
 	// Drive a way to and fro at the cruise's speed, from `at` seconds along it, until a ride or

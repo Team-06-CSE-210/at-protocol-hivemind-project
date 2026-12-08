@@ -378,6 +378,13 @@ export type DemoEvent =
 			crowd?: CrowdStats;
 			// Its riders who wait at their pickups
 			crowdRiders?: CrowdRider[];
+			// Who this page is signed in as; the ride, the places, the tasks and the protocol steps
+			// with a task are this person's own
+			you?: { name: string };
+			// How many people use the demo now, and whether they share it
+			presence?: Presence;
+			// The other people's riders, where they wait (no destinations)
+			riders?: MapRider[];
 	  }
 	| { type: "zone"; zone: Zone }
 	// An operator changed: its status after a payment, or its invoice after an assignment
@@ -402,7 +409,12 @@ export type DemoEvent =
 	| { type: "crowd"; crowd: CrowdStats }
 	// A rider of the crowd started or stopped waiting at the pickup, or learned its taxi: all who
 	// wait now
-	| { type: "crowdRiders"; riders: CrowdRider[] };
+	| { type: "crowdRiders"; riders: CrowdRider[] }
+	| { type: "presence"; presence: Presence }
+	// The people's riders now, every DemoConfig.ridersSyncMs at most; a page leaves out its own
+	| { type: "riders"; riders: MapRider[] }
+	// This page's session ended (signed out, or idle too long); the page signs in again
+	| { type: "signedOut"; reason: string };
 
 // One taxi's new position
 export interface TaxiMove {
@@ -429,6 +441,24 @@ export interface CrowdStats {
 	otherEnds: number;
 }
 
+// How many people have the demo page open now, and whether they share it: with
+// DemoConfig.sharedFrom of them or more, there is no crowd, the free taxis park, the time scale is
+// fixed and the settings everyone shares are locked (lockedReason says why)
+export interface Presence {
+	people: number;
+	shared: boolean;
+	lockedReason?: string;
+}
+
+// A person's rider on the map: their name, and where they wait for a taxi (their pickup, until
+// their taxi has them on board). Never their destination
+export interface MapRider {
+	name: string;
+	pickup: GeoPoint;
+	// DID of the taxi coming for them, once one is assigned
+	taxi?: string;
+}
+
 // A rider of the crowd who waits at the pickup: from the request until the taxi has them on board
 // or the ride ends without them
 export interface CrowdRider {
@@ -446,8 +476,15 @@ export interface CrowdRider {
 export type DemoCommand =
 	| { type: "setPickup"; point: GeoPoint }
 	| { type: "setDropoff"; point: GeoPoint }
-	// chooseFromBest: choose mode, the rider picks from the ranked options; else auto mode
-	| { type: "requestRide"; passengers: number; chooseFromBest: boolean }
+	// chooseFromBest: choose mode, the rider picks from the ranked options; else auto mode. The
+	// places as the page shows them, which may be newer than the runner's (setPickup, setDropoff)
+	| {
+			type: "requestRide";
+			passengers: number;
+			chooseFromBest: boolean;
+			pickup?: GeoPoint;
+			dropoff?: GeoPoint;
+	  }
 	| { type: "selectOption"; taskId: string; optionId: string }
 	| { type: "cancelRide"; taskId: string }
 	// No taxi took the last request: request it again until one does (RiderWaiting), or stop

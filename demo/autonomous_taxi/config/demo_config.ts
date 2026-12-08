@@ -1,6 +1,7 @@
 import type { CommandLimits } from "../demo_events.js";
 import type { PlaceNamesConfig } from "../place_names.js";
 import type { OsrmRoutingConfig } from "../simulation/road_routes.js";
+import type { UsersConfig } from "../user_sessions.js";
 import type { OperatorShade } from "../zone_colors.js";
 
 // The names of the demo's sizes (DemoConfig.sizes)
@@ -16,16 +17,30 @@ export interface DemoConfig {
 	readonly eventsPort: number;
 	// Path of the event stream
 	readonly eventsPath: string;
-	// Path the page posts its commands to (demo_events.ts, DemoCommand), on the same port; every
-	// other path answers 404
+	// Path the page posts its commands to (demo_events.ts, DemoCommand), on the same port
 	readonly commandPath: string;
+	// Path of the session: GET who is signed in, POST to sign in, DELETE to sign out
+	// (user_sessions.ts); every other path answers 404
+	readonly sessionPath: string;
+	// Name of the cookie that holds a session's token
+	readonly sessionCookie: string;
 	// A command is a few hundred bytes; one longer than this many bytes is refused with 413
 	readonly maxCommandBytes: number;
 	// Origins of pages that may follow the events and post commands from another origin (CORS),
 	// for a page that reaches the runner directly (NEXT_PUBLIC_DEMO_RUNNER_URL). The page's own
-	// /runner proxy is the same origin and needs none. The runner has no login of its own: a
-	// deployment puts it behind the page's proxy and that proxy's access control
+	// /runner proxy is the same origin and needs none. Every page signs in (user_sessions.ts)
 	readonly allowedOrigins: readonly string[];
+	// The people signed in, each with a rider of their own (user_sessions.ts)
+	readonly users: UsersConfig;
+	// With this many people present or more, the crowd stops asking, the free taxis park in their
+	// zones, the time scale goes to sharedTimeScale at the next round, and the settings everyone
+	// shares (answer windows, allowlist, payments, time scale) are locked; with fewer, all comes
+	// back. Changes of who is present settle for presenceSettleMs first
+	readonly sharedFrom: number;
+	readonly sharedTimeScale: number;
+	readonly presenceSettleMs: number;
+	// How often the other people's riders on the map are brought up to date, at most
+	readonly ridersSyncMs: number;
 	// What the page's commands may ask for; the runner refuses a command outside them, and the
 	// page receives them in its snapshot
 	readonly commandLimits: CommandLimits;
@@ -43,6 +58,8 @@ export interface DemoConfig {
 	// Coordinator tasks the runner keeps for a page that connects late: the latest ones, so a
 	// demo that runs for days does not keep every ride
 	readonly maxTasksInSnapshot: number;
+	// Tasks of the people's riders the runner remembers the owner of, the newest
+	readonly maxTasksRemembered: number;
 	// Headless, choose mode: wait before the rider picks the best option, as a rider would look
 	readonly selectionDelayMs: number;
 	// A rider who waits for a free taxi (rider_app.ts, waitForTaxi): real milliseconds between
@@ -107,9 +124,23 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	eventsPort: 8787,
 	eventsPath: "/events",
 	commandPath: "/command",
+	sessionPath: "/session",
+	sessionCookie: "hivemind_session",
 	maxCommandBytes: 16_384,
 	// The page's dev server (view/, next dev)
 	allowedOrigins: ["http://localhost:3000"],
+	users: {
+		maxUsers: 150,
+		maxNameLength: 20,
+		idleMs: 15 * 60_000,
+		sweepMs: 60_000,
+		pageGoneMs: 15_000,
+		refusalDelayMs: 1_000,
+	},
+	sharedFrom: 2,
+	sharedTimeScale: 5,
+	presenceSettleMs: 5_000,
+	ridersSyncMs: 5_000,
 	commandLimits: {
 		// What feed.declaration#answerWindowMs allows: 50 ms to 10 min
 		answerWindowMs: { min: 50, max: 600_000 },
@@ -128,6 +159,7 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 		large: { taxis: 200, crowd: 40 },
 	},
 	maxTasksInSnapshot: 50,
+	maxTasksRemembered: 10_000,
 	selectionDelayMs: 2_000,
 	// Long enough for taxis to finish rides or move, short enough that the rider sees it try
 	waitRetryMs: 10_000,

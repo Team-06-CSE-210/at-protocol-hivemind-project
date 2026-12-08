@@ -15,9 +15,9 @@ import type {
 	GeoPoint,
 	TaxiStatus,
 } from "./demo_events.js";
-import { RoadCells } from "./simulation/road_cells.js";
 import {
 	drawZone,
+	type KnownRoads,
 	rideFrom,
 	seededRandom,
 	type WeightedZone,
@@ -32,7 +32,7 @@ import {
 // A ride starts in a zone drawn by the riders' shares (config/spawn_zones.json) and ends 1 to 15 km
 // away, anywhere a zone that covers the pickup covers too (scaled_fleet.ts, rideFrom). With a
 // route service both ends are places on the roads the demo knows (the taxis' starts and routes,
-// noteRoads), so no ride starts in the sea or off the map's roads; until the taxis have driven
+// config.roads), so no ride starts in the sea or off the map's roads; until the taxis have driven
 // in a zone, its rides wait. Without one, the taxis drive straight lines and any point will do.
 // The crowd can stop asking (stopAsking: each rider follows the ride it has to its end, then
 // rests) and start again (start).
@@ -63,9 +63,10 @@ export interface CrowdConfig {
 	pauseMs: number;
 	// The zones rides lie in, with their shares of the rides
 	zones: readonly WeightedZone[];
-	// With a route service: a ride's ends are places on the roads the demo knows (noteRoads); else
-	// any point (straight lines, or the load test's stand-in roads)
-	onKnownRoads?: boolean;
+	// With a route service: the places on the roads the demo knows (road_cells.ts), which a ride's
+	// ends are drawn from; else any point will do (straight lines, or the load test's stand-in
+	// roads)
+	roads?: KnownRoads;
 	// Seed of the riders' random choices
 	seed?: number;
 }
@@ -89,7 +90,6 @@ export class Crowd {
 	private readonly clients: HivemindRequester[] = [];
 	// The riders' accounts
 	private readonly riders = new Set<string>();
-	private readonly roads = new RoadCells();
 	private readonly tasks = new Set<string>();
 	// The riders who wait at their pickups, by task
 	private readonly waiting = new Map<string, CrowdRider>();
@@ -139,11 +139,6 @@ export class Crowd {
 		) {
 			this.remember(entry.taskId);
 		}
-	}
-
-	// Places on roads: the taxis' starts and their courses along the roads
-	noteRoads(points: readonly GeoPoint[]): void {
-		this.roads.note(points);
 	}
 
 	// What a taxi does now, as the runner reads it from the protocol log: once a rider's taxi has
@@ -254,7 +249,7 @@ export class Crowd {
 	private async ride(client: HivemindRequester): Promise<void> {
 		await this.pause(this.random() * this.config.pauseMs);
 		let keep: { pickup: GeoPoint; dropoff: GeoPoint } | undefined;
-		const roads = this.config.onKnownRoads === true ? this.roads : undefined;
+		const { roads } = this.config;
 		while (this.running) {
 			const zone = drawZone(this.config.zones, this.random);
 			const ride =
