@@ -44,6 +44,7 @@ import { StandInRouter } from "./load_scenario.js";
 //
 //   node dist/scripts/load/load_driver.js --taxis 50 --riders 20 --seconds 120
 //     [--network memory|local] [--think 30] [--viewers 1] [--label before] [--out file]
+//     [--own-routes]
 //
 // run_pds.sh runs it on a local PDS with the coordinator as its own process, as on the server,
 // and summarizes where the time goes (profile_summary.py).
@@ -70,6 +71,9 @@ const SAMPLE_MS = 5_000;
 // How long the driver waits for the participants to stop once the results are written
 const STOP_WAIT_MS = 10_000;
 const EVENTS_PORT = Number(argument("--port", "18787"));
+// The taxis treat the stand-in route service as one of their own: every offer priced along the
+// roads at once, no second step (ADR-023)
+const OWN_ROUTES = process.argv.includes("--own-routes");
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Measurements
@@ -143,7 +147,7 @@ async function main(): Promise<void> {
 		weightedZones(baseScenario, spawn.taxis),
 		random,
 	);
-	const router = new StandInRouter();
+	const router = new StandInRouter(OWN_ROUTES);
 	const setupStartedAt = performance.now();
 
 	// The runner's per-entry work: words for the terminal and the page, the coordinator view
@@ -413,6 +417,7 @@ async function main(): Promise<void> {
 		thinkSeconds: THINK_SECONDS,
 		viewers: VIEWERS,
 		setupMs: Math.round(setupMs),
+		ownRoutes: OWN_ROUTES,
 		routeRequests: router.requests,
 		counters,
 		errorSamples,

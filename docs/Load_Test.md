@@ -110,6 +110,8 @@ Here the first prints about 3 ms and the second about 100 µs; the demo server p
 
 Routes are the other limit at that size: about 50 rides a minute ask the route service for up to three precise offers and the ride itself, close to 200 requests a minute, and putting 200 added taxis on the roads takes one request each, more where the first road found is too far. FOSSGIS's OSRM allows 60 a minute, so most offers would be straight-line estimates. Mapbox allows 300 a minute, but an account without a payment method stops at 10,000 Directions requests a month (Mapbox's sign-up guide), less than an hour at that rate, and beyond its free tier every request is billed. A self-hosted OSRM with a San Diego County extract needs well under 1 GB.
 
+The deployment can run that OSRM itself (ADR-023; `deploy/_deploy.md`, Routes of our own). The taxis then price every offer along the roads at once, which takes the limit away, and with it each ride's second step: no taxi is asked twice. On a local PDS with 40 taxis and 20 riders (`LOAD_OWN_ROUTES=1`, where the stand-in route service counts as the taxis' own; one run each, 180 s) a ride took 18.1 offer writes where there were 20.9, 3.3 dispatch writes where there were 4.7 and 2.4 task state writes where there were 3.3, and the calls fell from 1,150 a minute with 27 rides to 1,014 with 25. The time from request to assignment stayed with the rounds (median 5.5 s, was 5.0 s; nine in ten within 8.3 s, was 10.1 s).
+
 ## What would help next
 
 1. A faster core for the PDS: a dedicated vCPU of a current generation, compared with the two measurements above. Every part of the PDS gains from it.

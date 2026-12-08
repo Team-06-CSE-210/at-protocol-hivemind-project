@@ -10,7 +10,8 @@
 #     scripts/load/run_pds.sh <label> <taxis> <riders> <seconds> [pause seconds, default 30]
 #
 # LOAD_DEMO_PDS=1 puts the taxis and riders on a second PDS in a process of its own, as on a
-# server with a demo PDS (ADR-019).
+# server with a demo PDS (ADR-019). LOAD_OWN_ROUTES=1 lets the taxis price every offer along the
+# roads at once, as with a route service of the deployment's own (ADR-023).
 #
 # Output in $LOAD_OUT/<label> (default dist/load/<label>). REPO and LOAD_DIST point it at another
 # checkout and its build, to measure an earlier version with the same steps.
@@ -56,13 +57,16 @@ EOF
 FETCH_METER_ROLE=pds node "${METER[@]}" $(profile pds) "$DIST/core/hivemind_pds/start_local.js" >"$OUT/pds.log" 2>&1 &
 PDS=$!
 for _ in $(seq 120); do grep -q "Next:" "$OUT/pds.log" && break; sleep 1; done
-DEMO_FLAG=()
+DRIVER_FLAGS=()
 if [ "$DEMO_PDS" = 1 ]; then
 	# shellcheck disable=SC2046
 	FETCH_METER_ROLE=demopds node "${METER[@]}" $(profile demopds) "$DIST/core/hivemind_pds/start_local.js" --demo-pds-only >"$OUT/demo-pds.log" 2>&1 &
 	DEMOPDS=$!
 	for _ in $(seq 120); do grep -q "Next:" "$OUT/demo-pds.log" && break; sleep 1; done
-	DEMO_FLAG=(--demo-pds)
+	DRIVER_FLAGS=(--demo-pds)
+fi
+if [ "${LOAD_OWN_ROUTES:-0}" = 1 ]; then
+	DRIVER_FLAGS+=(--own-routes)
 fi
 # shellcheck disable=SC2046
 FETCH_METER_ROLE=coordinator node "${METER[@]}" $(profile coordinator) "$DIST/core/coordinator/main.js" --local --config "$OUT/coordinator.json" >"$OUT/coordinator.log" 2>&1 &
@@ -72,7 +76,7 @@ for _ in $(seq 120); do grep -q "listening" "$OUT/coordinator.log" && break; sle
 # 2. The driver: sets up the taxis and riders, runs for the seconds given, writes result.json
 # shellcheck disable=SC2046
 FETCH_METER_ROLE=demo node "${METER[@]}" $(profile demo) "$DIST/scripts/load/load_driver.js" \
-	--network local "${DEMO_FLAG[@]}" --taxis "$TAXIS" --riders "$RIDERS" --seconds "$RUN_SECONDS" --think "$PAUSE" \
+	--network local "${DRIVER_FLAGS[@]}" --taxis "$TAXIS" --riders "$RIDERS" --seconds "$RUN_SECONDS" --think "$PAUSE" \
 	--label "$LABEL" --out "$OUT/result.json" >"$OUT/demo.log" 2>"$OUT/demo.err" &
 DRIVER=$!
 
