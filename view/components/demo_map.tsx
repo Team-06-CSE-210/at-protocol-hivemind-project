@@ -49,13 +49,15 @@ import type { ViewConfig } from "../view_config";
 // and drop-off. The other riders who wait at their pickups are small squares in muted colours:
 // the crowd's (simulated) in ochre, the other people's in slate, each with their name; a taxi on
 // one of their rides wears an ochre ring, a taxi on the page rider's ride magenta. Other people's
-// destinations are never shown. Before a ride both pins can be dragged; a click on the map itself moves
-// nothing. A place off the road gets a roadside point, where the taxi stops and its course begins
-// or ends. A place picked in the Ride tab comes into view.
-// While the coordinator collects offers, a line goes from the pickup to every taxi that got the
-// call: marching dashes until it answers, solid magenta for an offer, grey dots for a decline. A
-// click on a taxi shows it in the Operators tab. Leaflet needs the browser, so
-// demo_view.tsx loads this file on the client only.
+// destinations are never shown. Before a ride both pins can be dragged; a click on the map itself
+// moves nothing. Once the rider is on board, the rider's pin rides with the taxi; the next ride
+// starts where the last one ended. A place off the road gets a roadside point, where the taxi
+// stops and its course begins or ends. A place picked in the Ride tab comes into view.
+// While the coordinator collects offers, a line goes from the pickup to every taxi the call names
+// (as far as the search widened; for a call that names none, every taxi of the zones it went
+// to): marching dashes until it answers, solid magenta for an offer, grey dots for a decline. A
+// click on a taxi shows it in the Operators tab. Leaflet needs the browser, so demo_view.tsx
+// loads this file on the client only.
 //
 // The page updates many times a second. A shape that did not move must reach Leaflet with the
 // very same coordinates array as before (toLatLng, lineOf): react-leaflet then leaves it alone.
@@ -271,6 +273,11 @@ function PlainMap({
 							roadside: riderPlaces.dropoffRoadside,
 						},
 					};
+	// The rider on board (inProgress): the rider's pin rides with the taxi
+	const carrier =
+		underWay && ride?.progress === "inProgress"
+			? taxis.find(({ did }) => did === ride.assignedAgent)
+			: undefined;
 	// Larger zones first, so smaller ones lie on top and stay easy to point at
 	const byArea = useMemo(
 		() => [...zones].sort((a, b) => areaOf(b.coverage) - areaOf(a.coverage)),
@@ -349,9 +356,10 @@ function PlainMap({
 				{underWay && collecting && places !== undefined && (
 					<CallsForOffers
 						pickup={places.pickup.roadside ?? places.pickup.pin}
-						taxis={taxis.filter(
-							({ operatorDid }) =>
-								called.has(operatorDid) && !suspended.has(operatorDid),
+						taxis={taxis.filter(({ did, operatorDid }) =>
+							task?.candidates === undefined
+								? called.has(operatorDid) && !suspended.has(operatorDid)
+								: task.candidates.includes(did),
 						)}
 						task={task}
 						colors={colors}
@@ -417,20 +425,26 @@ function PlainMap({
 
 				{places !== undefined && (
 					<>
-						<Roadside
-							stop={places.pickup}
-							label="Pickup at the roadside"
-							color={colors.magenta}
-						/>
+						{carrier === undefined && (
+							<Roadside
+								stop={places.pickup}
+								label="Pickup at the roadside"
+								color={colors.magenta}
+							/>
+						)}
 						<Roadside
 							stop={places.dropoff}
 							label="Drop-off at the roadside"
 							color={colors.ink}
 						/>
 						<DraggablePin
-							point={places.pickup.pin}
+							point={carrier?.position ?? places.pickup.pin}
 							icon={PICKUP_ICON}
-							label="Rider (pickup)"
+							label={
+								carrier === undefined
+									? "Rider (pickup)"
+									: `Rider, on board ${carrier.displayName}`
+							}
 							draggable={!fixed}
 							onMove={onPickup}
 						/>

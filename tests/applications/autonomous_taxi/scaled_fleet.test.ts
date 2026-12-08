@@ -17,6 +17,7 @@ import {
 } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 import {
 	covers,
+	destinationFrom,
 	drawZone,
 	rideFrom,
 	type SpawnZonesConfig,
@@ -250,6 +251,27 @@ test("a ride ends only where a zone that covers its pickup reaches", () => {
 		assert.ok(found !== undefined);
 		assert.ok(covers(SQUARE, found.dropoff));
 	}
+});
+
+test("a next ride from where the last ended goes 1 to 15 km to where a zone covering that place reaches", () => {
+	const random = seededRandom(11);
+	const from = { latE7: 327_500_000, lonE7: -1_171_500_000 };
+	for (let ride = 0; ride < 50; ride++) {
+		const dropoff = destinationFrom(from, [SQUARE_ZONE], random);
+		assert.ok(dropoff !== undefined);
+		assert.ok(covers(SQUARE, dropoff));
+		const meters = straightLineDistance(from, dropoff);
+		assert.ok(meters >= 1_000 && meters <= 15_000, `${meters} m`);
+	}
+	// No zone covers a place out at sea: nowhere to go from there
+	assert.equal(
+		destinationFrom(
+			{ latE7: 320_000_000, lonE7: -1_180_000_000 },
+			[SQUARE_ZONE],
+			random,
+		),
+		undefined,
+	);
 });
 
 test("with known roads, a ride goes between known places; none before one fits", () => {

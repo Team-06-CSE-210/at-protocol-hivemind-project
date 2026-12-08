@@ -248,6 +248,9 @@ export interface CoordinatorTask {
 	taskId: string;
 	// AT-URIs of the zones it dispatched into
 	dispatchedZones: string[];
+	// DIDs of the taxis its calls for offers name, as far as the search widened (ADR-017); none
+	// for a call that names no one in particular, which every taxi of the zones may answer
+	candidates?: string[];
 	offers: TaskOffer[];
 	// The taxi the coordinator signed the assignment for
 	assignedAgent?: string;

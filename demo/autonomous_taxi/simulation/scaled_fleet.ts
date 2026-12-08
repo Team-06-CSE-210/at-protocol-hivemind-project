@@ -181,17 +181,6 @@ export function rideFrom(
 	random: () => number,
 	roads?: KnownRoads,
 ): { pickup: GeoPoint; dropoff: GeoPoint } | undefined {
-	const fitsAfter = (pickup: GeoPoint) => {
-		const covering = zones.filter(({ coverage }) => covers(coverage, pickup));
-		return (dropoff: GeoPoint) => {
-			const meters = straightLineDistance(pickup, dropoff);
-			return (
-				meters >= MIN_RIDE_METERS &&
-				meters <= MAX_RIDE_METERS &&
-				covering.some(({ coverage }) => covers(coverage, dropoff))
-			);
-		};
-	};
 	if (roads !== undefined) {
 		const pickup = roads.sample(random, (place) =>
 			covers(zone.coverage, place),
@@ -199,20 +188,51 @@ export function rideFrom(
 		const dropoff =
 			pickup === undefined
 				? undefined
-				: roads.sample(random, fitsAfter(pickup));
+				: destinationFrom(pickup, zones, random, roads);
 		return pickup === undefined || dropoff === undefined
 			? undefined
 			: { pickup, dropoff };
 	}
 	for (let attempt = 0; attempt < MAX_RIDE_ATTEMPTS; attempt++) {
 		const pickup = pointIn(zone.coverage, random);
+		const dropoff = destinationFrom(pickup, zones, random, undefined, 1);
+		if (dropoff !== undefined) {
+			return { pickup, dropoff };
+		}
+	}
+	return undefined;
+}
+
+// A destination for a ride from the pickup, as rideFrom draws one: 1 to 15 km away, where a zone
+// that covers the pickup covers too; on a known road if there are any. A person's next ride
+// starts where the last one ended, and goes here (run_demo.ts). Undefined when none fits
+export function destinationFrom(
+	pickup: GeoPoint,
+	zones: readonly WeightedZone[],
+	random: () => number,
+	roads?: KnownRoads,
+	attempts = MAX_RIDE_ATTEMPTS,
+): GeoPoint | undefined {
+	const covering = zones.filter(({ coverage }) => covers(coverage, pickup));
+	const fits = (dropoff: GeoPoint) => {
+		const meters = straightLineDistance(pickup, dropoff);
+		return (
+			meters >= MIN_RIDE_METERS &&
+			meters <= MAX_RIDE_METERS &&
+			covering.some(({ coverage }) => covers(coverage, dropoff))
+		);
+	};
+	if (roads !== undefined) {
+		return roads.sample(random, fits);
+	}
+	for (let attempt = 0; attempt < attempts; attempt++) {
 		const dropoff = offset(
 			pickup,
 			MIN_RIDE_METERS + random() * (MAX_RIDE_METERS - MIN_RIDE_METERS),
 			random() * 2 * Math.PI,
 		);
-		if (fitsAfter(pickup)(dropoff)) {
-			return { pickup, dropoff };
+		if (fits(dropoff)) {
+			return dropoff;
 		}
 	}
 	return undefined;

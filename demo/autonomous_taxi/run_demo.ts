@@ -67,6 +67,7 @@ import {
 	straightLineDistance,
 } from "./simulation/road_routes.js";
 import {
+	destinationFrom,
 	drawZone,
 	rideFrom,
 	type SpawnZonesConfig,
@@ -827,9 +828,36 @@ async function main(): Promise<void> {
 			Math.random,
 			router === undefined ? undefined : knownRoads,
 		) ?? { pickup, dropoff };
+	// A person's ride took them to their destination: their next ride starts where they got out,
+	// to a destination drawn as the first one was (else back to where they came from), so the map
+	// shows them where the taxi left them
+	const arrived = (session: string, ride: Ride) => {
+		if (ride.phase !== "completed") {
+			return;
+		}
+		const pickup = ride.riderDropoff ?? ride.dropoff;
+		const dropoff =
+			destinationFrom(
+				pickup,
+				riderZones,
+				Math.random,
+				router === undefined ? undefined : knownRoads,
+			) ??
+			stream.riderPlacesOf(session)?.pickup ??
+			pickup;
+		stream.sendTo(session, {
+			type: "riderPlaces",
+			places: { pickup, dropoff },
+		});
+		namePlace(session, "pickup");
+		namePlace(session, "dropoff");
+	};
 	const followRide = (session: string, app: RiderApp, ended: Promise<Ride>) =>
 		ended
-			.then(report)
+			.then((ride) => {
+				arrived(session, ride);
+				return report(ride);
+			})
 			.then(() => suggestRoadside(session, app))
 			.catch((error) => console.error("The ride failed:", error));
 	setUpPerson = async (session, name) => {
