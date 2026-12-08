@@ -85,7 +85,12 @@ async function listening(
 	t: TestContext,
 	onViewer: (stream: EventStream) => void = () => {},
 	onCommand: CommandHandler = async () => {},
-): Promise<{ stream: EventStream; url: string; heard: string[] }> {
+): Promise<{
+	stream: EventStream;
+	url: string;
+	heard: string[];
+	pagesOpened: (count?: number) => Promise<void>;
+}> {
 	const stream = new EventStream(CONFIG, 10, {
 		currency: "USD",
 		monthlyFeePerAgentMinor: 2_000,
@@ -106,6 +111,13 @@ async function listening(
 	});
 	const signedIn = new Set([THOMAS, ANNA]);
 	const heard: string[] = [];
+	// Pages that connected so far, and tests waiting for more
+	let opened = 0;
+	const waiting: Array<{ until: number; resolve: () => void }> = [];
+	const pagesOpened = (count = 1) =>
+		new Promise<void>((resolve) => {
+			waiting.push({ until: opened + count, resolve });
+		});
 	const gate: PageGate = {
 		has: (session) => signedIn.has(session),
 		signIn: async (posted) => {
@@ -128,6 +140,10 @@ async function listening(
 			heard.push(`${open ? "opened" : "closed"} ${session}`);
 			if (open) {
 				onViewer(stream);
+				opened++;
+				for (const waiter of waiting.filter(({ until }) => until <= opened)) {
+					waiter.resolve();
+				}
 			}
 		},
 	};
@@ -136,7 +152,12 @@ async function listening(
 	while (stream.port === undefined) {
 		await new Promise((resolve) => setTimeout(resolve, 5));
 	}
-	return { stream, url: `http://127.0.0.1:${stream.port}`, heard };
+	return {
+		stream,
+		url: `http://127.0.0.1:${stream.port}`,
+		heard,
+		pagesOpened,
+	};
 }
 
 // The cookie of a session, as the browser sends it
@@ -423,10 +444,11 @@ test("only an allowed origin gets CORS headers", async (t) => {
 });
 
 test("taxi moves go out together, each taxi at its latest position", async (t) => {
-	const { stream, url } = await listening(t);
+	const { stream, url, pagesOpened } = await listening(t);
+	// The page connects first
+	const open = pagesOpened();
 	const events = firstEvents(url, 2);
-	// Let the page connect first
-	await new Promise((resolve) => setTimeout(resolve, 20));
+	await open;
 	stream.moveTaxi(TAXI_ONE, LITTLE_ITALY);
 	stream.moveTaxi(TAXI_ONE, BALBOA_PARK);
 
@@ -439,7 +461,7 @@ test("taxi moves go out together, each taxi at its latest position", async (t) =
 });
 
 test("while the runner starts, a page sees how far it is, and the scene once it runs", async (t) => {
-	const { stream, url } = await listening(t);
+	const { stream, url, pagesOpened } = await listening(t);
 	stream.send({
 		type: "setup",
 		setup: { taxisReady: 3, taxis: 10, ridersReady: 0, riders: 5 },
@@ -451,8 +473,9 @@ test("while the runner starts, a page sees how far it is, and the scene once it 
 		riders: 5,
 	});
 
+	const open = pagesOpened();
 	const events = firstEvents(url, 3);
-	await new Promise((resolve) => setTimeout(resolve, 20));
+	await open;
 	stream.send({ type: "setup" });
 	stream.resendSnapshot();
 	const [, ready, again] = await events;
@@ -576,10 +599,29 @@ test("a person's own events reach their pages only; what all share reaches every
 	);
 });
 
+test("while both pages are open, a person's own event reaches only theirs", async (t) => {
+	const { stream, url, pagesOpened } = await listening(t);
+	const open = pagesOpened(2);
+	const thomas = firstEvents(url, 3, THOMAS);
+	const anna = firstEvents(url, 2, ANNA);
+	await open;
+
+	// Thomas's ride, then an event both share as a marker: Anna gets only the marker
+	stream.sendTo(THOMAS, { type: "ride", ride: RIDE });
+	stream.send({ type: "step", step: { id: 9 } as ProtocolStep });
+
+	const [, ride, thomasMarker] = await thomas;
+	const [, annaMarker] = await anna;
+	assert.deepEqual(ride, { type: "ride", ride: RIDE });
+	assert.equal(thomasMarker.type, "step");
+	assert.equal(annaMarker.type, "step");
+});
+
 test("the pages of a session that ends learn why, and close", async (t) => {
-	const { stream, url, heard } = await listening(t);
+	const { stream, url, heard, pagesOpened } = await listening(t);
+	const open = pagesOpened();
 	const events = firstEvents(url, 2);
-	await new Promise((resolve) => setTimeout(resolve, 20));
+	await open;
 
 	stream.closeSession(THOMAS, "Signed out");
 

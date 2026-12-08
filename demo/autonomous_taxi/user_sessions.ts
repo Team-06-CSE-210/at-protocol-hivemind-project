@@ -321,7 +321,8 @@ export class UserSessions<R> implements PageGate {
 		);
 	}
 
-	// The name itself if free, else with the first free number after it
+	// The name itself if free, else with the first free number after it, shortened where the
+	// number would not fit in maxNameLength (counted in characters, as nameOf counts them)
 	private freeName(wanted: string): string {
 		const taken = new Set([
 			...[...this.sessions.values()].map(({ name }) => name.toLowerCase()),
@@ -331,7 +332,12 @@ export class UserSessions<R> implements PageGate {
 			return wanted;
 		}
 		for (let number = 1; ; number++) {
-			const candidate = `${wanted}${number}`;
+			const suffix = String(number);
+			const base = [...wanted]
+				.slice(0, this.config.maxNameLength - suffix.length)
+				.join("")
+				.trimEnd();
+			const candidate = `${base}${suffix}`;
 			if (!taken.has(candidate.toLowerCase())) {
 				return candidate;
 			}

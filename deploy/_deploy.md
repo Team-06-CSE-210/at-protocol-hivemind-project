@@ -198,10 +198,10 @@ The log ends with `Coordinator did:plc:... listening on port 2590`. A coordinato
 
 With `PDS_ADMIN_PASSWORD` in `demo.env` (step 10) the runner makes its own invite codes, fifty uses each, as it needs them, and deletes the rider account of each person who signs in once their session ends; skip this step then. Without it, every person who signs in leaves an account behind, so the code runs out sooner.
 
-The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the first scenario (zone owner, operator, three taxis, rider), seventeen for the current one (two zone owners, three operators, eleven vehicles, rider). Twenty-five leave room for a larger fleet. A larger demo (`HIVEMIND_DEMO_SIZE` `medium`, 100 taxis and 20 crowd riders, or `large`, 200 and 40; or `HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD` in `demo.env`) needs one use per taxi and crowd rider more, and one per person who signs in: about 360 for 200 taxis and 150 riders, so make that code with `"useCount": 400`. A code that runs out stops the demo's setup; make a new one and put it in `demo.env`:
+The PDS requires invite codes. The demo uses one code for every account it creates, one use each: 24 at the scenario's own size (two zone owners, five operators, sixteen vehicles, the rider), about 43 at `HIVEMIND_DEMO_SIZE=default` (30 taxis and 5 crowd riders, as `demo.env.example` sets it), about 128 at `medium` (100 and 20) and 248 at `large` (200 and 40), or as many as `HIVEMIND_DEMO_TAXIS` and `HIVEMIND_DEMO_CROWD` in `demo.env` make; and one more for every person who signs in, as their accounts stay. So the code below has 100 uses, for the default size and a class's worth of sign-ins; make it with `"useCount": 400` for `large`. A code that runs out stops the demo's setup or refuses the next sign-in; make a new one and put it in `demo.env`:
 
 ```
-curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 25}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
+curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 100}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
 ```
 
 Run it in the shell of step 7, which has `PDS_ADMIN_PASSWORD`. Keep the code for step 10. It creates accounts, so treat it like a password.

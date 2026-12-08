@@ -56,6 +56,7 @@ async function startHarness(
 	spaces = new FakeSpaceService(),
 	clock = new ManualClock(START),
 	matching: MatchingEngine = new WeightedRanking(),
+	config: TasksConfig = CONFIG,
 ): Promise<Harness> {
 	const errors: unknown[] = [];
 	const runner = new TaskRunner(
@@ -69,7 +70,7 @@ async function startHarness(
 			clock,
 			onError: (error) => errors.push(error),
 		},
-		CONFIG,
+		config,
 	);
 	await runner.start();
 	return { stores, spaces, clock, runner, errors };
@@ -262,6 +263,38 @@ describe("assignment rounds", () => {
 		});
 		assert.throws(() => runner.setTimingScale(5), RangeError);
 		assert.deepEqual(harness.errors, []);
+	});
+
+	test("stretched timings keep rounds on, however short, and off where they are configured off", async (context) => {
+		const stores = createMemoryStores(COORDINATOR);
+		await seedParticipants(stores);
+		const short = await startHarness(stores, undefined, undefined, undefined, {
+			...CONFIG,
+			assignmentIntervalMs: 5,
+		});
+		context.after(() => short.runner.stop());
+		// A tenth of 5 ms rounds to 0, which would end the rounds: 1 ms instead
+		assert.deepEqual(short.runner.setTimingScale(10), {
+			percent: 10,
+			assignmentIntervalMs: 1,
+		});
+		assert.deepEqual(short.runner.setTimingScale(100), {
+			percent: 100,
+			assignmentIntervalMs: 5,
+		});
+
+		const none = await startHarness(
+			createMemoryStores(COORDINATOR),
+			undefined,
+			undefined,
+			undefined,
+			{ ...CONFIG, assignmentIntervalMs: 0 },
+		);
+		context.after(() => none.runner.stop());
+		assert.deepEqual(none.runner.setTimingScale(1_000), {
+			percent: 1_000,
+			assignmentIntervalMs: 0,
+		});
 	});
 
 	test("choose mode gets its options after auto mode, without the taxis auto mode took", async (context) => {

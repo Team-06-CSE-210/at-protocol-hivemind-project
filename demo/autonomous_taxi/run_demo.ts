@@ -142,6 +142,9 @@ const CROWD_VARIABLE = "HIVEMIND_DEMO_CROWD";
 // How long a stopping runner signs people out before it ends anyway: a little less than Docker
 // waits before it kills the process (deploy/docker-compose.yml, stop_grace_period)
 const STOP_LIMIT_MS = 15_000;
+// Waits before the coordinator is asked again to follow a new speed, after it could not be asked
+// (ADR-020); a newer speed takes over from them
+const SPEED_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Start
@@ -158,8 +161,9 @@ async function main(): Promise<void> {
 	const network = argumentAfter("--network") ?? "memory";
 	// The demo's size: taxis (the fleet's own, or as many copies of them) and a crowd of riders
 	// besides the page's (crowd.ts), by flag, else by the size's name, else by the numbers in the
-	// environment (deploy/demo.env); neither in a headless run, which plays one ride
-	const size = sizeFrom(config);
+	// environment (deploy/demo.env); neither in a headless run, which plays one ride and so does
+	// not read the size's name either
+	const size = headless ? undefined : sizeFrom(config);
 	const taxiCount = headless
 		? undefined
 		: (numberAfter("--taxis") ?? size?.taxis ?? numberFrom(TAXIS_VARIABLE));
@@ -548,16 +552,39 @@ async function main(): Promise<void> {
 	//     procedure), the speed stays the fleet's
 	let roundIntervalMs = connection.assignmentIntervalMs;
 	let speedFollows = connection.setTimingScale !== undefined;
-	const followSpeed = async (timeScale: number) => {
-		if (connection.setTimingScale !== undefined) {
-			roundIntervalMs = await connection.setTimingScale(
-				timingPercent(timeScale, fleet.timeScale),
-			);
+	// Each change asks once, and again after SPEED_RETRY_DELAYS_MS if it fails (retry), until a
+	// newer change takes over; only the latest change's answer sets the round interval
+	let latestSpeed = 0;
+	const followSpeed = async (timeScale: number, retry = true) => {
+		const setTimingScale = connection.setTimingScale;
+		if (setTimingScale === undefined) {
+			return;
+		}
+		const change = ++latestSpeed;
+		const percent = timingPercent(timeScale, fleet.timeScale);
+		const delays = retry ? SPEED_RETRY_DELAYS_MS : [];
+		for (let attempt = 0; ; attempt++) {
+			try {
+				const intervalMs = await setTimingScale(percent);
+				if (change === latestSpeed) {
+					roundIntervalMs = intervalMs;
+				}
+				return;
+			} catch (error) {
+				if (attempt >= delays.length || change !== latestSpeed) {
+					throw error;
+				}
+			}
+			await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+			if (change !== latestSpeed) {
+				return;
+			}
 		}
 	};
 	if (speedFollows) {
 		try {
-			await followSpeed(stream.timeScale);
+			// At the start a coordinator that cannot follow is told at once
+			await followSpeed(stream.timeScale, false);
 		} catch (error) {
 			console.log(
 				`The coordinator's timings cannot follow the speed (${error instanceof Error ? error.message : String(error)}): the speed stays ${fleet.timeScale}x`,

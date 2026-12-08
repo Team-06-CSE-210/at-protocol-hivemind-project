@@ -40,6 +40,8 @@ import {
 const NEXT_ROUND = new Date("2026-11-19T12:00:10.000Z");
 // The session of the person who posts the commands
 const SESSION = "session-token";
+// The rider of the person who sends the commands, another than the network's (RIDER)
+const PERSON_RIDER = "did:plc:personrider";
 
 const PLACES: RiderPlaces = {
 	pickup: LITTLE_ITALY,
@@ -151,7 +153,8 @@ function demo() {
 	let requested = 0;
 	const user: CommandUser = {
 		session: SESSION,
-		rider: { did: RIDER, displayName: "Thomas", app: rider },
+		// A rider of its own, not the network's: the commands act on the person's
+		rider: { did: PERSON_RIDER, displayName: "Thomas", app: rider },
 		onRequest: () => {
 			requested++;
 		},
@@ -370,7 +373,7 @@ test("only a private zone has an allowlist, for the person's own rider", async (
 	const { run, asked, calls, allowed, stream } = demo();
 
 	await run({ type: "setRiderAllowed", zoneUri: PRIVATE_FEED, allowed: true });
-	assert.deepEqual(asked, [`${RIDER} on ${PRIVATE_FEED}: true`]);
+	assert.deepEqual(asked, [`${PERSON_RIDER} on ${PRIVATE_FEED}: true`]);
 	assert.deepEqual(allowed, [[PRIVATE_FEED, true]]);
 	assert.equal(stream.riderMayPost(SESSION, PRIVATE_FEED), true);
 	assert.deepEqual(

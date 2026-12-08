@@ -79,6 +79,13 @@ test("a name taken already gets the first free number, whatever its case", async
 	assert.equal((await users.signIn(form("THOMAS"))).name, "THOMAS");
 });
 
+test("a numbered name stays within the longest a name may be", async () => {
+	const { users } = sessions();
+	assert.equal((await users.signIn(form("Alexandrinas"))).name, "Alexandrinas");
+	// 12 characters at most: the number takes the last one's place
+	assert.equal((await users.signIn(form("alexandrinas"))).name, "alexandrina1");
+});
+
 test("only the demo's user and password sign in; without a password set, anyone", async () => {
 	const { users } = sessions();
 	assert.equal(
@@ -121,7 +128,7 @@ test("past maxUsers the sign-in is refused with 503", async () => {
 });
 
 test("a rider that cannot be set up refuses the sign-in", async () => {
-	const { users, heard } = sessions();
+	const { heard } = sessions();
 	const failing = new UserSessions(
 		CONFIG,
 		CREDENTIALS,
@@ -141,7 +148,7 @@ test("a rider that cannot be set up refuses the sign-in", async () => {
 	assert.equal(refused.status, 503);
 	assert.match(refused.message, /PDS down/);
 	assert.deepEqual(heard, ["Error: PDS down"]);
-	assert.equal(users.all.length, 0);
+	assert.equal(failing.all.length, 0);
 });
 
 test("an idle session ends, but not while a ride of its rider is under way", async () => {

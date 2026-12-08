@@ -249,6 +249,13 @@ function Demo({
 		};
 		source.onmessage = (message) => {
 			const event = JSON.parse(message.data) as DemoEvent;
+			// Each answer to a pin this page moved, at once: the frame's update keeps only the
+			// latest places, and a move whose answer it skipped would hold its pin there for good
+			if (event.type === "riderPlaces") {
+				confirmMoves(event.places);
+			} else if (event.type === "snapshot" && event.riderPlaces !== undefined) {
+				confirmMoves(event.riderPlaces);
+			}
 			if (event.type === "signedOut") {
 				over = true;
 				source.close();
@@ -280,9 +287,13 @@ function Demo({
 		setError(await postCommand(command));
 	}, []);
 	// Where this page put the pickup or the destination last, until the runner's places show it:
-	// the pins stay there, and a ride requested meanwhile goes from there
+	// the pins stay there, and a ride requested meanwhile goes from there. A refused move takes
+	// its pin back only if no later move of the same pin is under way
 	const [moved, setMoved] = useState<Partial<Record<Place, GeoPoint>>>({});
+	const latestMove = useRef<Partial<Record<Place, number>>>({});
 	const move = useCallback(async (place: Place, point: GeoPoint) => {
+		const number = (latestMove.current[place] ?? 0) + 1;
+		latestMove.current[place] = number;
 		setMoved((current) => ({ ...current, [place]: point }));
 		setError(undefined);
 		const refusal = await postCommand({
@@ -290,15 +301,12 @@ function Demo({
 			point,
 		});
 		setError(refusal);
-		if (refusal !== undefined) {
+		if (refusal !== undefined && latestMove.current[place] === number) {
 			setMoved((current) => without(current, place));
 		}
 	}, []);
-	useEffect(() => {
-		const places = state.riderPlaces;
-		if (places === undefined) {
-			return;
-		}
+	// The runner's places show a moved pin: it is no longer this page's to hold
+	const confirmMoves = useCallback((places: RiderPlaces) => {
 		setMoved((current) => {
 			let next = current;
 			for (const place of ["pickup", "dropoff"] as const) {
@@ -309,7 +317,7 @@ function Demo({
 			}
 			return next;
 		});
-	}, [state.riderPlaces]);
+	}, []);
 	const shown = withMoves(state, moved);
 	const focusZone = useCallback(
 		(uri: string) =>

@@ -974,11 +974,14 @@ export class TaskRunner {
 			);
 		}
 		this.timingPercent = percent;
+		// Rounds stay on (at least 1 ms apart) when they run, and off when configured off
+		const configuredMs = this.configured.assignmentIntervalMs;
 		this.config = {
 			...this.configured,
-			assignmentIntervalMs: Math.round(
-				(this.configured.assignmentIntervalMs * percent) / 100,
-			),
+			assignmentIntervalMs:
+				configuredMs > 0
+					? Math.max(1, Math.round((configuredMs * percent) / 100))
+					: 0,
 		};
 		if (this.cancelRound !== undefined) {
 			this.cancelRound();
