@@ -3,7 +3,8 @@ import { straightLineDistance } from "./road_routes.js";
 
 // Places on roads the demo knows: the taxis' starts (on the road nearest, scaled_fleet.ts) and the
 // roads their routes took. Kept one per cell of a grid of about CELL_METERS, so the crowd can tell
-// whether a point lies near a road without asking the route service (crowd.ts).
+// whether a point lies near a road, and draw its rides' ends from places on the roads, without
+// asking the route service (crowd.ts).
 // Used by: crowd.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -18,6 +19,8 @@ const CELL_METERS = 100;
 const CELL_E7 = (CELL_METERS / METERS_PER_DEGREE) * E7;
 // Cells kept at most: about 10,000 km of roads
 const MAX_CELLS = 100_000;
+// Draws for a place that fits (sample) before giving up for now
+const SAMPLE_TRIES = 400;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Road cells
@@ -25,6 +28,8 @@ const MAX_CELLS = 100_000;
 
 export class RoadCells {
 	private readonly cells = new Map<string, GeoPoint>();
+	// The same places in a list, to draw from
+	private readonly places: GeoPoint[] = [];
 
 	// Cells with a road place
 	get size(): number {
@@ -42,9 +47,30 @@ export class RoadCells {
 				columnOf(point, rowOf(point.latE7)),
 			);
 			if (!this.cells.has(key)) {
-				this.cells.set(key, { latE7: point.latE7, lonE7: point.lonE7 });
+				const place = { latE7: point.latE7, lonE7: point.lonE7 };
+				this.cells.set(key, place);
+				this.places.push(place);
 			}
 		}
+	}
+
+	// A known road place drawn at random, every cell as likely, among those that fit; undefined if
+	// none of SAMPLE_TRIES draws fits (or no place is known yet)
+	sample(
+		random: () => number,
+		fits: (place: GeoPoint) => boolean,
+		tries = SAMPLE_TRIES,
+	): GeoPoint | undefined {
+		if (this.places.length === 0) {
+			return undefined;
+		}
+		for (let attempt = 0; attempt < tries; attempt++) {
+			const place = this.places[Math.floor(random() * this.places.length)];
+			if (fits(place)) {
+				return place;
+			}
+		}
+		return undefined;
 	}
 
 	// Whether a known road place lies within meters of the point

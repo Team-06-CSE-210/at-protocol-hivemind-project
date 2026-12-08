@@ -8,6 +8,7 @@ import {
 	checkAccountNames,
 	type DemoScenario,
 } from "../../../demo/autonomous_taxi/demo_network.js";
+import { RoadCells } from "../../../demo/autonomous_taxi/simulation/road_cells.js";
 import {
 	NO_ROAD,
 	type RoadRoute,
@@ -17,7 +18,7 @@ import {
 import {
 	covers,
 	drawZone,
-	rideIn,
+	rideFrom,
 	type SpawnZonesConfig,
 	scaledFleet,
 	seededRandom,
@@ -188,32 +189,66 @@ test("the same seed grows the same fleet, so runs of one size compare", async ()
 	);
 });
 
-test("a ride of the crowd lies inside its zone, 1 to 6 km long", () => {
+// A county-sized square, 0.4 degrees a side, and a smaller one in its south-west corner
+const COUNTY: Coverage = {
+	$type: "com.hivemind-network.defs#geoPolygon",
+	points: [
+		{ latE7: 327_000_000, lonE7: -1_172_000_000 },
+		{ latE7: 327_000_000, lonE7: -1_168_000_000 },
+		{ latE7: 331_000_000, lonE7: -1_168_000_000 },
+		{ latE7: 331_000_000, lonE7: -1_172_000_000 },
+	],
+};
+const COUNTY_ZONE = { rkey: "county", coverage: COUNTY, share: 0.5 };
+const SQUARE_ZONE = { rkey: "square", coverage: SQUARE, share: 0.5 };
+
+test("a ride of the crowd starts in its zone and ends 1 to 15 km away in a zone covering both", () => {
 	const random = seededRandom(5);
-	for (let ride = 0; ride < 50; ride++) {
-		const found = rideIn(SQUARE, random);
+	const zones = [SQUARE_ZONE, COUNTY_ZONE];
+	let leftTheSquare = false;
+	for (let ride = 0; ride < 100; ride++) {
+		const found = rideFrom(SQUARE_ZONE, zones, random);
 		assert.ok(found !== undefined);
 		const { pickup, dropoff } = found;
-		assert.ok(covers(SQUARE, pickup) && covers(SQUARE, dropoff));
+		assert.ok(covers(SQUARE, pickup));
+		assert.ok(covers(COUNTY, dropoff));
+		leftTheSquare ||= !covers(SQUARE, dropoff);
 		const meters = straightLineDistance(pickup, dropoff);
-		assert.ok(meters >= 1_000 && meters <= 6_000, `${meters} m`);
+		assert.ok(meters >= 1_000 && meters <= 15_000, `${meters} m`);
+	}
+	// The county covers the pickup too, so some rides end outside the square
+	assert.ok(leftTheSquare);
+});
+
+test("a ride ends only where a zone that covers its pickup reaches", () => {
+	const random = seededRandom(6);
+	for (let ride = 0; ride < 50; ride++) {
+		const found = rideFrom(SQUARE_ZONE, [SQUARE_ZONE], random);
+		assert.ok(found !== undefined);
+		assert.ok(covers(SQUARE, found.dropoff));
 	}
 });
 
-test("with a road check, a ride's ends lie near a road, or no ride is found", () => {
+test("with known roads, a ride goes between known places; none before one fits", () => {
 	const random = seededRandom(9);
-	// A road along the square's western half
-	const nearRoad = (point: GeoPoint) => point.lonE7 < -1_171_500_000;
+	const roads = new RoadCells();
+	assert.equal(rideFrom(SQUARE_ZONE, [COUNTY_ZONE], random, roads), undefined);
 
-	for (let ride = 0; ride < 20; ride++) {
-		const found = rideIn(SQUARE, random, nearRoad);
+	// Places along a road from the square to the county's middle
+	const places = Array.from({ length: 200 }, (_, index) => ({
+		latE7: 327_050_000 + index * 15_000,
+		lonE7: -1_171_950_000 + index * 15_000,
+	}));
+	roads.note(places);
+	const known = new Set(places.map(({ latE7, lonE7 }) => `${latE7},${lonE7}`));
+	for (let ride = 0; ride < 30; ride++) {
+		const found = rideFrom(SQUARE_ZONE, [COUNTY_ZONE], random, roads);
 		assert.ok(found !== undefined);
-		assert.ok(nearRoad(found.pickup) && nearRoad(found.dropoff));
+		for (const end of [found.pickup, found.dropoff]) {
+			assert.ok(known.has(`${end.latE7},${end.lonE7}`));
+		}
+		assert.ok(covers(SQUARE, found.pickup));
 	}
-	assert.equal(
-		rideIn(SQUARE, random, () => false),
-		undefined,
-	);
 });
 
 test("added taxis start on the nearest road, drawn again where it is too far", async () => {

@@ -471,10 +471,8 @@ async function main(): Promise<void> {
 				riders: crowdRiders,
 				pauseMs: config.crowdPauseMs,
 				zones: weightedZones(scenario, spawn.riders),
-				// With a route service, rides stay near the roads the demo knows
-				...(router === undefined
-					? {}
-					: { roadReachMeters: config.maxOffRoadMeters }),
+				// With a route service, rides go between places on the roads the demo knows
+				...(router === undefined ? {} : { onKnownRoads: true }),
 			},
 			{
 				onStats: (stats) => stream.send({ type: "crowd", crowd: stats }),
