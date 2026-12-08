@@ -51,11 +51,11 @@ Each public zone has its fares (`config/taxi_fleet.json`, `pricingByZone`), and 
 
 | Zone | Base fare | Per km | Per minute |
 | --- | --- | --- | --- |
-| Downtown San Diego (red) | $2.00 | $1.60 | $0.30 |
-| Central San Diego (blue) | $4.00 | $1.20 | $0.30 |
-| San Diego County (green) | $8.20 | $0.85 | $0.30 |
+| Downtown San Diego (red) | $1.50 | $2.30 | $0.30 |
+| Central San Diego (blue) | $6.50 | $1.30 | $0.30 |
+| San Diego County (green) | $15.50 | $0.55 | $0.30 |
 
-At about 40 km/h (1.5 minutes a km) a ride costs $2.00 + $2.05/km downtown, $4.00 + $1.65/km in central San Diego and $8.20 + $1.30/km in the county: downtown is the cheapest up to 5 km, central San Diego from 5 to 12 km, the county beyond 12 km. The price weighs 40 % of a ride's rank (`taxi_ride.ts`, `defaultCriteria`), next to the pickup time (50 %) and the trip's length (10 %), each in proportion to the best offer (ADR-021): a fare a tenth higher loses a tenth of the price's weight, and a taxi 10 minutes further away wins only if its fare is 30 to 40 % lower. So a taxi much nearer can still win a ride that another zone's fares would suit better.
+At about 40 km/h (1.5 minutes a km) a ride costs $1.50 + $2.75/km downtown, $6.50 + $1.75/km in central San Diego and $15.50 + $1.00/km in the county: downtown is the cheapest up to 5 km, central San Diego from 5 to 12 km, the county beyond 12 km. A low flat fare with a high rate per km suits short rides, a high flat fare with a low rate long ones, and away from the two crossings the difference is plain: a 2 km ride costs $7.00, $10.00 or $17.50, a 25 km ride $70.25, $50.25 or $40.50. The price weighs 40 % of a ride's rank (`taxi_ride.ts`, `defaultCriteria`), next to the pickup time (50 %) and the trip's length (10 %), each in proportion to the best offer (ADR-021): a fare a tenth higher loses a tenth of the price's weight, and a taxi 10 minutes further away wins only if its fare is 30 to 40 % lower. So a taxi much nearer can still win a ride that another zone's fares would suit better. In two simulated runs (200 taxis, 60 riders, 319 rides) the downtown taxis took every short ride inside downtown (12 of 12); central San Diego's took every short ride (24 of 24) and four in five of the middling ones (55 of 68) inside their zone; the county's took two in three of the long ones there (33 of 49), and every ride that leaves central San Diego, which no one else may take (Map colours). Fares alone cannot do more: the rest went to a taxi of another zone that was nearer.
 
 A zone takes only rides that start and end in it (`coversWholeTask`), and a taxi serves its own zone alone. A ride that starts downtown and ends outside it is therefore never offered to the downtown taxis, however near they stand: it goes to central San Diego's and the county's. With the crowd's rides, which end 1 to 15 km from where they start, that is about two of three rides out of downtown.
 

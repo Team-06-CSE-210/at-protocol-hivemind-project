@@ -15,20 +15,20 @@
 	"pricingByZone": {
 		"downtown": {
 			"currency": "USD",
-			"baseFareMinor": 200,
-			"perKilometerMinor": 160,
+			"baseFareMinor": 150,
+			"perKilometerMinor": 230,
 			"perMinuteMinor": 30
 		},
 		"central-san-diego": {
 			"currency": "USD",
-			"baseFareMinor": 400,
-			"perKilometerMinor": 120,
+			"baseFareMinor": 650,
+			"perKilometerMinor": 130,
 			"perMinuteMinor": 30
 		},
 		"san-diego-county": {
 			"currency": "USD",
-			"baseFareMinor": 820,
-			"perKilometerMinor": 85,
+			"baseFareMinor": 1550,
+			"perKilometerMinor": 55,
 			"perMinuteMinor": 30
 		}
 	},
@@ -44,8 +44,8 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 200,
-				"perKilometerMinor": 160,
+				"baseFareMinor": 150,
+				"perKilometerMinor": 230,
 				"perMinuteMinor": 30
 			}
 		},
@@ -60,8 +60,8 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 200,
-				"perKilometerMinor": 160,
+				"baseFareMinor": 150,
+				"perKilometerMinor": 230,
 				"perMinuteMinor": 30
 			}
 		},
@@ -76,8 +76,8 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 200,
-				"perKilometerMinor": 160,
+				"baseFareMinor": 150,
+				"perKilometerMinor": 230,
 				"perMinuteMinor": 30
 			}
 		},
@@ -92,8 +92,8 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 400,
-				"perKilometerMinor": 120,
+				"baseFareMinor": 650,
+				"perKilometerMinor": 130,
 				"perMinuteMinor": 30
 			}
 		},
@@ -108,8 +108,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 820,
-				"perKilometerMinor": 85,
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
 				"perMinuteMinor": 30
 			}
 		},
@@ -124,8 +124,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 820,
-				"perKilometerMinor": 85,
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
 				"perMinuteMinor": 30
 			}
 		},
@@ -140,8 +140,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 820,
-				"perKilometerMinor": 85,
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
 				"perMinuteMinor": 30
 			}
 		},
@@ -156,8 +156,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 820,
-				"perKilometerMinor": 85,
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
 				"perMinuteMinor": 30
 			}
 		},
@@ -172,8 +172,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 820,
-				"perKilometerMinor": 85,
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
 				"perMinuteMinor": 30
 			}
 		},
@@ -188,8 +188,8 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 400,
-				"perKilometerMinor": 120,
+				"baseFareMinor": 650,
+				"perKilometerMinor": 130,
 				"perMinuteMinor": 30
 			}
 		},
@@ -204,8 +204,8 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 400,
-				"perKilometerMinor": 120,
+				"baseFareMinor": 650,
+				"perKilometerMinor": 130,
 				"perMinuteMinor": 30
 			}
 		},
@@ -220,8 +220,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 820,
-				"perKilometerMinor": 85,
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
 				"perMinuteMinor": 30
 			}
 		},
@@ -236,8 +236,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 820,
-				"perKilometerMinor": 85,
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
 				"perMinuteMinor": 30
 			}
 		},
@@ -252,8 +252,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 820,
-				"perKilometerMinor": 85,
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
 				"perMinuteMinor": 30
 			}
 		},

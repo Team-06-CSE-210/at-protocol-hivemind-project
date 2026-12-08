@@ -92,7 +92,8 @@ export interface TaxiFleetConfig {
 	// How free taxis drive around while they wait for a ride; none: they stand still
 	cruise?: CruiseConfig;
 	// The fares of the taxis of each zone (a feed's rkey), so a ride's length decides which is
-	// cheapest: downtown a low flat fare and a high rate per km, the county the other way round.
+	// cheapest: downtown a low flat fare and a high rate per km, the county the other way round,
+	// central San Diego between them (_autonomous_taxi.md, Fares).
 	// The added taxis of the demo at scale take their zone's (scaled_fleet.ts); the configured
 	// vehicles carry the same in their own pricing
 	pricingByZone?: Readonly<Record<string, TaxiConfig["pricing"]>>;
