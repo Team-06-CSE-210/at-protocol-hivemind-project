@@ -7,6 +7,7 @@ import type {
 import {
 	checkAccountNames,
 	type DemoScenario,
+	ownZoneOf,
 } from "../../../demo/autonomous_taxi/demo_network.js";
 import { RoadCells } from "../../../demo/autonomous_taxi/simulation/road_cells.js";
 import {
@@ -141,6 +142,8 @@ test("a grown fleet keeps every configured vehicle and adds copies to the zones 
 	assert.ok(Math.abs(inZone("downtown") - 1 / 8) < 0.02);
 	for (const vehicle of added) {
 		assert.ok(vehicle.homeZone !== undefined);
+		// The fares of the zone it serves, whichever operator's vehicle it copies
+		assert.deepEqual(vehicle.pricing, fleet.pricingByZone?.[vehicle.homeZone]);
 		assert.ok(
 			covers(coverages.get(vehicle.homeZone) as Coverage, vehicle.start),
 			`${vehicle.id} starts outside ${vehicle.homeZone}`,
@@ -176,6 +179,51 @@ test("a grown fleet keeps every configured vehicle and adds copies to the zones 
 	assert.equal(copy?.homeZone, "san-diego-county");
 	// Every account still fits in a PDS handle
 	assert.doesNotThrow(() => checkAccountNames(scaled.fleet, scaled.scenario));
+});
+
+test("fares fall to each zone's in turn as rides grow longer: downtown, central, then the county", async () => {
+	const { fleet, scenario } = await demoConfigs();
+	const tiers = fleet.pricingByZone ?? {};
+	// Per km of a ride at about 40 km/h (1.5 min a km), as the taxis price it
+	const fareAt = (zone: string, kilometers: number) => {
+		const { baseFareMinor, perKilometerMinor, perMinuteMinor } = tiers[zone];
+		return (
+			baseFareMinor + kilometers * (perKilometerMinor + 1.5 * perMinuteMinor)
+		);
+	};
+	const cheapestAt = (kilometers: number) =>
+		["downtown", "central-san-diego", "san-diego-county"].reduce(
+			(best, zone) =>
+				fareAt(zone, kilometers) < fareAt(best, kilometers) ? zone : best,
+		);
+	assert.equal(cheapestAt(3), "downtown");
+	assert.equal(cheapestAt(8), "central-san-diego");
+	assert.equal(cheapestAt(20), "san-diego-county");
+
+	// Each configured vehicle carries the fares of the zone it serves (its colour's), as the added
+	// ones do; the campus shuttles are free
+	const coverages = coveragesOf(scenario);
+	for (const operator of scenario.operators) {
+		const feeds = operator.feeds.map((rkey) => ({
+			rkey,
+			declaration: { coverage: coverages.get(rkey) as Coverage },
+		}));
+		for (const id of operator.vehicles) {
+			const vehicle = fleet.vehicles.find((candidate) => candidate.id === id);
+			assert.ok(vehicle !== undefined);
+			const zone = ownZoneOf(vehicle, feeds as never)?.rkey as string;
+			assert.deepEqual(
+				vehicle.pricing,
+				tiers[zone] ?? {
+					currency: "USD",
+					baseFareMinor: 0,
+					perKilometerMinor: 0,
+					perMinuteMinor: 0,
+				},
+				id,
+			);
+		}
+	}
 });
 
 test("a cut fleet keeps each public operator's first vehicles, and the campus's", async () => {

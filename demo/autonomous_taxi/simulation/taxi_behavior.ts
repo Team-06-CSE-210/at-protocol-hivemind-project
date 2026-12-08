@@ -89,6 +89,11 @@ export interface TaxiFleetConfig {
 	alightingSeconds: number;
 	// How free taxis drive around while they wait for a ride; none: they stand still
 	cruise?: CruiseConfig;
+	// The fares of the taxis of each zone (a feed's rkey), so a ride's length decides which is
+	// cheapest: downtown a low flat fare and a high rate per km, the county the other way round.
+	// The added taxis of the demo at scale take their zone's (scaled_fleet.ts); the configured
+	// vehicles carry the same in their own pricing
+	pricingByZone?: Readonly<Record<string, TaxiConfig["pricing"]>>;
 	vehicles: TaxiConfig[];
 }
 

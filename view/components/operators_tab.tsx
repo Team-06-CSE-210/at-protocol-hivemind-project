@@ -329,7 +329,13 @@ function TaxiDetails({
 					{zoneNameOf(state, taxi.zone)}
 				</dd>
 				<dt>Follows</dt>
-				<dd>{feeds.length === 0 ? "no feed" : feeds.join(", ")}</dd>
+				<dd>
+					{taxi.zone === undefined
+						? feeds.length === 0
+							? "no feed"
+							: feeds.join(", ")
+						: zoneNameOf(state, taxi.zone)}
+				</dd>
 			</dl>
 			{profile === undefined ? (
 				<p className="empty-note">

@@ -338,6 +338,7 @@ export function scaledFleet(
 				plate: `${template.plate.replace(/-\d+$/, "")}-${String(number).padStart(3, "0")}`,
 				start: pointIn(zone.coverage, random),
 				homeZone: zone.rkey,
+				pricing: fleet.pricingByZone?.[zone.rkey] ?? template.pricing,
 			});
 			copies.push(id);
 		}

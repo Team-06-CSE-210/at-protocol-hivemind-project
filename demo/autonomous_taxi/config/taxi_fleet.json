@@ -12,6 +12,26 @@
 		"maxRounds": 60,
 		"homeCheckMs": 30000
 	},
+	"pricingByZone": {
+		"downtown": {
+			"currency": "USD",
+			"baseFareMinor": 200,
+			"perKilometerMinor": 160,
+			"perMinuteMinor": 30
+		},
+		"central-san-diego": {
+			"currency": "USD",
+			"baseFareMinor": 400,
+			"perKilometerMinor": 120,
+			"perMinuteMinor": 30
+		},
+		"san-diego-county": {
+			"currency": "USD",
+			"baseFareMinor": 820,
+			"perKilometerMinor": 85,
+			"perMinuteMinor": 30
+		}
+	},
 	"vehicles": [
 		{
 			"id": "hivemind-1",
@@ -24,8 +44,8 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 250,
-				"perKilometerMinor": 120,
+				"baseFareMinor": 200,
+				"perKilometerMinor": 160,
 				"perMinuteMinor": 30
 			}
 		},
@@ -40,8 +60,8 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 250,
-				"perKilometerMinor": 110,
+				"baseFareMinor": 200,
+				"perKilometerMinor": 160,
 				"perMinuteMinor": 30
 			}
 		},
@@ -56,8 +76,8 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 250,
-				"perKilometerMinor": 115,
+				"baseFareMinor": 200,
+				"perKilometerMinor": 160,
 				"perMinuteMinor": 30
 			}
 		},
@@ -72,9 +92,9 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 300,
-				"perKilometerMinor": 105,
-				"perMinuteMinor": 32
+				"baseFareMinor": 400,
+				"perKilometerMinor": 120,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -88,9 +108,9 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 350,
-				"perKilometerMinor": 140,
-				"perMinuteMinor": 35
+				"baseFareMinor": 820,
+				"perKilometerMinor": 85,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -104,9 +124,9 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 350,
-				"perKilometerMinor": 140,
-				"perMinuteMinor": 35
+				"baseFareMinor": 820,
+				"perKilometerMinor": 85,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -120,9 +140,9 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 200,
-				"perKilometerMinor": 130,
-				"perMinuteMinor": 28
+				"baseFareMinor": 820,
+				"perKilometerMinor": 85,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -136,9 +156,9 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 200,
-				"perKilometerMinor": 130,
-				"perMinuteMinor": 28
+				"baseFareMinor": 820,
+				"perKilometerMinor": 85,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -152,9 +172,9 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 200,
-				"perKilometerMinor": 125,
-				"perMinuteMinor": 28
+				"baseFareMinor": 820,
+				"perKilometerMinor": 85,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -168,9 +188,9 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 300,
-				"perKilometerMinor": 110,
-				"perMinuteMinor": 32
+				"baseFareMinor": 400,
+				"perKilometerMinor": 120,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -184,9 +204,9 @@
 			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 300,
-				"perKilometerMinor": 110,
-				"perMinuteMinor": 32
+				"baseFareMinor": 400,
+				"perKilometerMinor": 120,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -200,8 +220,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 320,
-				"perKilometerMinor": 125,
+				"baseFareMinor": 820,
+				"perKilometerMinor": 85,
 				"perMinuteMinor": 30
 			}
 		},
@@ -216,8 +236,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 320,
-				"perKilometerMinor": 125,
+				"baseFareMinor": 820,
+				"perKilometerMinor": 85,
 				"perMinuteMinor": 30
 			}
 		},
@@ -232,8 +252,8 @@
 			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 320,
-				"perKilometerMinor": 125,
+				"baseFareMinor": 820,
+				"perKilometerMinor": 85,
 				"perMinuteMinor": 30
 			}
 		},

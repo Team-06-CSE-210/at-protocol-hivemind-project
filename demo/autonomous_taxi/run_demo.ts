@@ -67,6 +67,7 @@ import {
 	straightLineDistance,
 } from "./simulation/road_routes.js";
 import {
+	covers,
 	destinationFrom,
 	drawZone,
 	rideFrom,
@@ -652,8 +653,9 @@ async function main(): Promise<void> {
 	};
 
 	// Where the free taxi nearest to a person's pickup is, of those a request of their rider could
-	// reach: of an active operator on a feed the rider may post to, and within the distance the
-	// taxi picks up from by its own first look (the straight line times roadDistanceFactor).
+	// reach: of an active operator, serving a zone that covers the pickup and the rider may post
+	// to, and within the distance the taxi picks up from by its own first look (the straight line
+	// times roadDistanceFactor).
 	// Nearest as the crow flies; how long it needs along the roads the route service tells
 	const nearestFreeTaxi = (
 		session: string,
@@ -662,19 +664,30 @@ async function main(): Promise<void> {
 		const reachable = new Set(
 			world.operators
 				.filter(
-					({ did, feeds }) =>
+					({ did }) =>
 						operators.find((operator) => operator.did === did)?.status ===
-							"active" &&
-						feeds.some((uri) => stream.riderMayPost(session, uri)),
+						"active",
 				)
 				.map(({ did }) => did),
+		);
+		// The zones whose taxis a request from this pickup reaches
+		const servingZones = new Set(
+			world.feeds
+				.filter(
+					({ uri, declaration }) =>
+						stream.riderMayPost(session, uri) &&
+						covers(declaration.coverage as Coverage, pickup),
+				)
+				.map(({ rkey }) => rkey),
 		);
 		let nearest: GeoPoint | undefined;
 		let nearestMeters = Number.POSITIVE_INFINITY;
 		for (const { did, operator, vehicle, behavior } of world.taxis) {
 			if (
 				(taxiStatuses.get(did) ?? "idle") !== "idle" ||
-				!reachable.has(operator)
+				!reachable.has(operator) ||
+				vehicle.homeZone === undefined ||
+				!servingZones.has(vehicle.homeZone)
 			) {
 				continue;
 			}
