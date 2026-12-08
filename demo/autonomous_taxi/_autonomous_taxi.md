@@ -34,6 +34,8 @@ The taxi network end to end (D1, #41), shown on the demo page in `view/` (D2, #2
 | UCSD Campus Services (`campus-owner`) | UCSD Campus, a private zone (violet, 5 s): only the agents and requesters it allows, and only rides that start and end on campus (`coversWholeTask`, ADR-014) |
 | Hivemind Robotaxi Co. (`operator`) | Hivemind Taxi 1 to 4 on Downtown and Central San Diego |
 | Pacific Robotaxi (`op-pacific`) | Pacific Van 1 and 2, Pacific Taxi 3 to 5 on San Diego County, spread from La Jolla to Chula Vista |
+| Harbor Cabs (`op-harbor`) | Harbor Cab 1 and 2 on Central San Diego, the second operator there |
+| Mesa Mobility (`op-mesa`) | Mesa Shuttle 1 to 3 on San Diego County, the second operator there, from Escondido to Chula Vista |
 | Triton Shuttle (`op-triton`) | Triton Shuttle 1 and 2 on UCSD Campus, allowed there by its owner |
 | Rider | Registers as requester; not on the UCSD allowlist at first |
 
@@ -41,7 +43,7 @@ Vehicles are numbered per operator, in their ids (`hivemind-1`), names and plate
 
 ### Map colours
 
-Each zone has a colour in `config/scenario.json` (`color`, next to its declaration; it is not part of the record), and the page draws its boundary in it. A taxi takes the colour of the zone it belongs to: its own zone if it has one (the taxis `--taxis` adds, `homeZone`), else the first of its operator's zones that covers its start, else its operator's first zone. It keeps that colour while it drives. The operators that serve a zone, in the scenario's order, each get a shade of the zone's colour (`DemoConfig.operatorShades`): the first the zone's own, the next ones a hue a little to either side, lighter or darker. Now each zone has one operator (Hivemind downtown and in central San Diego, Pacific in the county, Triton on campus), so the shades show once a second operator serves a zone. The runner works the colours out (`zone_colors.ts`) and sends them with the zones and taxis; the page draws what it gets.
+Each zone has a colour in `config/scenario.json` (`color`, next to its declaration; it is not part of the record), and the page draws its boundary in it. A taxi takes the colour of the zone it belongs to: its own zone if it has one (the taxis `--taxis` adds, `homeZone`), else the first of its operator's zones that covers its start, else its operator's first zone. It keeps that colour while it drives. The operators that serve a zone, in the scenario's order, each get a shade of the zone's colour (`DemoConfig.operatorShades`): the first the zone's own, the next ones a hue a little to either side, lighter or darker. Central San Diego has two operators (Hivemind, then Harbor Cabs), and so has the county (Pacific, then Mesa Mobility); downtown and the campus have one each. The zones' colours are muted, darker and less saturated than the map's signal colours. The runner works the colours out (`zone_colors.ts`) and sends them with the zones and taxis; the page draws what it gets.
 
 A request goes to every zone that serves rides and covers the pickup, so the first ride (downtown) is dispatched into three feed spaces at once. The coordinator collects offers until the longest answer window of those zones has passed, or every eligible taxi has answered.
 
@@ -59,10 +61,10 @@ A request goes to every zone that serves rides and covers the pickup, so the fir
 | `--demo-pds` | With `--network local`: the demo's accounts on the second local PDS (`npm run pds:local -- --demo-pds`, handles under `.test2`), and the coordinator following its firehose too (its config's `runtime.moreFirehoseUrls`: `["ws://localhost:2584"]`) |
 | `--headless` | Runs the scenario's ride at once, without the page, and ends with it: exit code 0 if the ride completed and the protocol log shows no anomaly, 2 if it completed but the protocol log was off or did not show the ride's end in time, 1 otherwise |
 | `--log <file>` | Appends the protocol log to the file as JSON lines, records included (default: `DemoConfig.protocolLogFile`, none) |
-| `--taxis <n>` | Runs n taxis: the fleet's own vehicles, then copies of them in the zones of `config/spawn_zones.json` by their shares (`simulation/scaled_fleet.ts`; `hivemind-5`, "Hivemind Taxi 5", plate `HM-005`, …). Not with `--headless` |
+| `--taxis <n>` | Runs n taxis: the fleet's own vehicles, then copies of them in the zones of `config/spawn_zones.json` by their shares, a zone's copies from its operators in turn (`simulation/scaled_fleet.ts`; `hivemind-5`, "Hivemind Taxi 5", plate `HM-005`, …). Not with `--headless` |
 | `--crowd <n>` | Adds n riders besides the page's, each its own account (`demo-crowd-1`, …), who ask for rides one after another in the zones of `config/spawn_zones.json` by their shares (`crowd.ts`, see At scale). Not with `--headless` |
 
-Without the flags, `HIVEMIND_DEMO_TAXIS` and `HIVEMIND_DEMO_CROWD` in the environment set the same (`deploy/demo.env` on the server); empty or unset, the fleet's own taxis and no crowd.
+Without the flags, the environment sets the same (`deploy/demo.env` on the server): `HIVEMIND_DEMO_SIZE` by name, `default` (30 taxis, 5 riders in the crowd), `medium` (100, 20) or `large` (200, 40) (`DemoConfig.sizes`); else `HIVEMIND_DEMO_TAXIS` and `HIVEMIND_DEMO_CROWD` as numbers, which a size overrides. Empty or unset, the fleet's own taxis and no crowd.
 
 The terminal shows every protocol step either way.
 

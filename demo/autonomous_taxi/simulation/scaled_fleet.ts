@@ -6,11 +6,11 @@ import type { TaxiConfig, TaxiFleetConfig } from "./taxi_behavior.js";
 // The demo at another size: the scenario's fleet grown (or cut) to a number of taxis, and random
 // rides, for the crowd of riders (crowd.ts) and the load test (scripts/load/). Where the added
 // taxis and the riders go is config/spawn_zones.json: each zone's share of them. A zone's taxis
-// are copies of the vehicles of an operator that serves it, each with its own id, plate and name,
-// cruising in that zone (TaxiConfig.homeZone) and starting at a uniform random point of it; with
-// a route service, on the road nearest that point (startsOnRoads). A rider's ride starts in a zone
-// drawn by the riders' shares and ends 1 to 15 km away, anywhere a zone that covers the pickup
-// covers too, so the taxis of that zone can take the whole ride (rideFrom).
+// are copies of the vehicles of the operators that serve it, taken in turn, each with its own id,
+// plate and name, cruising in that zone (TaxiConfig.homeZone) and starting at a uniform random
+// point of it; with a route service, on the road nearest that point (startsOnRoads). A rider's
+// ride starts in a zone drawn by the riders' shares and ends 1 to 15 km away, anywhere a zone that
+// covers the pickup covers too, so the taxis of that zone can take the whole ride (rideFrom).
 // Operators on private zones keep their own vehicles. Cutting the fleet keeps each public
 // operator's first vehicles, in the proportion the operators have now.
 // Used by: run_demo.ts (--taxis), crowd.ts, scripts/load/load_driver.ts
@@ -283,26 +283,31 @@ export function scaledFleet(
 	}
 
 	// More: every configured vehicle, and copies by the zones' shares. A zone's copies come from
-	// the first operator that serves it, its vehicles in turn
+	// the public operators that serve it, in turn (in the scenario's order), each copy from its
+	// operator's vehicles in turn
 	const added = new Map<string, TaxiConfig[]>();
 	const copies: string[] = [];
 	const toAdd = taxiCount - configured;
 	for (const zone of taxiZones) {
-		const operator = scenario.operators.find(
+		const serving = scenario.operators.filter(
 			(candidate) =>
-				!isPrivate(candidate) && candidate.feeds.includes(zone.rkey),
+				!isPrivate(candidate) &&
+				candidate.feeds.includes(zone.rkey) &&
+				candidate.vehicles.length > 0,
 		);
-		if (operator === undefined || operator.vehicles.length === 0) {
+		if (serving.length === 0) {
 			throw new Error(
 				`spawn_zones.json: no operator with vehicles serves ${zone.rkey}`,
 			);
 		}
-		const own = operator.vehicles.map(
-			(id) => vehicleById.get(id) as TaxiConfig,
-		);
-		const list = added.get(operator.name) ?? [];
 		const count = toAdd === 0 ? 0 : Math.max(1, Math.round(toAdd * zone.share));
 		for (let index = 0; index < count; index++) {
+			const operator = serving[index % serving.length];
+			const own = operator.vehicles.map(
+				(id) => vehicleById.get(id) as TaxiConfig,
+			);
+			const list = added.get(operator.name) ?? [];
+			added.set(operator.name, list);
 			const number = own.length + list.length + 1;
 			const template = own[(number - 1) % own.length];
 			const id = `${template.id.replace(/-\d+$/, "")}-${number}`;
@@ -316,7 +321,6 @@ export function scaledFleet(
 			});
 			copies.push(id);
 		}
-		added.set(operator.name, list);
 	}
 	const operators = scenario.operators.map((operator) => ({
 		...operator,

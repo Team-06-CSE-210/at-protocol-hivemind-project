@@ -149,6 +149,27 @@ test("a grown fleet keeps every configured vehicle and adds copies to the zones 
 		);
 		assert.ok(operator?.feeds.includes(vehicle.homeZone));
 	}
+	// A zone with two operators gets copies of both, in turn
+	const operatorsOf = (zone: string) =>
+		new Set(
+			added
+				.filter(({ homeZone }) => homeZone === zone)
+				.map(
+					({ id }) =>
+						scaled.scenario.operators.find(({ vehicles }) =>
+							vehicles.includes(id),
+						)?.name,
+				),
+		);
+	assert.deepEqual(
+		operatorsOf("central-san-diego"),
+		new Set(["operator", "op-harbor"]),
+	);
+	assert.deepEqual(
+		operatorsOf("san-diego-county"),
+		new Set(["op-pacific", "op-mesa"]),
+	);
+	assert.deepEqual(operatorsOf("downtown"), new Set(["operator"]));
 	const copy = scaled.fleet.vehicles.find(({ id }) => id === "pacific-6");
 	assert.equal(copy?.displayName, "Pacific Van 6");
 	assert.equal(copy?.homeZone, "san-diego-county");
@@ -171,8 +192,10 @@ test("a cut fleet keeps each public operator's first vehicles, and the campus's"
 	assert.deepEqual(
 		scaled.scenario.operators.map(({ vehicles }) => vehicles),
 		[
-			["hivemind-1", "hivemind-2"],
-			["pacific-1", "pacific-2"],
+			["hivemind-1"],
+			["pacific-1"],
+			["harbor-1"],
+			["mesa-1"],
 			["triton-1", "triton-2"],
 		],
 	);

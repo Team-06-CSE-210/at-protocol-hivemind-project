@@ -17,7 +17,11 @@ import {
 import type { ProtocolLogEntry } from "../../core/protocol/interfaces/internal/protocol_log.js";
 import type { Did } from "../../core/protocol/interfaces/internal/types.js";
 import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
-import { DEFAULT_DEMO_CONFIG, type DemoConfig } from "./config/demo_config.js";
+import {
+	DEFAULT_DEMO_CONFIG,
+	type DemoConfig,
+	type DemoSize,
+} from "./config/demo_config.js";
 import { CoordinatorView } from "./coordinator_view.js";
 import { Crowd } from "./crowd.js";
 import { type CommandContext, runCommand } from "./demo_commands.js";
@@ -101,7 +105,9 @@ const SCENARIO_FILE = "demo/autonomous_taxi/config/scenario.json";
 const SPAWN_FILE = "demo/autonomous_taxi/config/spawn_zones.json";
 // What the page shows for a place the address service knows no address near, or did not answer for
 const NO_ADDRESS = "No address found near this point";
-// The demo's size on a server, where the flags are fixed in docker-compose.yml: --taxis and --crowd
+// The demo's size on a server, where the flags are fixed in docker-compose.yml: by name
+// (DemoConfig.sizes), or as --taxis and --crowd would give it
+const SIZE_VARIABLE = "HIVEMIND_DEMO_SIZE";
 const TAXIS_VARIABLE = "HIVEMIND_DEMO_TAXIS";
 const CROWD_VARIABLE = "HIVEMIND_DEMO_CROWD";
 
@@ -119,14 +125,18 @@ async function main(): Promise<void> {
 	const logFile = argumentAfter("--log") ?? config.protocolLogFile;
 	const network = argumentAfter("--network") ?? "memory";
 	// The demo's size: taxis (the fleet's own, or as many copies of them) and a crowd of riders
-	// besides the page's (crowd.ts), by flag or else by environment (deploy/demo.env); neither in
-	// a headless run, which plays one ride
+	// besides the page's (crowd.ts), by flag, else by the size's name, else by the numbers in the
+	// environment (deploy/demo.env); neither in a headless run, which plays one ride
+	const size = sizeFrom(config);
 	const taxiCount = headless
 		? undefined
-		: (numberAfter("--taxis") ?? numberFrom(TAXIS_VARIABLE));
+		: (numberAfter("--taxis") ?? size?.taxis ?? numberFrom(TAXIS_VARIABLE));
 	const crowdRiders = headless
 		? 0
-		: (numberAfter("--crowd") ?? numberFrom(CROWD_VARIABLE) ?? 0);
+		: (numberAfter("--crowd") ??
+			size?.crowd ??
+			numberFrom(CROWD_VARIABLE) ??
+			0);
 	const configured = {
 		fleet: readJson<TaxiFleetConfig>(FLEET_FILE),
 		scenario: readJson<DemoScenario>(SCENARIO_FILE),
@@ -843,6 +853,30 @@ function argumentAfter(flag: string): string | undefined {
 // A whole number of at least 0 after a command-line flag, if the flag is there
 function numberAfter(flag: string): number | undefined {
 	return wholeNumber(flag, argumentAfter(flag));
+}
+
+// The size HIVEMIND_DEMO_SIZE names, if it is set and not empty; the numbers it overrides are
+// named in the terminal
+function sizeFrom(
+	config: DemoConfig,
+): { taxis: number; crowd: number } | undefined {
+	const name = process.env[SIZE_VARIABLE]?.trim();
+	if (name === undefined || name === "") {
+		return undefined;
+	}
+	if (!Object.hasOwn(config.sizes, name)) {
+		throw new Error(
+			`${SIZE_VARIABLE} takes ${Object.keys(config.sizes).join(", ")}, not ${name}`,
+		);
+	}
+	const size = config.sizes[name as DemoSize];
+	const ignored = [TAXIS_VARIABLE, CROWD_VARIABLE].filter(
+		(variable) => (process.env[variable] ?? "") !== "",
+	);
+	console.log(
+		`Size ${name}: ${size.taxis} taxis, ${size.crowd} riders in the crowd${ignored.length === 0 ? "" : ` (${ignored.join(" and ")} ignored)`}`,
+	);
+	return size;
 }
 
 // A whole number of at least 0 in an environment variable, if it is set and not empty

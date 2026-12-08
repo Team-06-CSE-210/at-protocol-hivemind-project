@@ -3,6 +3,9 @@ import type { PlaceNamesConfig } from "../place_names.js";
 import type { OsrmRoutingConfig } from "../simulation/road_routes.js";
 import type { OperatorShade } from "../zone_colors.js";
 
+// The names of the demo's sizes (DemoConfig.sizes)
+export type DemoSize = "default" | "medium" | "large";
+
 // Settings of the demo runner (run_demo.ts) that are not part of the scenario: where the map
 // follows the demo, how much history a map that connects late receives, what the page's commands
 // may ask for, where the taxis' routes and the addresses come from, and the shades of the taxis.
@@ -34,6 +37,9 @@ export interface DemoConfig {
 	// The crowd of riders besides the page's (crowd.ts, run_demo.ts --crowd): the mean real
 	// milliseconds a rider pauses between rides at the fleet's time scale
 	readonly crowdPauseMs: number;
+	// The demo's sizes a server picks by name (HIVEMIND_DEMO_SIZE in deploy/demo.env): taxis in
+	// all, and riders in the crowd
+	readonly sizes: Readonly<Record<DemoSize, { taxis: number; crowd: number }>>;
 	// Coordinator tasks the runner keeps for a page that connects late: the latest ones, so a
 	// demo that runs for days does not keep every ride
 	readonly maxTasksInSnapshot: number;
@@ -116,6 +122,11 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	maxStepsInSnapshot: 500,
 	moveBatchMs: 250,
 	crowdPauseMs: 60_000,
+	sizes: {
+		default: { taxis: 30, crowd: 5 },
+		medium: { taxis: 100, crowd: 20 },
+		large: { taxis: 200, crowd: 40 },
+	},
 	maxTasksInSnapshot: 50,
 	selectionDelayMs: 2_000,
 	// Long enough for taxis to finish rides or move, short enough that the rider sees it try

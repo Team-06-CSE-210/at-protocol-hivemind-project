@@ -158,6 +158,86 @@
 			}
 		},
 		{
+			"id": "harbor-1",
+			"displayName": "Harbor Cab 1",
+			"model": "Harbor Cab C2",
+			"plate": "HC-001",
+			"seats": 4,
+			"start": { "latE7": 328016000, "lonE7": -1172210000 },
+			"speedMetersPerSecond": 11,
+			"maxPickupDistanceMeters": 8000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 300,
+				"perKilometerMinor": 110,
+				"perMinuteMinor": 32
+			}
+		},
+		{
+			"id": "harbor-2",
+			"displayName": "Harbor Cab 2",
+			"model": "Harbor Cab C2",
+			"plate": "HC-002",
+			"seats": 4,
+			"start": { "latE7": 328240000, "lonE7": -1171553000 },
+			"speedMetersPerSecond": 11,
+			"maxPickupDistanceMeters": 8000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 300,
+				"perKilometerMinor": 110,
+				"perMinuteMinor": 32
+			}
+		},
+		{
+			"id": "mesa-1",
+			"displayName": "Mesa Shuttle 1",
+			"model": "Mesa Shuttle M3",
+			"plate": "MM-001",
+			"seats": 5,
+			"start": { "latE7": 331192000, "lonE7": -1170864000 },
+			"speedMetersPerSecond": 10,
+			"maxPickupDistanceMeters": 12000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 320,
+				"perKilometerMinor": 125,
+				"perMinuteMinor": 30
+			}
+		},
+		{
+			"id": "mesa-2",
+			"displayName": "Mesa Shuttle 2",
+			"model": "Mesa Shuttle M3",
+			"plate": "MM-002",
+			"seats": 5,
+			"start": { "latE7": 330370000, "lonE7": -1172920000 },
+			"speedMetersPerSecond": 10,
+			"maxPickupDistanceMeters": 12000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 320,
+				"perKilometerMinor": 125,
+				"perMinuteMinor": 30
+			}
+		},
+		{
+			"id": "mesa-3",
+			"displayName": "Mesa Shuttle 3",
+			"model": "Mesa Shuttle M3",
+			"plate": "MM-003",
+			"seats": 5,
+			"start": { "latE7": 326401000, "lonE7": -1170300000 },
+			"speedMetersPerSecond": 10,
+			"maxPickupDistanceMeters": 12000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 320,
+				"perKilometerMinor": 125,
+				"perMinuteMinor": 30
+			}
+		},
+		{
 			"id": "triton-1",
 			"displayName": "Triton Shuttle 1",
 			"model": "Campus shuttle S1",
