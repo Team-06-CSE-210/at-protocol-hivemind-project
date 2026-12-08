@@ -186,6 +186,10 @@ export class TaskRunner {
 	// Both in memory: the offer intake replays the statuses, and the count starts again at start()
 	private readonly statuses: AgentStatusIndex;
 	private candidateMonitor: LoadMonitor;
+	// The collecting tasks that still wait for the refinement decision, with their task type: the
+	// demand the load monitor shares its budget between (ADR-013). Kept as tasks are stored
+	// (commit, refineIfNeeded) and rebuilt at start, so sizing a shortlist reads no store
+	private readonly awaitingRefinement = new Map<TaskId, Nsid>();
 	private stopped = false;
 
 	// The timings in use: the configured ones, the network timings scaled (setTimingScale)
@@ -224,6 +228,7 @@ export class TaskRunner {
 			if (phase === "assigned" && assignedAgent !== undefined) {
 				this.activeTaskOfAgent.set(assignedAgent, task.taskId);
 			}
+			this.noteRefinementDecision(task);
 		}
 		this.loadMonitor = this.newLoadMonitor(openTasks);
 		this.candidateMonitor = new LoadMonitor(this.dependencies.clock);
@@ -276,6 +281,7 @@ export class TaskRunner {
 		this.latestOfferArrival.clear();
 		// start() rebuilds them from the stored tasks
 		this.activeTaskOfAgent.clear();
+		this.awaitingRefinement.clear();
 		await Promise.allSettled([...this.queues.values()]);
 	}
 
@@ -851,7 +857,7 @@ export class TaskRunner {
 		//    allows. The shortlist is sized and reserved in one step, so a task of the same type
 		//    that sizes its own while this one checks eligibility sees the budget spent; what is
 		//    not used goes back. A dispatch names at most MAX_REFINE_AGENTS
-		const waiting = await this.tasksAwaitingRefinement(module.taskType);
+		const waiting = this.tasksAwaitingRefinement(module.taskType);
 		const size = Math.min(
 			MAX_REFINE_AGENTS,
 			this.loadMonitor.shortlistSize(module.taskType, profile, waiting),
@@ -888,6 +894,7 @@ export class TaskRunner {
 		};
 		if (agents.length === 0) {
 			await stores.tasks.put(task);
+			this.noteRefinementDecision(task);
 			return false;
 		}
 		await this.commit(task);
@@ -927,14 +934,26 @@ export class TaskRunner {
 
 	// Tasks of the task type that collect and wait for the refinement decision: the demand the
 	// load monitor shares its budget between
-	private async tasksAwaitingRefinement(taskType: Nsid): Promise<number> {
-		const open = await this.dependencies.stores.tasks.listOpen();
-		return open.filter(
-			(task) =>
-				task.state.phase === "collecting" &&
-				task.refinement === undefined &&
-				taskTypeOf(task.request.payload) === taskType,
-		).length;
+	private tasksAwaitingRefinement(taskType: Nsid): number {
+		let waiting = 0;
+		for (const waitingType of this.awaitingRefinement.values()) {
+			if (waitingType === taskType) {
+				waiting++;
+			}
+		}
+		return waiting;
+	}
+
+	// A task was stored: it waits for the refinement decision while it collects without one
+	private noteRefinementDecision(task: TaskRecord): void {
+		if (task.state.phase === "collecting" && task.refinement === undefined) {
+			this.awaitingRefinement.set(
+				task.taskId,
+				taskTypeOf(task.request.payload),
+			);
+		} else {
+			this.awaitingRefinement.delete(task.taskId);
+		}
 	}
 
 	// Every agent still to answer has: the agents asked for precise offers while they are asked,
@@ -998,20 +1017,24 @@ export class TaskRunner {
 	}
 
 	// The next round at the next multiple of assignmentIntervalMs since 1970, so whoever knows the
-	// interval knows when rounds run. Rounds never overlap: they share one queue
-	private scheduleRound(): void {
+	// interval knows when rounds run. Rounds never overlap: they share one queue. after: the time
+	// of the round that just ran; the next one comes later than that even if its timer fired a
+	// moment early, or the same round would run twice and widen every search by two batches
+	private scheduleRound(after?: Date): void {
 		if (this.stopped || !this.roundsRun()) {
 			return;
 		}
 		const { clock } = this.dependencies;
-		this.cancelRound = clock.setTimer(
-			nextRoundAt(clock.now(), this.config.assignmentIntervalMs),
-			() => {
-				this.cancelRound = undefined;
-				this.scheduleRound();
-				this.enqueue(ROUND_QUEUE, () => this.runRound()).catch(this.onError);
-			},
+		const now = clock.now();
+		const at = nextRoundAt(
+			after !== undefined && after > now ? after : now,
+			this.config.assignmentIntervalMs,
 		);
+		this.cancelRound = clock.setTimer(at, () => {
+			this.cancelRound = undefined;
+			this.scheduleRound(at);
+			this.enqueue(ROUND_QUEUE, () => this.runRound()).catch(this.onError);
+		});
 	}
 
 	// One round: every task whose collection has ended is assigned at once. Auto mode first, all
@@ -1608,6 +1631,7 @@ export class TaskRunner {
 	private async commit(task: TaskRecord): Promise<void> {
 		task.published = false;
 		await this.dependencies.stores.tasks.put(task);
+		this.noteRefinementDecision(task);
 		if (isEndPhase(task.state.phase)) {
 			this.release(task.taskId);
 			this.freeAgent(task.state.assignedAgent, task.taskId);

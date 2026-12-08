@@ -497,3 +497,36 @@ In a round (ADR-012) the ranges were taken over all tasks of the round, which ma
 - The baseline is a judgment, not a measurement: with 1,200 s, a minute of waiting weighs about as much as a dollar on a 20 dollar fare (less for long waits). A longer baseline favours the fare, a shorter one the nearest taxi; a feed owner's own criteria (not built yet) could carry another.
 - With the nearest-first pre-filter and this ranking, a first batch of 10 candidates served the simulated rides as well as 20 (mean pickup 505 s against 510 s, mean fare $20.69 against $20.80) with 13 answers per task where there were 24. On a local PDS with 40 taxis and 20 riders that was 273 offer writes where there were 458, and 1,195 calls a minute where there were 1,335. `candidatesPerTask` stays 20; a deployment can set it in its config (`"tasks": { "candidatesPerTask": 10, "minCandidatesPerTask": 5 }`).
 - What the ranking cannot mend: a zone takes only rides that start and end in it (ADR-014, `coversWholeTask` on every public zone of the demo), and a demo taxi serves its own zone alone. About two of three simulated rides out of downtown end outside it and are never offered to the downtown taxis standing next to the rider.
+
+## ADR-022: The coordinator's stores do not slow down with the tasks that have ended
+
+Date: 2026-12-08. Status: proposed (fix/matching-and-performance).
+
+### Context
+
+The coordinator keeps every task it ever ran. `TaskStore.listOpen()` runs at every assignment round (ADR-012) and ran once more for every task that sized a shortlist (ADR-013). In SQLite it read every row and parsed its JSON to find `published`; the in-memory store, which the in-memory demo runs on, walked every record link of every task on each `put`. Both run on the coordinator's event loop (`node:sqlite` is synchronous). Measured with tasks of 20 offers each:
+
+| Ended tasks | SQLite `listOpen` | In-memory `put` |
+| ---: | ---: | ---: |
+| 0 | 4 ms | 0.1 ms |
+| 5,000 | 71 ms | 4.0 ms |
+| 20,000 | 271 ms | 16 ms |
+
+A crowd of 20 riders ends about 10 tasks a minute, 14,000 a day. After two days a round stalled the coordinator for a quarter of a second, several times a minute, and a task of 50 writes cost the in-memory demo 0.8 s.
+
+A second fault had the same effect on the search: Node.js fires a timer up to a millisecond before the time it was set for now and then (about 2 in 100, measured). The round's timer then saw a clock just short of its own time, set the next round for that same time, and ran twice in a row. A task without a taker widened its search by two batches at once (ADR-017) and ended in `noOffers` a round early.
+
+### Decision
+
+- **The open tasks are found through an index.** SQLite: a partial index `tasks_open` over the condition `listOpen` asks for (not in an end phase, or `published` 0), built anew at each start so it always matches the query. In memory: a set kept as tasks are put, and each task's record links kept by task.
+- **Statements are prepared once** per connection and kept.
+- **The database file uses a write-ahead log** with `synchronous = NORMAL`: a stored task no longer waits for the disk twice. A power cut can lose the last moments' writes, never the file's consistency; the coordinator reads those records from its spaces again (ADR-007). In-memory databases are unchanged.
+- **The tasks that wait for a refinement decision are counted in memory**, kept as tasks are stored and rebuilt at start, instead of listing the store for every shortlist.
+- **A timer never fires before its time.** `systemClock.setTimer` arms again for what is left; and a round schedules the next one after its own time, whatever the clock says.
+
+### Consequences
+
+- At 20,000 ended tasks `listOpen` takes 3 ms in SQLite (was 271 ms), a `put` 0.4 ms (was 1.5 ms), and an in-memory `put` 0.08 ms (was 16 ms); none grows with the tasks that have ended.
+- Next to the database file there are now `coordinator.sqlite-wal` and `-shm` while the coordinator runs. A clean stop folds them into the file. A backup copies the whole data folder with the coordinator stopped, as `deploy/_deploy.md` already does; a copy of the one file from a running coordinator would miss the log.
+- An existing database opens as before: the index is created on first start, which reads the tasks once.
+- The coordinator still keeps every task for good. Deleting or archiving ended tasks is a decision of its own (billing counts by task, and `findByRecord` tells a replayed intake record from a new one).

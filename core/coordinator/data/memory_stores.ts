@@ -95,6 +95,12 @@ class MemoryTaskStore implements TaskStore {
 	private readonly tasks = new Map<TaskId, TaskRecord>();
 	// "author collection rkey" of a request or offer -> its task
 	private readonly taskByRecord = new Map<string, TaskId>();
+	// The record links each task has in taskByRecord, so a put replaces them without a look at
+	// every other task's
+	private readonly recordKeysByTask = new Map<TaskId, string[]>();
+	// The tasks listOpen returns, kept as tasks are put: a store holds every task it ever ran,
+	// and looking through all of them at every assignment round would take longer with each
+	private readonly open = new Set<TaskId>();
 
 	async get(taskId: TaskId): Promise<TaskRecord | undefined> {
 		const task = this.tasks.get(taskId);
@@ -111,25 +117,33 @@ class MemoryTaskStore implements TaskStore {
 	}
 
 	async put(task: TaskRecord): Promise<void> {
-		this.tasks.set(task.taskId, structuredClone(task));
-		// Replace the task's record links with the ones it has now
-		for (const [key, taskId] of this.taskByRecord) {
-			if (taskId === task.taskId) {
+		const { taskId } = task;
+		this.tasks.set(taskId, structuredClone(task));
+		// Replace the task's record links with the ones it has now; a link another task took over
+		// since stays that task's
+		for (const key of this.recordKeysByTask.get(taskId) ?? []) {
+			if (this.taskByRecord.get(key) === taskId) {
 				this.taskByRecord.delete(key);
 			}
 		}
-		for (const key of recordKeysOf(task)) {
-			this.taskByRecord.set(key, task.taskId);
+		const keys = recordKeysOf(task);
+		for (const key of keys) {
+			this.taskByRecord.set(key, taskId);
+		}
+		this.recordKeysByTask.set(taskId, keys);
+		// Records without the published field count as published
+		if (!isEndPhase(task.state.phase) || task.published === false) {
+			this.open.add(taskId);
+		} else {
+			this.open.delete(taskId);
 		}
 	}
 
 	async listOpen(): Promise<TaskRecord[]> {
-		return [...this.tasks.values()]
-			.filter(
-				// Records without the field count as published
-				(task) => !isEndPhase(task.state.phase) || task.published === false,
-			)
-			.map((task) => structuredClone(task));
+		return [...this.open].flatMap((taskId) => {
+			const task = this.tasks.get(taskId);
+			return task === undefined ? [] : [structuredClone(task)];
+		});
 	}
 }
 
