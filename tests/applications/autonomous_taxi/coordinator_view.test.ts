@@ -329,3 +329,19 @@ test("entries that are no record of a task change nothing", () => {
 	assert.deepEqual(seenBy.statuses, []);
 	assert.deepEqual(view.allTasks, []);
 });
+
+test("the view keeps the newest thousand tasks, however many it has seen", () => {
+	const { view } = watch();
+	// 1,005 tasks, each seen through one task state: the five oldest are forgotten
+	const ids = Array.from({ length: 1_005 }, (_, index) =>
+		taskIdFor(`ride${String(index).padStart(4, "0")}`),
+	);
+	for (const taskId of ids) {
+		view.observe({ ...taskState("collecting"), taskId });
+	}
+
+	assert.deepEqual(
+		view.allTasks.map(({ taskId }) => taskId),
+		ids.slice(5),
+	);
+});

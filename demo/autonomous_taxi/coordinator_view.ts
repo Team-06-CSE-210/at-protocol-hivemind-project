@@ -29,6 +29,11 @@ const DISPATCH = hivemind.coordinator.dispatch.$nsid;
 const TASK_STATE = hivemind.coordinator.taskState.$nsid;
 const ASSIGNMENT = hivemind.coordinator.assignment.$nsid;
 
+// Tasks kept, the newest: a task is read while it runs, and the page asks for its own a while
+// longer. The crowd alone starts several a minute, so a view that kept them all would grow for
+// as long as the demo runs
+const MAX_TASKS = 1_000;
+
 // agent.progress statuses, as what the taxi does next; a finished ride frees it
 const STATUS_OF_PROGRESS: Record<string, TaxiStatus> = {
 	accepted: "assigned",
@@ -64,7 +69,7 @@ export class CoordinatorView {
 
 	constructor(private readonly hooks: CoordinatorViewHooks) {}
 
-	// Every task seen so far
+	// The tasks seen so far, the newest MAX_TASKS
 	get allTasks(): CoordinatorTask[] {
 		return [...this.tasks.values()];
 	}
@@ -225,6 +230,12 @@ export class CoordinatorView {
 
 	private update(task: CoordinatorTask): void {
 		this.tasks.set(task.taskId, task);
+		// A Map keeps the order its keys were first set in: the first is the oldest task
+		if (this.tasks.size > MAX_TASKS) {
+			const [oldest] = this.tasks.keys();
+			this.tasks.delete(oldest);
+			this.offered.delete(oldest);
+		}
 		this.hooks.onTask(task);
 	}
 
