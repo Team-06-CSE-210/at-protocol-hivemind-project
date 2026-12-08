@@ -6,6 +6,7 @@ import {
 	checkAccountNames,
 	cruiseRoundsOf,
 	type DemoScenario,
+	parksWhenShared,
 } from "../../../demo/autonomous_taxi/demo_network.js";
 import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
 import {
@@ -97,4 +98,12 @@ test("free taxis' rounds are rationed only for a route service that limits its r
 	);
 	// No cruising: no rounds, whatever the service
 	assert.equal(cruiseRoundsOf({}, { unmetered: true }), 0);
+});
+
+test("while people share the demo, free taxis park only for a route service that limits its requests", () => {
+	assert.equal(parksWhenShared({ unmetered: false }), true);
+	assert.equal(parksWhenShared({}), true);
+	// No route service: the taxis stand anyway
+	assert.equal(parksWhenShared(undefined), true);
+	assert.equal(parksWhenShared({ unmetered: true }), false);
 });

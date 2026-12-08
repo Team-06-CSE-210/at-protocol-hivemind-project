@@ -54,6 +54,7 @@ import {
 	type DemoFeed,
 	type DemoNetwork,
 	type DemoScenario,
+	parksWhenShared,
 	startDemoNetwork,
 } from "./demo_network.js";
 import { type CommandHandler, EventStream } from "./event_stream.js";
@@ -974,9 +975,11 @@ async function main(): Promise<void> {
 
 	// Who is present: every change goes to the pages at once. Once it has settled
 	// (presenceSettleMs), sharedFrom people or more share the demo: the crowd stops asking (its
-	// riders finish their rides), the free taxis park in their zones, the time scale goes to
+	// riders finish their rides), the free taxis park in their zones (with a route service of
+	// the deployment's own they keep cruising, parksWhenShared), the time scale goes to
 	// sharedTimeScale at the next round, and the settings everyone shares are locked. Fewer, and
 	// the crowd asks again, the taxis cruise, and the settings open
+	const taxisPark = parksWhenShared(router);
 	let settling: ReturnType<typeof setTimeout> | undefined;
 	const sendPresence = () => {
 		const people = sessions.present;
@@ -995,21 +998,26 @@ async function main(): Promise<void> {
 			shared = nowShared;
 			console.log(
 				shared
-					? `${sessions.present} people present: no crowd, taxis park, ${sharedSpeed}x, settings locked`
+					? `${sessions.present} people present: no crowd, taxis ${taxisPark ? "park" : "keep cruising"}, ${sharedSpeed}x, settings locked`
 					: `${sessions.present} present: the crowd asks again, taxis cruise, settings open`,
 			);
 			if (shared) {
 				crowd?.stopAsking();
-				for (const { behavior } of world.taxis) {
-					behavior.park();
+				if (taxisPark) {
+					for (const { behavior } of world.taxis) {
+						behavior.park();
+					}
 				}
 				if (stream.timeScale !== sharedSpeed) {
 					changeTimeScale(context, sharedSpeed);
 				}
 			} else {
 				crowd?.start();
-				for (const { behavior } of world.taxis) {
-					behavior.startCruising();
+				// Taxis that kept cruising are on their rounds already
+				if (taxisPark) {
+					for (const { behavior } of world.taxis) {
+						behavior.startCruising();
+					}
 				}
 			}
 		}

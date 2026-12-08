@@ -197,6 +197,16 @@ export function cruiseRoundsOf(
 		: fleet.cruise.maxRounds;
 }
 
+// Whether the free taxis park while several people share the demo (run_demo.ts, People). With a
+// route service that limits or bills its requests they do, as before; with one of the
+// deployment's own (RoadRouter.unmetered, ADR-023) they keep driving their rounds, as a round
+// costs one request that no one counts
+export function parksWhenShared(
+	router: Pick<RoadRouter, "unmetered"> | undefined,
+): boolean {
+	return router?.unmetered !== true;
+}
+
 // Onboard everyone on the connection. names receives each account's display name. The taxis
 // drive along the roads with router, in straight lines without one.
 export async function startDemoNetwork(

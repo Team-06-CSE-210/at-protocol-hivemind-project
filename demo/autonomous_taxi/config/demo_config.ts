@@ -33,7 +33,8 @@ export interface DemoConfig {
 	// The people signed in, each with a rider of their own (user_sessions.ts)
 	readonly users: UsersConfig;
 	// With this many people present or more, the crowd stops asking, the free taxis park in their
-	// zones, the time scale goes to sharedTimeScale at the next round, and the settings everyone
+	// zones (they keep cruising with a route service of the deployment's own, parksWhenShared),
+	// the time scale goes to sharedTimeScale at the next round, and the settings everyone
 	// shares (answer windows, allowlist, payments, time scale) are locked; with fewer, all comes
 	// back. Changes of who is present settle for presenceSettleMs first
 	readonly sharedFrom: number;

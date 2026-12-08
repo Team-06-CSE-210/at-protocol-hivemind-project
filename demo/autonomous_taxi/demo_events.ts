@@ -429,8 +429,9 @@ export interface CrowdStats {
 }
 
 // How many people have the demo page open now, and whether they share it: with
-// DemoConfig.sharedFrom of them or more, there is no crowd, the free taxis park, the time scale is
-// fixed and the settings everyone shares are locked (lockedReason says why)
+// DemoConfig.sharedFrom of them or more, there is no crowd, the free taxis park (or keep cruising,
+// with a route service of the deployment's own), the time scale is fixed and the settings everyone
+// shares are locked (lockedReason says why)
 export interface Presence {
 	people: number;
 	shared: boolean;

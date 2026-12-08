@@ -44,7 +44,7 @@ import { StandInRouter } from "./load_scenario.js";
 //
 //   node dist/scripts/load/load_driver.js --taxis 50 --riders 20 --seconds 120
 //     [--network memory|local] [--think 30] [--viewers 1] [--label before] [--out file]
-//     [--own-routes]
+//     [--own-routes] [--cruise]
 //
 // run_pds.sh runs it on a local PDS with the coordinator as its own process, as on the server,
 // and summarizes where the time goes (profile_summary.py).
@@ -74,6 +74,8 @@ const EVENTS_PORT = Number(argument("--port", "18787"));
 // The taxis treat the stand-in route service as one of their own: every offer priced along the
 // roads at once, no second step (ADR-023)
 const OWN_ROUTES = process.argv.includes("--own-routes");
+// The free taxis drive their rounds, as with the demo's page; else they stand, as headless
+const CRUISE = process.argv.includes("--cruise");
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Measurements
@@ -395,6 +397,11 @@ async function main(): Promise<void> {
 	}, SAMPLE_MS);
 
 	crowd.start();
+	if (CRUISE) {
+		for (const { behavior } of world.taxis) {
+			behavior.startCruising();
+		}
+	}
 
 	await sleep(SECONDS * 1000);
 	clearInterval(sampler);
@@ -418,6 +425,7 @@ async function main(): Promise<void> {
 		viewers: VIEWERS,
 		setupMs: Math.round(setupMs),
 		ownRoutes: OWN_ROUTES,
+		cruise: CRUISE,
 		routeRequests: router.requests,
 		counters,
 		errorSamples,

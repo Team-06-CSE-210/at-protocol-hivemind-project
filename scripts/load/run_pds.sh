@@ -11,7 +11,8 @@
 #
 # LOAD_DEMO_PDS=1 puts the taxis and riders on a second PDS in a process of its own, as on a
 # server with a demo PDS (ADR-019). LOAD_OWN_ROUTES=1 lets the taxis price every offer along the
-# roads at once, as with a route service of the deployment's own (ADR-023).
+# roads at once, as with a route service of the deployment's own (ADR-023). LOAD_CRUISE=1 lets the
+# free taxis drive their rounds, as they do with the demo's page; without it they stand.
 #
 # Output in $LOAD_OUT/<label> (default dist/load/<label>). REPO and LOAD_DIST point it at another
 # checkout and its build, to measure an earlier version with the same steps.
@@ -67,6 +68,9 @@ if [ "$DEMO_PDS" = 1 ]; then
 fi
 if [ "${LOAD_OWN_ROUTES:-0}" = 1 ]; then
 	DRIVER_FLAGS+=(--own-routes)
+fi
+if [ "${LOAD_CRUISE:-0}" = 1 ]; then
+	DRIVER_FLAGS+=(--cruise)
 fi
 # shellcheck disable=SC2046
 FETCH_METER_ROLE=coordinator node "${METER[@]}" $(profile coordinator) "$DIST/core/coordinator/main.js" --local --config "$OUT/coordinator.json" >"$OUT/coordinator.log" 2>&1 &
