@@ -397,7 +397,7 @@ Every agent of a matched feed answered every dispatch. With 40 taxis and 20 ride
 - A batch that finds no taker adds an answer window to the wait; a task whose batches all fail takes up to three windows.
 - Statuses live in memory: after a restart the intake replays them, and agents without one are still asked, after those with one.
 - The protocol log leaves statuses out; they belong to no task and would make up most of it.
-- Status reports are writes too: at 200 agents every 30 s, about 7 a second. Writing only changes cuts that to the agents that moved a kilometre or changed their status, and one heartbeat per agent every 5 min (perf/fewer-sqlite). A deployment can lengthen the interval; the demo lengthens it as the simulation runs faster.
+- Status reports are writes too: at 200 agents every 30 s, about 7 a second. Writing only changes cuts that to the agents that moved a kilometre or changed their status, and one heartbeat per agent every 5 min (perf/fewer-sqlite). A deployment can lengthen the interval; the demo keeps it at the same simulated time at every speed (ADR-020).
 
 ## ADR-018: The dispatch names the winner, so only the winner opens the task space
 

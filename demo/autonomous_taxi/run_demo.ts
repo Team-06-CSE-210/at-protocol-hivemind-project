@@ -76,7 +76,7 @@ import {
 	weightedZones,
 } from "./simulation/scaled_fleet.js";
 import type { TaxiFleetConfig } from "./simulation/taxi_behavior.js";
-import { scaledIntervalMs } from "./simulation/time_scale.js";
+import { scaledIntervalMs, timingPercent } from "./simulation/time_scale.js";
 import {
 	SignInRefusal,
 	type UserHooks,
@@ -508,6 +508,40 @@ async function main(): Promise<void> {
 		throw error;
 	}
 
+	// 1b. The coordinator's rounds and answer windows keep their simulated length at every speed
+	//     (ADR-020): set now for the speed the demo starts at, which also undoes a scale an earlier
+	//     run left, and again whenever a new speed takes effect (followSpeed). Where they cannot
+	//     follow (on a PDS without the coordinator's password, or a coordinator without the
+	//     procedure), the speed stays the fleet's
+	let roundIntervalMs = connection.assignmentIntervalMs;
+	let speedFollows = connection.setTimingScale !== undefined;
+	const followSpeed = async (timeScale: number) => {
+		if (connection.setTimingScale !== undefined) {
+			roundIntervalMs = await connection.setTimingScale(
+				timingPercent(timeScale, fleet.timeScale),
+			);
+		}
+	};
+	if (speedFollows) {
+		try {
+			await followSpeed(stream.timeScale);
+		} catch (error) {
+			console.log(
+				`The coordinator's timings cannot follow the speed (${error instanceof Error ? error.message : String(error)}): the speed stays ${fleet.timeScale}x`,
+			);
+			speedFollows = false;
+		}
+	} else {
+		console.log(
+			`The coordinator's timings cannot follow the speed without its password: the speed stays ${fleet.timeScale}x`,
+		);
+	}
+	if (!speedFollows) {
+		stream.fixTimeScale(stream.timeScale);
+	}
+	// While many people share the demo, this speed
+	const sharedSpeed = speedFollows ? config.sharedTimeScale : stream.timeScale;
+
 	// 2. The scene every page starts from; each zone's name for the steps in its feed space
 	for (const feed of world.feeds) {
 		zoneBySpace.set(await feedSpaceRef(world.coordinator, feed.uri), feed.uri);
@@ -818,36 +852,19 @@ async function main(): Promise<void> {
 			},
 			session,
 		);
-		const app: RiderApp = new RiderApp(
-			client,
-			config,
-			router,
-			{
-				onRequesting: () => {
-					requested = true;
-				},
-				onRide: (ride) => {
-					ownTask(ride.taskId, session);
-					stream.sendTo(session, { type: "ride", ride });
-				},
-				onRefused: (reason) => {
-					console.log(`[${name}] ${reason}`);
-					stream.sendTo(session, { type: "rideRefused", reason });
-				},
-				onWaiting: (waiting) =>
-					stream.sendTo(session, {
-						type: "riderWaiting",
-						...(waiting === undefined ? {} : { waiting }),
-					}),
-				// Followed like a ride the page requested
-				onRetry: (ended) => followRide(session, app, ended),
-				onError: (error) =>
-					console.error(`[${name}] Waiting for a taxi failed:`, error),
+		const app: RiderApp = new RiderApp(client, config, router, {
+			onRequesting: () => {
+				requested = true;
 			},
-			// Its waits last longer the faster the simulation runs
-			(intervalMs) =>
-				scaledIntervalMs(intervalMs, stream.timeScale, fleet.timeScale),
-		);
+			onRide: (ride) => {
+				ownTask(ride.taskId, session);
+				stream.sendTo(session, { type: "ride", ride });
+			},
+			onRefused: (reason) => {
+				console.log(`[${name}] ${reason}`);
+				stream.sendTo(session, { type: "rideRefused", reason });
+			},
+		});
 		namePlace(session, "pickup");
 		namePlace(session, "dropoff");
 		suggestRoadside(session, app);
@@ -867,12 +884,14 @@ async function main(): Promise<void> {
 	// The settings everyone shares, locked while many people use the demo
 	let shared = false;
 	const lockedReason = (people: number) =>
-		`Locked while ${people} people use the demo, at ${config.sharedTimeScale}x`;
+		`Locked while ${people} people use the demo, at ${sharedSpeed}x`;
 	const scheduled = new Map<string, ReturnType<typeof setTimeout>>();
 	const context: CommandContext = {
 		world,
 		stream,
-		limits: config.commandLimits,
+		get limits() {
+			return stream.limits;
+		},
 		onCall: showCall,
 		onOperatorStatus: (did: string, status: string) => {
 			operators = operators.map((operator) =>
@@ -884,11 +903,15 @@ async function main(): Promise<void> {
 			}
 		},
 		// The coordinator's rounds run at the multiples of its interval since 1970 (ADR-012); on a
-		// PDS that is the deployment config's. Without rounds a new speed applies at once
+		// PDS that is the deployment config's, stretched with the speed (ADR-020). Without rounds a
+		// new speed applies at once
 		nextRoundAt: () =>
-			connection.assignmentIntervalMs > 0
-				? nextRoundAt(new Date(), connection.assignmentIntervalMs)
+			roundIntervalMs > 0
+				? nextRoundAt(new Date(), roundIntervalMs)
 				: new Date(),
+		followSpeed: (timeScale) => {
+			followSpeed(timeScale).catch(reportError);
+		},
 		schedule: (key: string, at: Date, run: () => void) => {
 			clearTimeout(scheduled.get(key));
 			scheduled.set(
@@ -928,7 +951,7 @@ async function main(): Promise<void> {
 			shared = nowShared;
 			console.log(
 				shared
-					? `${sessions.present} people present: no crowd, taxis park, ${config.sharedTimeScale}x, settings locked`
+					? `${sessions.present} people present: no crowd, taxis park, ${sharedSpeed}x, settings locked`
 					: `${sessions.present} present: the crowd asks again, taxis cruise, settings open`,
 			);
 			if (shared) {
@@ -936,8 +959,8 @@ async function main(): Promise<void> {
 				for (const { behavior } of world.taxis) {
 					behavior.park();
 				}
-				if (stream.timeScale !== config.sharedTimeScale) {
-					changeTimeScale(context, config.sharedTimeScale);
+				if (stream.timeScale !== sharedSpeed) {
+					changeTimeScale(context, sharedSpeed);
 				}
 			} else {
 				crowd?.start();

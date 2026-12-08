@@ -11,7 +11,6 @@ import type {
 	ProtocolStep,
 	Ride,
 	RiderPlaces,
-	RiderWaiting,
 	Taxi,
 	Zone,
 } from "../../demo/autonomous_taxi/demo_events";
@@ -33,8 +32,6 @@ export interface DemoState {
 	ride?: Ride;
 	// Why the rider's app did not request the latest ride, if it did not
 	refusal?: string;
-	// The rider waits for a free taxi
-	waiting?: RiderWaiting;
 	tasks: Record<string, CoordinatorTask>;
 	steps: ProtocolStep[];
 	// Anomalies on the protocol: in the snapshot's steps, and every one since
@@ -82,7 +79,6 @@ export function applyDemoEvent(
 				riderPlaces: event.riderPlaces,
 				ride: event.ride,
 				refusal: event.refusal,
-				waiting: event.waiting,
 				tasks: Object.fromEntries(
 					event.tasks.map((task) => [task.taskId, task]),
 				),
@@ -140,8 +136,6 @@ export function applyDemoEvent(
 			return { ...state, refusal: event.reason, ride: undefined };
 		case "ride":
 			return { ...state, ride: event.ride, refusal: undefined };
-		case "riderWaiting":
-			return { ...state, waiting: event.waiting };
 		case "coordinatorTask":
 			return {
 				...state,
@@ -188,10 +182,10 @@ export function taxiNameOf(state: DemoState, did: string): string {
 }
 
 // The ride under way: not yet in an end phase
-// The rider's places stay where they are while a ride is under way or the rider waits for a
-// taxi; the runner refuses to move them then (rider_app.ts, placesLocked)
+// The rider's places stay where they are while a ride is under way; the runner refuses to move
+// them then (rider_app.ts, placesLocked)
 export function placesLocked(state: DemoState): boolean {
-	return rideUnderWay(state.ride) || state.waiting !== undefined;
+	return rideUnderWay(state.ride);
 }
 
 export function rideUnderWay(ride: Ride | undefined): boolean {

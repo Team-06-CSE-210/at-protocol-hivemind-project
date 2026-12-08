@@ -50,7 +50,8 @@ export interface DemoConfig {
 	// event
 	readonly moveBatchMs: number;
 	// The crowd of riders besides the page's (crowd.ts, run_demo.ts --crowd): the mean real
-	// milliseconds a rider pauses between rides at the fleet's time scale
+	// milliseconds a rider pauses between rides at the fleet's time scale, the same simulated time
+	// at any other
 	readonly crowdPauseMs: number;
 	// The demo's sizes a server picks by name (HIVEMIND_DEMO_SIZE in deploy/demo.env): taxis in
 	// all, and riders in the crowd
@@ -62,9 +63,6 @@ export interface DemoConfig {
 	readonly maxTasksRemembered: number;
 	// Headless, choose mode: wait before the rider picks the best option, as a rider would look
 	readonly selectionDelayMs: number;
-	// A rider who waits for a free taxi (rider_app.ts, waitForTaxi): real milliseconds between
-	// the end of a request no taxi took and the next request
-	readonly waitRetryMs: number;
 	// The coordinator's assignment rounds (ADR-012): every this many real milliseconds, at the
 	// multiples of it since 1970. In memory the demo's coordinator runs with it; on a PDS the
 	// demo takes the coordinator's tasks.assignmentIntervalMs from the deployment config instead. A
@@ -144,8 +142,9 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	commandLimits: {
 		// What feed.declaration#answerWindowMs allows: 50 ms to 10 min
 		answerWindowMs: { min: 50, max: 600_000 },
-		// From real time to a hundred times as fast
-		timeScale: { min: 1, max: 100 },
+		// From real time to twenty times as fast: every wait keeps its simulated length, so the
+		// load on the network grows with the speed (simulation/time_scale.ts)
+		timeScale: { min: 1, max: 20 },
 		// The ride lexicon asks for at least 1 passenger (mobility/ride.json); up to the largest
 		// vehicle of the fleet (taxi_fleet.json), so a request the page makes can find a taxi
 		passengers: { min: 1, max: 8 },
@@ -161,8 +160,6 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	maxTasksInSnapshot: 50,
 	maxTasksRemembered: 10_000,
 	selectionDelayMs: 2_000,
-	// Long enough for taxis to finish rides or move, short enough that the rider sees it try
-	waitRetryMs: 10_000,
 	// The coordinator's default (core/coordinator/config/tasks_config.ts)
 	assignmentIntervalMs: 10_000,
 	accessRetryMs: 250,

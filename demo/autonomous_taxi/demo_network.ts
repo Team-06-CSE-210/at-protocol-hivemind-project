@@ -318,8 +318,8 @@ export async function startDemoNetwork(
 						behavior,
 						trustedCoordinators: [coordinator],
 						onError: hooks.onError,
-						// The status for the coordinator's pre-filter (ADR-017), less often the
-						// faster the simulation runs
+						// The status for the coordinator's pre-filter (ADR-017), every so many
+						// simulated seconds at any speed
 						statusIntervalMs: () =>
 							scaledIntervalMs(
 								fleet.statusIntervalMs ?? DEFAULT_STATUS_INTERVAL_MS,

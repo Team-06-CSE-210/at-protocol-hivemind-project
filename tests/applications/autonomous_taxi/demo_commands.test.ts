@@ -116,11 +116,9 @@ function demo() {
 		get placesLocked() {
 			return locked;
 		},
-		waitForTaxi: (places: RiderPlaces) => {
-			asked.push(`wait for a taxi from ${places.pickup.latE7}`);
-		},
-		stopWaiting: async () => {
-			asked.push("stop waiting");
+		searchAgain: async (places: RiderPlaces) => {
+			asked.push(`search again from ${places.pickup.latE7}`);
+			return { ended: Promise.resolve(undefined) };
 		},
 		request: async (request: RideRequest) => {
 			requests.push(request);
@@ -140,6 +138,9 @@ function demo() {
 		onCall: (call) => calls.push(call),
 		onOperatorStatus: (operator, status) => statuses.push([operator, status]),
 		nextRoundAt: () => NEXT_ROUND,
+		followSpeed: (timeScale) => {
+			asked.push(`the coordinator follows ${timeScale}x`);
+		},
 		// Run at once, noting when it was due
 		schedule: (key, at, run) => {
 			asked.push(`${key} at ${at.toISOString()}`);
@@ -268,21 +269,18 @@ test("the places stay where they are while the rider's app holds them fixed", as
 	assert.deepEqual(places(), PLACES);
 	assert.deepEqual(moved, []);
 
-	// Once the ride is over, or the rider stopped waiting
+	// Once the ride is over
 	lock(false);
 	await run({ type: "setDropoff", point: LITTLE_ITALY });
 	assert.deepEqual(moved, ["dropoff"]);
 });
 
-test("waiting for a taxi starts from the rider's places, and stops when asked", async () => {
-	const { run, asked } = demo();
+test("searching again requests the ride once more from the rider's places, and follows it", async () => {
+	const { run, asked, rides } = demo();
 
-	await run({ type: "waitForTaxi" });
-	await run({ type: "stopWaiting" });
-	assert.deepEqual(asked, [
-		`wait for a taxi from ${LITTLE_ITALY.latE7}`,
-		"stop waiting",
-	]);
+	await run({ type: "searchAgain" });
+	assert.deepEqual(asked, [`search again from ${LITTLE_ITALY.latE7}`]);
+	assert.equal(rides(), 1);
 });
 
 test("a ride is requested from the rider's places, in the mode the page chose", async () => {
@@ -322,10 +320,10 @@ test("a ride goes from the places the page shows, also when the runner had not h
 
 test("while the demo is shared, its settings are locked, a person's own ride is not", async () => {
 	const { run, asked, requests, lockShared } = demo();
-	lockShared("Locked while 3 people use the demo, at 10x");
+	lockShared("Locked while 3 people use the demo, at 5x");
 
 	for (const command of [
-		{ type: "setTimeScale", timeScale: 40 },
+		{ type: "setTimeScale", timeScale: 20 },
 		{ type: "setAnswerWindow", zoneUri: DOWNTOWN_FEED, answerWindowMs: 5_000 },
 		{ type: "setRiderAllowed", zoneUri: PRIVATE_FEED, allowed: true },
 		{ type: "setOperatorSuspended", operatorDid: OPERATOR, suspended: true },
@@ -419,21 +417,22 @@ test("a new time scale reaches every taxi at the next assignment round", async (
 		send(event);
 	};
 
-	await run({ type: "setTimeScale", timeScale: 40 });
+	await run({ type: "setTimeScale", timeScale: 20 });
 
 	assert.deepEqual(asked, [
 		`timeScale at ${NEXT_ROUND.toISOString()}`,
-		"taxi 1 drives at 40",
-		"taxi 2 drives at 40",
+		"taxi 1 drives at 20",
+		"taxi 2 drives at 20",
+		"the coordinator follows 20x",
 	]);
 	// First shown waiting for the round, then in effect
 	assert.deepEqual(sent, [
 		{
 			type: "timeScale",
 			timeScale: 10,
-			next: { timeScale: 40, at: NEXT_ROUND.toISOString() },
+			next: { timeScale: 20, at: NEXT_ROUND.toISOString() },
 		},
-		{ type: "timeScale", timeScale: 40 },
+		{ type: "timeScale", timeScale: 20 },
 	]);
-	assert.equal(stream.timeScale, 40);
+	assert.equal(stream.timeScale, 20);
 });

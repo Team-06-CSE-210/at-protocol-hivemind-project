@@ -1842,10 +1842,9 @@ pre {
 	margin: 10px 0 5px;
 }
 
-/* ~~~ Rider prompts: no taxi available, not in a service zone, waiting for a taxi ~~~ */
+/* ~~~ Rider prompts: no taxi available, not in a service zone ~~~ */
 
-.prompt,
-.waiting {
+.prompt {
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
@@ -1856,13 +1855,7 @@ pre {
 	background: var(--danger-wash);
 }
 
-.waiting {
-	border-color: var(--hairline);
-	background: var(--panel-tint);
-}
-
-.prompt__title,
-.waiting__title {
+.prompt__title {
 	font-size: 15px;
 	font-weight: 600;
 	color: var(--ink);
@@ -1875,10 +1868,6 @@ pre {
 .prompt__actions {
 	display: flex;
 	gap: 8px;
-}
-
-.waiting .secondary-button {
-	align-self: flex-start;
 }
 
 /* ~~~ Small screens ~~~ */

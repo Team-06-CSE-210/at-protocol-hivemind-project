@@ -7,6 +7,7 @@ import {
 import type { DemoConfig } from "./config/demo_config.js";
 import type {
 	BillingPlan,
+	CommandLimits,
 	CoordinatorTask,
 	CrowdRider,
 	CrowdStats,
@@ -20,7 +21,6 @@ import type {
 	ProtocolStep,
 	Ride,
 	RiderPlaces,
-	RiderWaiting,
 	Taxi,
 	Zone,
 } from "./demo_events.js";
@@ -76,7 +76,6 @@ interface OwnState {
 	riderPlaces: RiderPlaces;
 	ride?: Ride;
 	refusal?: string;
-	waiting?: RiderWaiting;
 	tasks: Map<string, CoordinatorTask>;
 	steps: ProtocolStep[];
 	// The private zones whose owner allowed this person's rider (Zone.riderAllowed)
@@ -132,12 +131,16 @@ export class EventStream {
 	private readonly moves = new Map<string, GeoPoint>();
 	private moveTimer?: ReturnType<typeof setTimeout>;
 
+	// What a command may ask for, as the pages learn it
+	private commandLimits: CommandLimits;
+
 	// Keep the given settings; nothing listens before listen()
 	constructor(
 		private readonly config: DemoConfig,
 		timeScale: number,
 		billingPlan: BillingPlan,
 	) {
+		this.commandLimits = config.commandLimits;
 		this.shared = {
 			zones: new Map(),
 			operators: [],
@@ -161,6 +164,20 @@ export class EventStream {
 	// The time scale the taxis drive at now
 	get timeScale(): number {
 		return this.shared.timeScale;
+	}
+
+	// What a command may ask for now
+	get limits(): CommandLimits {
+		return this.commandLimits;
+	}
+
+	// Keep the speed where it is: commands and pages may choose no other (the coordinator's
+	// timings cannot follow, ADR-020). Pages that connect from now on learn it
+	fixTimeScale(timeScale: number): void {
+		this.commandLimits = {
+			...this.commandLimits,
+			timeScale: { min: timeScale, max: timeScale },
+		};
 	}
 
 	// The port the stream listens on, once it does: config.eventsPort, or for port 0 the one the
@@ -435,13 +452,6 @@ export class EventStream {
 				own.ride = event.ride;
 				delete own.refusal;
 				break;
-			case "riderWaiting":
-				if (event.waiting === undefined) {
-					delete own.waiting;
-				} else {
-					own.waiting = event.waiting;
-				}
-				break;
 			case "coordinatorTask":
 				own.tasks.set(event.task.taskId, event.task);
 				// Oldest first (a Map keeps the order tasks arrived in): drop the oldest
@@ -632,7 +642,6 @@ export class EventStream {
 			riderPlaces: own.riderPlaces,
 			...(own.ride === undefined ? {} : { ride: own.ride }),
 			...(own.refusal === undefined ? {} : { refusal: own.refusal }),
-			...(own.waiting === undefined ? {} : { waiting: own.waiting }),
 			tasks: [...own.tasks.values()],
 			steps,
 			timeScale: shared.timeScale,
@@ -640,7 +649,7 @@ export class EventStream {
 				? {}
 				: { nextTimeScale: shared.nextTimeScale }),
 			...(shared.routing === undefined ? {} : { routing: shared.routing }),
-			limits: this.config.commandLimits,
+			limits: this.commandLimits,
 			...(shared.setup === undefined ? {} : { setup: shared.setup }),
 			...(shared.crowd === undefined ? {} : { crowd: shared.crowd }),
 			...(shared.crowdRiders === undefined

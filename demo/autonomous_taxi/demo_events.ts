@@ -232,18 +232,6 @@ export interface NextTimeScale {
 	at: string;
 }
 
-// The rider waits for a free taxi: after a request no taxi took (noOffers), the rider's app
-// requests the same ride again until a taxi takes it or offers come to choose from, no zone
-// covers the pickup, or the rider stops waiting (rider_app.ts, waitForTaxi)
-export interface RiderWaiting {
-	// When the rider chose to wait (real time)
-	since: string;
-	// Requests made while waiting
-	tries: number;
-	// When the app requests again (real time); none while a request is out
-	nextTryAt?: string;
-}
-
 // One answer to a call for offers, as the coordinator received it in its offer intake
 export interface TaskOffer {
 	agent: string;
@@ -361,8 +349,6 @@ export type DemoEvent =
 			ride?: Ride;
 			// Why the rider's app did not request the latest ride, if it did not
 			refusal?: string;
-			// The rider waits for a free taxi
-			waiting?: RiderWaiting;
 			tasks: CoordinatorTask[];
 			steps: ProtocolStep[];
 			// Simulated seconds per real second
@@ -397,8 +383,6 @@ export type DemoEvent =
 	| { type: "riderPlaces"; places: RiderPlaces }
 	// The rider's app did not request the ride, and tells the rider why
 	| { type: "rideRefused"; reason: string }
-	// The rider waits for a free taxi (waiting), or no longer (none)
-	| { type: "riderWaiting"; waiting?: RiderWaiting }
 	| { type: "ride"; ride: Ride }
 	| { type: "coordinatorTask"; task: CoordinatorTask }
 	| { type: "step"; step: ProtocolStep }
@@ -487,9 +471,8 @@ export type DemoCommand =
 	  }
 	| { type: "selectOption"; taskId: string; optionId: string }
 	| { type: "cancelRide"; taskId: string }
-	// No taxi took the last request: request it again until one does (RiderWaiting), or stop
-	| { type: "waitForTaxi" }
-	| { type: "stopWaiting" }
+	// No taxi took the last request: request it once more, with a search from the nearest taxis
+	| { type: "searchAgain" }
 	| { type: "setAnswerWindow"; zoneUri: string; answerWindowMs: number }
 	| { type: "setRiderAllowed"; zoneUri: string; allowed: boolean }
 	| { type: "setTimeScale"; timeScale: number }

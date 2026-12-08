@@ -71,7 +71,7 @@ export interface TaxiFleetConfig {
 	// Simulated seconds per real second: 10 means a 10-minute ride takes 1 minute in the demo
 	timeScale: number;
 	// Real milliseconds between two status reports of a taxi at timeScale (agent.status, ADR-017),
-	// longer in proportion at a faster time scale (time_scale.ts); none: the SDK's 30 s
+	// the same simulated time at any other speed (time_scale.ts); none: the SDK's 30 s
 	statusIntervalMs?: number;
 	// Real milliseconds between two position updates while driving
 	tickMs: number;

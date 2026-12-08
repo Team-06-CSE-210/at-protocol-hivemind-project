@@ -27,8 +27,9 @@ import {
 // zone, waiting for it to end, pausing, and asking again. They make the demo as busy as a city;
 // the page shows how many there are and how their rides end, the riders who wait at their pickup
 // (onWaiting, until their taxi has them on board or the ride ends), and the protocol log of the
-// page's rider alone (run_demo.ts). A ride no taxi took even at the widest search is kept, as a
-// request with widestSearch, by about half of them; the others give up and pause.
+// page's rider alone (run_demo.ts). A ride no taxi took even at the widest search is requested
+// once more by about half of them, after a short pause, with a search that widens from the
+// nearest taxis again; the others give up and pause.
 // A ride starts in a zone drawn by the riders' shares (config/spawn_zones.json) and ends 1 to 15 km
 // away, anywhere a zone that covers the pickup covers too (scaled_fleet.ts, rideFrom). With a
 // route service both ends are places on the roads the demo knows (the taxis' starts and routes,
@@ -47,7 +48,7 @@ const RIDE_REQUEST_TYPE = "com.hivemind-network.mobility.ride#request";
 const ACCOUNT_PREFIX = "demo-crowd-";
 // Accounts set up at once
 const SETUP_CONCURRENCY = 8;
-// Share of riders who keep a request no taxi took even at the widest search
+// Share of riders who request once more a ride no taxi took even at the widest search
 const KEEP_SHARE = 0.5;
 // The crowd's tasks remembered, the newest
 const MAX_TASKS = 10_000;
@@ -261,11 +262,11 @@ export class Crowd {
 			}
 			let state: TaskState | undefined;
 			try {
-				state = await this.request(client, ride, keep !== undefined);
+				state = await this.request(client, ride);
 			} catch (error) {
 				this.hooks.onError(error);
 			}
-			// The widest search found no taxi: keep the request, as widely, or give up
+			// The widest search found no taxi: request the ride once more, or give up
 			const exhausted =
 				state?.phase === "noOffers" &&
 				state.search !== undefined &&
@@ -283,7 +284,6 @@ export class Crowd {
 	private async request(
 		client: HivemindRequester,
 		{ pickup, dropoff }: { pickup: GeoPoint; dropoff: GeoPoint },
-		widestSearch: boolean,
 	): Promise<TaskState | undefined> {
 		const writtenAt = Date.now();
 		const payload = hivemind.mobility.ride.request.parse({
@@ -294,7 +294,7 @@ export class Crowd {
 		});
 		const task: TaskHandle = await client.request(
 			l.asUnknown$TypedObject({ ...payload, $type: RIDE_REQUEST_TYPE }),
-			{ selectionMode: "auto", ...(widestSearch ? { widestSearch } : {}) },
+			{ selectionMode: "auto" },
 		);
 		this.remember(task.taskId);
 		this.stats.requests++;

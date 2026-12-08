@@ -6,7 +6,6 @@ import type {
 	Ride,
 	RideOption,
 	RiderPlaces,
-	RiderWaiting,
 	TaskOffer,
 	TaskPhase,
 } from "../../demo/autonomous_taxi/demo_events";
@@ -131,15 +130,7 @@ export default function RideTab({
 						places={state.riderPlaces}
 						shownOptions={config.shownOptions}
 						timeScale={state.timeScale}
-						waiting={state.waiting}
 						nameOf={nameOf}
-						onShowPlace={onShowPlace}
-						send={send}
-					/>
-				) : state.waiting !== undefined ? (
-					<WaitingForTaxi
-						waiting={state.waiting}
-						places={state.riderPlaces}
 						onShowPlace={onShowPlace}
 						send={send}
 					/>
@@ -239,7 +230,7 @@ function RequestForm({
 				search={ride.search}
 				onWait={async () => {
 					answer();
-					await send({ type: "waitForTaxi" });
+					await send({ type: "searchAgain" });
 				}}
 				onCancel={answer}
 			/>
@@ -394,8 +385,8 @@ function NoTaxiPrompt({
 				{search === undefined || search.candidates === 0
 					? "No free taxi could take this ride right now."
 					: `The coordinator asked the ${search.candidates} free taxi${search.candidates === 1 ? "" : "s"} nearest the pickup, in ${search.batches} widening searches, and none could take this ride right now.`}{" "}
-				Keep the request, and the rider's app keeps searching as widely until a
-				taxi takes it, or cancel the request.
+				Keep searching, and the rider's app requests the ride once more, from
+				the nearest taxis again; or cancel the request.
 			</p>
 			<div className="prompt__actions">
 				<button
@@ -456,44 +447,6 @@ function NotInZonePrompt({ onConfirm }: { onConfirm(): void }) {
 					OK
 				</button>
 			</div>
-		</div>
-	);
-}
-
-// The rider waits for a free taxi between two requests: how many were made, when the next
-// goes out, and a way to stop
-function WaitingForTaxi({
-	waiting,
-	places,
-	onShowPlace,
-	send,
-}: {
-	waiting: RiderWaiting;
-	places?: RiderPlaces;
-	onShowPlace(point: GeoPoint): void;
-	send(command: DemoCommand): Promise<void>;
-}) {
-	useSecondTicker();
-	const { tries, nextTryAt } = waiting;
-	return (
-		<div className="waiting">
-			<p className="waiting__title">Waiting for a free taxi</p>
-			<p>
-				{tries === 0
-					? "No taxi took the request."
-					: `No taxi took the ${tries + 1} requests so far.`}{" "}
-				{nextTryAt === undefined
-					? "Requesting again…"
-					: `The app requests the ride again in ${secondsUntil(nextTryAt)} s.`}
-			</p>
-			{places !== undefined && <Places places={places} onShow={onShowPlace} />}
-			<button
-				type="button"
-				className="secondary-button"
-				onClick={() => send({ type: "stopWaiting" })}
-			>
-				Stop waiting
-			</button>
 		</div>
 	);
 }
@@ -582,7 +535,6 @@ function ActiveRide({
 	places,
 	shownOptions,
 	timeScale,
-	waiting,
 	nameOf,
 	onShowPlace,
 	send,
@@ -592,8 +544,6 @@ function ActiveRide({
 	shownOptions: number;
 	// Simulated seconds per real second
 	timeScale: number;
-	// The rider waits for a free taxi and this is one of the requests made meanwhile
-	waiting?: RiderWaiting;
 	nameOf(did: string): string;
 	onShowPlace(point: GeoPoint): void;
 	send(command: DemoCommand): Promise<void>;
@@ -636,8 +586,6 @@ function ActiveRide({
 					The request for {ride.passengers} passenger
 					{ride.passengers === 1 ? "" : "s"} is with the coordinator.{" "}
 					{searchText(ride.search)}
-					{waiting !== undefined &&
-						` Waiting for a free taxi: request ${waiting.tries + 1}.`}
 				</p>
 			)}
 

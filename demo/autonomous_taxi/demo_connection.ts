@@ -36,6 +36,7 @@ import type {
 	AtUri,
 	Did,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
 import type { DemoConfig } from "./config/demo_config.js";
@@ -59,6 +60,8 @@ export const DEMO_INVITE_CODE_VARIABLE = "HIVEMIND_DEMO_INVITE_CODE";
 // Uses of an invite code the runner makes with PDS_ADMIN_PASSWORD: the next accounts it creates,
 // the demo's own at its default size and those of the people who sign in
 const INVITE_CODE_USES = 50;
+// The coordinator's procedure for its network timings (ADR-020)
+const SET_TIMING_SCALE = "com.hivemind-network.coordinator.setTimingScale";
 
 // The local PDS of start_local.ts serves handles under .test
 const LOCAL_HANDLE_DOMAIN = "test";
@@ -105,6 +108,10 @@ export interface DemoConnection {
 	// The coordinator's assignment rounds (ADR-012): its tasks.assignmentIntervalMs; 0 without
 	// rounds. In memory the demo's own, on a PDS the deployment config's
 	assignmentIntervalMs: number;
+	// Stretch the coordinator's network timings to percent of the configured ones (ADR-020), as
+	// its own account; resolves with the interval of the rounds from now on. On a PDS only with
+	// the coordinator's password
+	setTimingScale?(percent: number): Promise<number>;
 	// Wait until the coordinator has indexed a declared feed, as far as this side can see it;
 	// rejects with a DemoSetupError once that takes longer than the observer tries a space
 	whenFeedIndexed(feed: AtUri): Promise<void>;
@@ -179,6 +186,12 @@ export async function connectInMemory(
 		observing: true,
 		retryMs: config.accessRetryMs,
 		assignmentIntervalMs: config.assignmentIntervalMs,
+		setTimingScale: async (percent) =>
+			(
+				await coordinator.running.api.setTimingScale(coordinator.did, {
+					percent,
+				})
+			).assignmentIntervalMs,
 		// Firehose deliveries arrive on a later turn of the event loop; then the observer follows
 		// the feed space, so a ride started right away is observed from its first dispatch
 		whenFeedIndexed: async (feed) => {
@@ -319,19 +332,22 @@ export async function connectToPds(
 	// 3. The protocol log, if the coordinator's password is at hand: a gateway of its own without
 	//    a revision store, so it reads every space from the start (as main.js --log does)
 	let observer: ProtocolObserver | undefined;
+	// The coordinator's own account, which also sets its timings (ADR-020)
+	let asCoordinator: PdsGateway | undefined;
 	const coordinatorPassword =
 		environment[target.configs.environment.accountPasswordVariable];
 	if (coordinatorPassword !== undefined && coordinatorPassword !== "") {
 		const agent = await logInCoordinator(identity, coordinatorPassword);
+		asCoordinator = new PdsGateway({
+			agent,
+			didResolver,
+			firehoseService: firehoses,
+			...spaceAccess,
+			onError: hooks.onError,
+		});
 		observer = new ProtocolObserver(
 			{
-				gateway: new PdsGateway({
-					agent,
-					didResolver,
-					firehoseService: firehoses,
-					...spaceAccess,
-					onError: hooks.onError,
-				}),
+				gateway: asCoordinator,
 				coordinator,
 				clock: systemClock,
 				onEntry: hooks.onProtocolLog,
@@ -440,6 +456,23 @@ export async function connectToPds(
 		observing: observer !== undefined,
 		retryMs: config.networkRetryMs,
 		assignmentIntervalMs: target.configs.tasks.assignmentIntervalMs,
+		...(asCoordinator === undefined
+			? {}
+			: {
+					setTimingScale: async (percent: number) => {
+						const output = (await (asCoordinator as PdsGateway).callProcedure(
+							coordinatorServiceId(coordinator),
+							SET_TIMING_SCALE,
+							{ percent },
+						)) as { assignmentIntervalMs?: unknown };
+						if (typeof output?.assignmentIntervalMs !== "number") {
+							throw new Error(
+								`${SET_TIMING_SCALE} answered without an interval`,
+							);
+						}
+						return output.assignmentIntervalMs;
+					},
+				}),
 		// Only the observer can see the feed space; without it the taxis try their feeds again.
 		// The observer follows a feed once it sees the declaration on the firehose, which it might
 		// miss, so the wait is bounded like the observer's own tries at a space

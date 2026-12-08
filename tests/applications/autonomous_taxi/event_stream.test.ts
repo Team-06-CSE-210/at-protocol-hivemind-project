@@ -561,6 +561,17 @@ test("the pages of a session that ends learn why, and close", async (t) => {
 	assert.ok(heard.includes(`opened ${THOMAS}`));
 });
 
+test("a speed the coordinator cannot follow is fixed for commands and new pages", async (t) => {
+	const { stream, url } = await listening(t);
+	assert.deepEqual(stream.limits.timeScale, { min: 1, max: 20 });
+	stream.fixTimeScale(10);
+	assert.deepEqual(stream.limits.timeScale, { min: 10, max: 10 });
+	assert.deepEqual((await snapshotOf(url)).limits?.timeScale, {
+		min: 10,
+		max: 10,
+	});
+});
+
 test("a private zone shows each person whether their own rider is on its allowlist", async (t) => {
 	const { stream, url } = await listening(t);
 	const campus = {

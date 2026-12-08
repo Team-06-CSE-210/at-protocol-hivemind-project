@@ -45,6 +45,8 @@ export interface CommandContext {
 	onOperatorStatus(operator: string, status: string): void;
 	// When the coordinator's next assignment round runs (ADR-012)
 	nextRoundAt(): Date;
+	// A new speed took effect: the coordinator's network timings follow it (ADR-020)
+	followSpeed(timeScale: number): void;
 	// Run a change at the given time; a later change with the same key replaces a waiting one
 	schedule(key: string, at: Date, run: () => void): void;
 	// Why the settings everyone shares are locked now; none while they are not
@@ -92,10 +94,10 @@ export async function runCommand(
 	switch (command.type) {
 		case "setPickup":
 		case "setDropoff": {
-			// Fixed from the request until the ride ends or the rider stops waiting for a taxi
+			// Fixed from the request until the ride ends
 			if (rider.placesLocked) {
 				throw new Error(
-					"The pickup and destination stay where they are while a ride is requested, under way or waiting for a taxi",
+					"The pickup and destination stay where they are while a ride is requested or under way",
 				);
 			}
 			movePlace(
@@ -136,13 +138,14 @@ export async function runCommand(
 		case "cancelRide":
 			await rider.cancel(command.taskId);
 			return;
-		case "waitForTaxi":
+		case "searchAgain": {
 			user.onRequest();
-			rider.waitForTaxi(places());
+			const started = await rider.searchAgain(places());
+			if (started !== undefined) {
+				user.onRide(started.ended);
+			}
 			return;
-		case "stopWaiting":
-			await rider.stopWaiting();
-			return;
+		}
 		case "setAnswerWindow": {
 			shared();
 			const zone = zoneOf(context, command.zoneUri);
@@ -210,9 +213,10 @@ export async function runCommand(
 
 // A new time scale from the next assignment round on, so the offers of one round all count in
 // the same simulated seconds; until then the pages show it waiting. A later change replaces one
-// that waits
+// that waits. From then on the coordinator's rounds and answer windows keep their simulated
+// length too (followSpeed, ADR-020)
 export function changeTimeScale(
-	{ world, stream, nextRoundAt, schedule }: CommandContext,
+	{ world, stream, nextRoundAt, schedule, followSpeed }: CommandContext,
 	timeScale: number,
 ): void {
 	const at = nextRoundAt();
@@ -226,6 +230,7 @@ export function changeTimeScale(
 			behavior.setTimeScale(timeScale);
 		}
 		stream.send({ type: "timeScale", timeScale });
+		followSpeed(timeScale);
 	});
 }
 
@@ -267,8 +272,7 @@ function commandOf(posted: unknown, limits: CommandLimits): DemoCommand {
 			};
 		case "cancelRide":
 			return { type: "cancelRide", taskId: textOf(value.taskId, "taskId") };
-		case "waitForTaxi":
-		case "stopWaiting":
+		case "searchAgain":
 			return { type: value.type };
 		case "setAnswerWindow":
 			return {
