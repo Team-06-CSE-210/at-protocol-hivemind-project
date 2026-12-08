@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
 	type RecordChange,
 	SpaceAccessDeniedError,
+	WriterGoneError,
 } from "../../interfaces/internal/atproto_gateway.js";
 import type { RevisionStore } from "../../interfaces/internal/stores.js";
 import type { Did, SpaceRef } from "../../interfaces/internal/types.js";
@@ -24,7 +25,9 @@ import type { Did, SpaceRef } from "../../interfaces/internal/types.js";
 //
 // A notification only says which repo changed, so a lost one costs time, not data: a gap in the
 // space revisions it carries makes us list the space again, and every resyncIntervalMs each space
-// is listed again anyway.
+// is listed again anyway. A writer whose repo is gone (its account deleted) stays listed by the
+// space host; its records are dropped, as deleted, and it is not read again until it is listed at
+// another revision.
 // Used by: network/at_gateway_pds.ts (PdsGateway.watchSpace with PdsGatewayOptions.sync)
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -383,7 +386,7 @@ export class SpaceSync {
 						followed.revisions.get(update.repo) !== update.repoRev
 					) {
 						await this.withReader(followed, (reader) =>
-							this.readWriter(followed, reader, update.repo),
+							this.readWriter(followed, reader, update.repo, update.repoRev),
 						);
 					}
 				}).catch((error) => this.reportError(error));
@@ -468,25 +471,36 @@ export class SpaceSync {
 				writer.repoRev !== undefined &&
 				followed.revisions.get(writer.repo) !== writer.repoRev
 			) {
-				await this.readWriter(followed, reader, writer.repo);
+				await this.readWriter(followed, reader, writer.repo, writer.repoRev);
 			}
 		}
 	}
 
 	// Read one writer: its new operations, or its whole repo the first time (unless the revision
-	// store knows where this process stopped), and hand the changes on
+	// store knows where this process stopped), and hand the changes on. listedRevision: the
+	// writer's revision as the space host listed or notified it
 	private async readWriter(
 		followed: FollowedSpace,
 		reader: SpaceReader,
 		writer: Did,
+		listedRevision?: string,
 	): Promise<void> {
 		const since =
 			followed.revisions.get(writer) ??
 			(await this.options.revisionStore?.get(followed.space, writer));
-		const sync =
-			since === undefined
-				? await reader.readSpaceRepo(followed.space, writer)
-				: await reader.readSpaceOps(followed.space, writer, since);
+		let sync: WriterSync;
+		try {
+			sync =
+				since === undefined
+					? await reader.readSpaceRepo(followed.space, writer)
+					: await reader.readSpaceOps(followed.space, writer, since);
+		} catch (error) {
+			if (!(error instanceof WriterGoneError)) {
+				throw error;
+			}
+			this.writerGone(followed, writer, listedRevision);
+			return;
+		}
 		for (const change of sync.changes) {
 			const key = `${change.author} ${change.collection} ${change.rkey}`;
 			if (change.action === "delete") {
@@ -511,6 +525,41 @@ export class SpaceSync {
 			writer,
 			sync.revision,
 		);
+	}
+
+	// A writer whose repo is gone: each of its records is handed on as deleted, and it is read
+	// again only once the space host lists it at another revision than this one
+	private writerGone(
+		followed: FollowedSpace,
+		writer: Did,
+		listedRevision: string | undefined,
+	): void {
+		for (const [key, change] of followed.records) {
+			if (change.author !== writer) {
+				continue;
+			}
+			followed.records.delete(key);
+			const deleted: RecordChange = {
+				action: "delete",
+				author: writer,
+				collection: change.collection,
+				rkey: change.rkey,
+				...(change.space === undefined ? {} : { space: change.space }),
+			};
+			for (const watcher of followed.watchers) {
+				if (!watcher.active) {
+					continue;
+				}
+				try {
+					watcher.onChange(deleted);
+				} catch (error) {
+					this.reportError(error);
+				}
+			}
+		}
+		if (listedRevision !== undefined) {
+			followed.revisions.set(writer, listedRevision);
+		}
 	}
 
 	// Run a read with the first account that may still read the space; one refused stops following
