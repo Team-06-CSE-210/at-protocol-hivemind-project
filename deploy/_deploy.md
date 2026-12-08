@@ -10,6 +10,7 @@ How to run Hivemind on a server with a domain, so the taxi demo runs on a real n
 | `Dockerfile.coordinator` | The coordinator's image: builds the repository, keeps only what `main.js` needs. The demo runner uses it too. |
 | `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
 | `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
+| `docker-compose.cpus.yml` | Optional: each PDS, the coordinator and the demo runner on a core of their own, on a server with six cores (Pinning the services to cores). |
 | `.env.example` | Host names and the certificate contact, for `docker compose`. Not secret. |
 | `coordinator.env.example` | The coordinator's two secrets, empty. |
 | `demo.env.example` | The demo runner's three secrets, and the optional Mapbox token, empty. |
@@ -282,13 +283,112 @@ One PDS is a single Node process and uses one core, however many the server has;
    curl https://demo-pds.example.org/xrpc/_health
    ```
 6. In `hivemind.json`: `"demo": { "handleDomain": "demo-pds.example.org", "pdsUrl": "https://demo-pds.example.org" }`, and in `"runtime"` `"moreFirehoseUrls": ["ws://demo-pds:2583"]`, so the coordinator indexes the demo's public records (feed declarations, agent profiles) from the second PDS's firehose, inside the server.
-7. An invite code from the second PDS for `demo.env` (`HIVEMIND_DEMO_INVITE_CODE`), as in step 9, with `PDS_ADMIN_PASSWORD` from `demo-pds.env` and its host name, and as many uses as the demo has accounts (`HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD`).
+7. In `demo.env`, `PDS_ADMIN_PASSWORD` from `demo-pds.env` (not `pds.env`): the demo's accounts now live there, so the runner makes its invite codes and deletes ended sessions' riders there. Without it, an invite code from the second PDS in `HIVEMIND_DEMO_INVITE_CODE`, as in step 9, with its host name.
 8. Restart the coordinator and the demo:
    ```
    docker compose up -d coordinator demo
    ```
 
 The demo creates its accounts anew on the second PDS; those on the first stay, unused. To go back, undo step 6 and remove the profile from `.env`.
+
+## Pinning the services to cores
+
+Each PDS, the coordinator and the demo runner is one Node process and uses one core, however many the server has. On a server with six cores and twelve threads (a Xeon E-2236, say), `docker-compose.cpus.yml` gives each of them a physical core of its own, both of its threads: the PDS, the second PDS (if there is one), the coordinator and the runner one each, Caddy and the map the last two. Nothing else changes; without the file in `COMPOSE_FILE` the containers run on every core as before.
+
+1. Which CPU numbers are the two threads of one core:
+   ```
+   lscpu -e=CPU,CORE
+   ```
+   Two CPUs with the same `CORE` share it. The defaults assume CPU n and n+6 on core n (0 and 6, 1 and 7, …), as Intel's numbering usually is. Where it differs, set `PDS_CPUS`, `DEMO_PDS_CPUS`, `COORDINATOR_CPUS`, `DEMO_CPUS`, `CADDY_CPUS` and `VIEW_CPUS` in `.env` (`.env.example` lists them).
+2. Use the file, from now on also in every deploy:
+   ```
+   echo "COMPOSE_FILE=docker-compose.yml:docker-compose.cpus.yml" >> .env
+   ```
+3. Start the containers again on their cores:
+   ```
+   docker compose up -d
+   ```
+4. Check where each runs:
+   ```
+   docker inspect -f '{{.Name}} {{.HostConfig.CpusetCpus}}' $(docker compose ps -q)
+   ```
+5. Measure while people use the demo, or during a load test (`docs/Load_Test.md`). CPU % counts threads, so a pinned service tops out at 200 %; one near 100 % has filled its Node process:
+   ```
+   docker stats --no-stream
+   ```
+
+To undo it, remove the `COMPOSE_FILE` line from `.env` and run `docker compose up -d` again.
+
+## Moving to another server
+
+With the same host names, the accounts keep working: their DIDs name the PDS by its host name, not by its address. Copy the data, then point the names at the new server. Plan for an hour without the demo.
+
+On the new server, as root:
+
+1. Docker with the compose plugin, git, and ports 80 and 443 open. On AlmaLinux (and other RHEL-like systems), Docker comes from Docker's own repository:
+   ```
+   dnf -y install dnf-plugins-core git policycoreutils-python-utils
+   ```
+   ```
+   dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
+   ```
+   ```
+   dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+   ```
+   ```
+   systemctl enable --now docker
+   ```
+   ```
+   firewall-cmd --permanent --add-service=http --add-service=https && firewall-cmd --reload
+   ```
+   On Ubuntu or Debian, follow Docker's guide for it instead, and skip step 3.
+2. The repository, where the deploys expect it:
+   ```
+   git clone https://github.com/Team-06-CSE-210/at-protocol-hivemind-project.git /opt/hivemind
+   ```
+3. With SELinux (AlmaLinux): let the containers read and write the deployment's folders, which they mount (`data/pds`, the config files, the demo's config):
+   ```
+   semanage fcontext -a -t container_file_t "/opt/hivemind(/.*)?"
+   ```
+   ```
+   restorecon -R /opt/hivemind
+   ```
+
+On the old server, in `deploy/`:
+
+4. Make a backup as in Stop, update, back up (all six steps), then stop everything for good:
+   ```
+   docker compose down
+   ```
+   With a second PDS, copy `data/demo-pds` into the backup folder too, and `demo-pds.env`.
+
+On the new server, in `/opt/hivemind/deploy`:
+
+5. Fetch the backup folder (replace the address and the folder's name):
+   ```
+   rsync -a root@<old address>:/opt/hivemind/deploy/backup/<folder>/ backup/<folder>/
+   ```
+   ```
+   backup=backup/<folder>
+   ```
+6. The settings and secrets, the PDS's data and the coordinator's database:
+   ```
+   cp "$backup"/.env "$backup"/pds.env "$backup"/coordinator.env "$backup"/demo.env "$backup"/demo-access.txt "$backup"/hivemind.json .
+   ```
+   ```
+   mkdir -p data && cp -a "$backup/pds" data/pds && chown -R 1000:1000 data/pds
+   ```
+   ```
+   docker compose run --rm --no-deps --user root -v "$PWD/$backup:/backup:ro" coordinator sh -c "cp -a /backup/coordinator-data/. /data/"
+   ```
+   With a second PDS, `demo-pds.env` and `data/demo-pds` the same way, and `cp sites/demo-pds.caddy.example sites/demo-pds.caddy`.
+7. Point the DNS records of step 1 (and `demo-pds`, if there is one) at the new server's address. Lower their TTL a day before, so the change spreads quickly.
+8. The deploy script and CI's key, as in Continuous deployment, steps 1 and 3 (copy the key's line from the old server's `/root/.ssh/authorized_keys`), and in GitHub the new `DEPLOY_HOST` and `DEPLOY_KNOWN_HOSTS`.
+9. Deploy the commit the old server ran, or a newer one; it builds, starts and checks everything:
+   ```
+   hivemind-deploy <full commit hash>
+   ```
+   Caddy asks Let's Encrypt for new certificates once the names point here; until then HTTPS fails for a few minutes.
 
 ## Continuous deployment
 
