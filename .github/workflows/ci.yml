@@ -4,16 +4,16 @@ on:
   pull_request:
     branches: [develop, main]
   push:
-    branches: [develop, main]
+    branches: [develop, main, feature/multi-user]
 
 permissions:
   contents: read
 
-# A new push cancels the checks still running for the branch, except on develop, where a run may
-# be deploying (job deploy)
+# A new push cancels the checks still running for the branch, except on feature/multi-user, where a
+# run may be deploying (job deploy)
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/feature/multi-user' }}
 
 jobs:
   check:
@@ -94,13 +94,14 @@ jobs:
           --tag hivemind-${{ matrix.image }}:ci
           .
 
-  # Every push to develop that passes the checks goes to the demo server (deploy/_deploy.md,
-  # Continuous deployment). The key may only run the server's deploy script, which deploys this
-  # commit and rolls back if the services do not come up.
+  # Every push to feature/multi-user that passes the checks goes to the demo server, which runs
+  # that branch for now; set this back to develop once it is merged (deploy/_deploy.md, Continuous
+  # deployment). The key may only run the server's deploy script, with DEPLOY_BRANCH set to the
+  # same branch, which deploys this commit and rolls back if the services do not come up.
   deploy:
     name: Deploy to the demo server
     needs: [check, test, view, images]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/multi-user'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
