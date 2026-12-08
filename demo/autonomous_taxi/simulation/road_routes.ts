@@ -3,9 +3,9 @@ import type { GeoPoint } from "../../../core/protocol/interfaces/internal/types.
 // Routes along the roads for the simulated taxis: where a taxi drives and how long each stretch
 // takes. TaxiBehavior asks a RoadRouter for its course; without one, or when the service cannot
 // answer, it drives in a straight line (straightRoute), as before.
-// OsrmRoadRouter asks a service that answers in OSRM's format: an OSRM server, or Mapbox's
-// Directions API (with live traffic). A service that answers otherwise is another RoadRouter, and
-// nothing else changes.
+// OsrmRoadRouter asks a service that answers in OSRM's format: an OSRM server of one's own
+// (ADR-023), FOSSGIS's public one, or Mapbox's Directions API (with live traffic). A service that
+// answers otherwise is another RoadRouter, and nothing else changes.
 // Used by: simulation/taxi_behavior.ts, demo_network.ts, run_demo.ts, config/demo_config.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -45,6 +45,12 @@ export interface RoadRoute {
 // stop lies beyond the reach of any road. An answer, unlike undefined, so not reported as an error.
 export const NO_ROAD = "noRoad";
 
+// How long and how far one leg is, without its way: all an offer needs
+export interface LegEstimate {
+	meters: number;
+	seconds: number;
+}
+
 export interface RoadRouter {
 	// Find the legs between consecutive stops (stops.length - 1 of them); NO_ROAD when the service
 	// answers that no road joins them; undefined when it cannot answer. Either way the caller
@@ -56,6 +62,33 @@ export interface RoadRouter {
 		stops: GeoPoint[],
 		signal?: AbortSignal,
 	): Promise<RoadRoute[] | typeof NO_ROAD | undefined>;
+	// The same legs as meters and seconds only, for a router that can tell them without the way:
+	// a far smaller answer than route()'s, with the same totals. As route() otherwise. None: use
+	// estimateLegs, which asks route() and adds the legs up
+	estimate?(
+		stops: GeoPoint[],
+		signal?: AbortSignal,
+	): Promise<LegEstimate[] | typeof NO_ROAD | undefined>;
+	// The service has no rate limit and sends no bill (one's own): whoever asks need not ration
+	// its requests. A taxi then prices every offer along the roads at once, instead of estimating
+	// first and waiting to be asked (ADR-023)
+	readonly unmetered?: boolean;
+}
+
+// The legs between the stops as meters and seconds: from the router's estimate() if it has one,
+// else from its routes
+export async function estimateLegs(
+	router: RoadRouter,
+	stops: GeoPoint[],
+	signal?: AbortSignal,
+): Promise<LegEstimate[] | typeof NO_ROAD | undefined> {
+	if (router.estimate !== undefined) {
+		return router.estimate(stops, signal);
+	}
+	const legs = await router.route(stops, signal);
+	return Array.isArray(legs)
+		? legs.map((leg) => ({ meters: lengthOf(leg), seconds: durationOf(leg) }))
+		: legs;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -67,6 +100,9 @@ export interface OsrmRoutingConfig {
 	readonly name: string;
 	// Requests go to <baseUrl>/<routePath>/<lon,lat;…>
 	readonly baseUrl: string;
+	// For a service one runs oneself: the environment variable (.env) with its base URL, which
+	// then stands in for baseUrl. The service is used only where the variable is set
+	readonly baseUrlVariable?: string;
 	// The route endpoint with its profile: "route/v1/driving" on an OSRM server,
 	// "directions/v5/mapbox/driving-traffic" on Mapbox
 	readonly routePath: string;
@@ -76,8 +112,17 @@ export interface OsrmRoutingConfig {
 	readonly attribution: string;
 	// Sent with every request: public services ask for a name to contact
 	readonly userAgent: string;
-	// Least time between two requests, from the service's rate limit
+	// Least time between two requests, from the service's rate limit; 0 for none
 	readonly minIntervalMs: number;
+	// Requests in flight at once at most, so a start with hundreds of taxis does not open hundreds
+	// of connections; none: no limit (a paced service has few in flight anyway)
+	readonly maxConcurrent?: number;
+	// No rate limit and no bill (RoadRouter.unmetered): one's own service
+	readonly unmetered?: boolean;
+	// Times a request is sent again when its connection failed before any answer; none: never.
+	// For OSRM's own server, which ends a kept-alive connection after 512 requests without saying
+	// so on the last answer, so now and then a request goes out on a connection just closed
+	readonly retries?: number;
 	// A request that takes longer is given up, and the taxi drives in a straight line
 	readonly timeoutMs: number;
 }
@@ -92,13 +137,22 @@ export interface OsrmRoadRouterOptions {
 	fetchRoute?: typeof fetch;
 }
 
-// The first service of the list that can be used: one whose access token variable is set in the
-// environment, or one that needs no token. Undefined if none can.
+// The first service of the list that can be used: one's own whose base URL variable is set in the
+// environment (returned with that URL as its baseUrl), one whose access token variable is set, or
+// one that needs neither. Undefined if none can.
 export function routeServiceOf(
 	services: readonly OsrmRoutingConfig[],
 	environment: Readonly<Record<string, string | undefined>>,
 ): { service: OsrmRoutingConfig; accessToken?: string } | undefined {
 	for (const service of services) {
+		if (service.baseUrlVariable !== undefined) {
+			const baseUrl = environment[service.baseUrlVariable]?.trim();
+			if (baseUrl === undefined || baseUrl === "") {
+				continue;
+			}
+			// A trailing slash would double the one before the route path
+			return { service: { ...service, baseUrl: baseUrl.replace(/\/+$/, "") } };
+		}
 		if (service.accessTokenVariable === undefined) {
 			return { service };
 		}
@@ -110,6 +164,13 @@ export function routeServiceOf(
 	return undefined;
 }
 
+// The route request's options for the whole way with the time of every stretch, and for the
+// legs' totals alone (http://project-osrm.org/docs/v5.24.0/api/#route-service; Mapbox's Directions
+// API takes the same)
+const WAY_OPTIONS =
+	"overview=full&geometries=geojson&annotations=distance,duration";
+const TOTALS_OPTIONS = "overview=false";
+
 // The parts of an OSRM route answer this file reads (http://project-osrm.org/docs/v5.24.0/api/)
 interface OsrmRoute {
 	// overview=full&geometries=geojson: every point of the whole route, [lon, lat]
@@ -120,11 +181,16 @@ interface OsrmRoute {
 }
 
 // Routes from a service that answers in OSRM's format. One instance serves all taxis, so they
-// share its pace.
+// share its pace and its limit of requests in flight.
 export class OsrmRoadRouter implements RoadRouter {
+	readonly unmetered: boolean;
 	// The requests' turns, one after another, and when the latest request was actually sent
 	private turns: Promise<void> = Promise.resolve();
 	private lastSentAt = Number.NEGATIVE_INFINITY;
+	// Requests in flight, and how to wake the request whose turn it is while it waits for one of
+	// them to end (config.maxConcurrent); turns run one after another, so one waits at most
+	private inFlight = 0;
+	private slotFreed?: () => void;
 	private readonly fetchRoute: typeof fetch;
 
 	// Keep the settings and the options
@@ -133,6 +199,7 @@ export class OsrmRoadRouter implements RoadRouter {
 		private readonly options: OsrmRoadRouterOptions = {},
 	) {
 		this.fetchRoute = options.fetchRoute ?? fetch;
+		this.unmetered = config.unmetered === true;
 	}
 
 	// Ask the service for the legs between the stops, one request for all of them
@@ -140,7 +207,33 @@ export class OsrmRoadRouter implements RoadRouter {
 		stops: GeoPoint[],
 		signal?: AbortSignal,
 	): Promise<RoadRoute[] | typeof NO_ROAD | undefined> {
-		// One request at a time, minIntervalMs apart; a request no longer needed gives up its turn
+		return this.ask(stops, WAY_OPTIONS, signal, (body) => {
+			const route = parseOsrmRoute(body);
+			return route === undefined ? undefined : legsOf(route, stops);
+		});
+	}
+
+	// Ask the service for the legs' meters and seconds only: the same request without the way,
+	// so the answer is about 1 KB instead of every point of the route
+	async estimate(
+		stops: GeoPoint[],
+		signal?: AbortSignal,
+	): Promise<LegEstimate[] | typeof NO_ROAD | undefined> {
+		return this.ask(stops, TOTALS_OPTIONS, signal, (body) =>
+			parseOsrmTotals(body, stops),
+		);
+	}
+
+	// One request: its turn and a free slot, then the answer read with `read`; NO_ROAD and
+	// undefined as RoadRouter.route describes them
+	private async ask<Answer>(
+		stops: GeoPoint[],
+		routeOptions: string,
+		signal: AbortSignal | undefined,
+		read: (body: unknown) => Answer | undefined,
+	): Promise<Answer | typeof NO_ROAD | undefined> {
+		// Its turn, minIntervalMs after the request before, and a slot among those in flight; a
+		// request no longer needed gives up its turn
 		if (!(await this.waitForTurn(signal))) {
 			return undefined;
 		}
@@ -148,18 +241,17 @@ export class OsrmRoadRouter implements RoadRouter {
 			.map(({ latE7, lonE7 }) => `${lonE7 / E7},${latE7 / E7}`)
 			.join(";");
 		const { accessToken } = this.options;
-		const url = `${this.config.baseUrl}/${this.config.routePath}/${coordinates}?overview=full&geometries=geojson&annotations=distance,duration${accessToken === undefined ? "" : `&access_token=${encodeURIComponent(accessToken)}`}`;
+		const url = `${this.config.baseUrl}/${this.config.routePath}/${coordinates}?${routeOptions}${accessToken === undefined ? "" : `&access_token=${encodeURIComponent(accessToken)}`}`;
 		try {
-			const response = await this.fetchRoute(url, {
-				headers: { "User-Agent": this.config.userAgent },
-				signal:
-					signal === undefined
-						? AbortSignal.timeout(this.config.timeoutMs)
-						: AbortSignal.any([
-								AbortSignal.timeout(this.config.timeoutMs),
-								signal,
-							]),
-			});
+			const response = await this.send(
+				url,
+				signal === undefined
+					? AbortSignal.timeout(this.config.timeoutMs)
+					: AbortSignal.any([
+							AbortSignal.timeout(this.config.timeoutMs),
+							signal,
+						]),
+			);
 			const body: unknown = await response.json().catch(() => undefined);
 			// OSRM and Mapbox answer this with a code, whatever the HTTP status
 			if (isNoRoadAnswer(body)) {
@@ -168,12 +260,11 @@ export class OsrmRoadRouter implements RoadRouter {
 			if (!response.ok) {
 				throw new Error(`${this.config.name}: HTTP ${response.status}`);
 			}
-			const route = parseOsrmRoute(body);
-			const legs = route === undefined ? undefined : legsOf(route, stops);
-			if (legs === undefined) {
+			const answer = read(body);
+			if (answer === undefined) {
 				throw new Error(`${this.config.name}: no route in the answer`);
 			}
-			return legs;
+			return answer;
 		} catch (error) {
 			// Offline, timed out, an error or an answer it cannot read: the caller drives in
 			// straight lines. Given up by the caller: not an error
@@ -181,14 +272,34 @@ export class OsrmRoadRouter implements RoadRouter {
 				this.options.onError?.(error);
 			}
 			return undefined;
+		} finally {
+			this.release();
 		}
 	}
 
-	// Wait until the requests before have had their turn and minIntervalMs have passed since the
-	// previous one was actually sent. Turns run one after another and measure from the clock
-	// when they start, so timers that fire late together never release a burst. False if signal
-	// aborted first: the turn is given up without counting as a request sent, so the next waits
-	// no longer for it.
+	// Send the request, and again (config.retries times at most) if its connection fails before
+	// any answer. Not once the time is up or the caller gave up: that failure is final
+	private async send(url: string, signal: AbortSignal): Promise<Response> {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				return await this.fetchRoute(url, {
+					headers: { "User-Agent": this.config.userAgent },
+					signal,
+				});
+			} catch (error) {
+				if (attempt >= (this.config.retries ?? 0) || signal.aborted) {
+					throw error;
+				}
+			}
+		}
+	}
+
+	// Wait until the requests before have had their turn, minIntervalMs have passed since the
+	// previous one was actually sent, and fewer than maxConcurrent are in flight. Turns run one
+	// after another and measure from the clock when they start, so timers that fire late together
+	// never release a burst. False if signal aborted first: the turn is given up without counting
+	// as a request sent, so the next waits no longer for it. True: the caller holds a slot until
+	// it calls release()
 	private waitForTurn(signal?: AbortSignal): Promise<boolean> {
 		const turn = this.turns.then(async () => {
 			let waitMs = this.lastSentAt + this.config.minIntervalMs - Date.now();
@@ -196,14 +307,30 @@ export class OsrmRoadRouter implements RoadRouter {
 				await new Promise((resolve) => setTimeout(resolve, waitMs));
 				waitMs = this.lastSentAt + this.config.minIntervalMs - Date.now();
 			}
+			const limit = this.config.maxConcurrent ?? Number.POSITIVE_INFINITY;
+			while (this.inFlight >= limit && !signal?.aborted) {
+				// Until a request ends, or this one is called off
+				await new Promise<void>((resolve) => {
+					this.slotFreed = resolve;
+					signal?.addEventListener("abort", () => resolve(), { once: true });
+				});
+				this.slotFreed = undefined;
+			}
 			if (signal?.aborted) {
 				return false;
 			}
 			this.lastSentAt = Date.now();
+			this.inFlight++;
 			return true;
 		});
 		this.turns = turn.then(() => {});
 		return turn;
+	}
+
+	// A request ended: its slot goes to the one that waits for it
+	private release(): void {
+		this.inFlight--;
+		this.slotFreed?.();
 	}
 }
 
@@ -257,6 +384,65 @@ function parseOsrmRoute(body: unknown): OsrmRoute | undefined {
 		legs.push({ distance, duration: withTurns(duration, leg?.duration) });
 	}
 	return { coordinates: coordinates as [number, number][], legs };
+}
+
+// The legs' meters and seconds of an OSRM answer without its way, read from the network as
+// unknown; undefined unless the answer is "Ok" with a leg between every two stops. Each leg
+// includes the way from its stop onto the road and from the road to the next stop (the waypoints'
+// distances), at the leg's average speed, so its totals are those of route()'s leg (withStops)
+function parseOsrmTotals(
+	body: unknown,
+	stops: GeoPoint[],
+): LegEstimate[] | undefined {
+	const answer = body as {
+		code?: unknown;
+		routes?: { legs?: { distance?: unknown; duration?: unknown }[] }[];
+		waypoints?: { distance?: unknown }[];
+	} | null;
+	const legs = Array.isArray(answer?.routes)
+		? answer.routes[0]?.legs
+		: undefined;
+	if (
+		answer?.code !== "Ok" ||
+		!Array.isArray(legs) ||
+		legs.length !== stops.length - 1
+	) {
+		return undefined;
+	}
+	// How far each stop lies off its road; 0 where the service does not say
+	const offRoad = stops.map((_, index) => {
+		const meters = answer.waypoints?.[index]?.distance;
+		return isFiniteNumber(meters) && meters > 0 ? meters : 0;
+	});
+	const roadMeters = legs.map(({ distance }) => distance);
+	const roadSeconds = legs.map(({ duration }) => duration);
+	if (![...roadMeters, ...roadSeconds].every(isFiniteNumber)) {
+		return undefined;
+	}
+	// As legsOf: a leg with no road of its own takes the whole route's average speed
+	const allMeters = (roadMeters as number[]).reduce(
+		(sum, value) => sum + value,
+		0,
+	);
+	const allSeconds = (roadSeconds as number[]).reduce(
+		(sum, value) => sum + value,
+		0,
+	);
+	const fallbackMetersPerSecond =
+		allMeters > 0 && allSeconds > 0
+			? allMeters / allSeconds
+			: FALLBACK_METERS_PER_SECOND;
+	return legs.map((_, index) => {
+		const meters = roadMeters[index] as number;
+		const seconds = roadSeconds[index] as number;
+		const metersPerSecond =
+			meters > 0 && seconds > 0 ? meters / seconds : fallbackMetersPerSecond;
+		const toAndFromRoad = offRoad[index] + offRoad[index + 1];
+		return {
+			meters: meters + toAndFromRoad,
+			seconds: seconds + toAndFromRoad / metersPerSecond,
+		};
+	});
 }
 
 // The stretches' seconds with the leg's turns in them. An annotation's durations leave out the

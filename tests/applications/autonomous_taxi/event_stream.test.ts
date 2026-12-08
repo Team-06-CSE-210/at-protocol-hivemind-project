@@ -436,6 +436,26 @@ test("taxi moves go out together, each taxi at its latest position", async (t) =
 	assert.deepEqual((await snapshotOf(url)).taxis[0].position, BALBOA_PARK);
 });
 
+test("an event sent once the stream is closed is dropped, not written to a closed page", async (t) => {
+	const { stream, url } = await listening(t);
+	const leaving = new AbortController();
+	const response = await fetch(`${url}${CONFIG.eventsPath}`, {
+		signal: leaving.signal,
+		headers: cookie(THOMAS),
+	});
+	t.after(() => leaving.abort());
+	assert.equal(response.status, 200);
+
+	// The runner stops: the pages are closed, and the participants still report while they stop.
+	// A write to a closed page raises an error event no one handles, which ends the process
+	stream.close();
+	stream.send({ type: "taxiStatus", did: TAXI_ONE, status: "idle" });
+	stream.moveTaxi(TAXI_ONE, BALBOA_PARK);
+	stream.resendSnapshot();
+	// Past the next turns of the event loop, where such an error would be raised
+	await new Promise((resolve) => setTimeout(resolve, 20));
+});
+
 test("while the runner starts, a page sees how far it is, and the scene once it runs", async (t) => {
 	const { stream, url } = await listening(t);
 	stream.send({

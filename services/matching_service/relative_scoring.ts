@@ -3,10 +3,22 @@ import type {
 	ScoringCriterion,
 } from "../../core/protocol/interfaces/internal/types.js";
 
-// Weighted min-max scoring, shared by the ranking of one task (weighted_ranking.ts) and the
+// Weighted relative scoring, shared by the ranking of one task (weighted_ranking.ts) and the
 // matching of an assignment round (round_assignment.ts): the checks of criteria and candidates,
-// each criterion's range over a batch, and one candidate's score against those ranges
-// (_matching_service.md, Weighted min-max scoring).
+// each criterion's best value over a task's offers, and one candidate's score against those
+// (_matching_service.md, Weighted relative scoring; ADR-021).
+//
+// Each value counts in proportion to the best one: a price twice the cheapest earns half the
+// price's weight, whatever the other offers are. This is the linear scale transformation of simple
+// additive weighting (Hwang & Yoon 1981, Multiple Attribute Decision Making: r = x_min / x for a
+// cost, x / x_max for a benefit), with a baseline per criterion added to both sides where the
+// unit starts too close to zero to compare by ratio (a pickup in 30 s is not four times as good
+// as one in 2 min).
+//
+// It replaces min-max scaling, (value - min) / (max - min), which gave the best value all of a
+// criterion's weight and the worst none, however close they were: a fare a few cents lower
+// outweighed many minutes of waiting, and one far outlier flattened every difference among the
+// rest (ADR-021).
 // Used by: weighted_ranking.ts, round_assignment.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -43,10 +55,11 @@ export type CandidateValues = {
 	values: number[];
 };
 
-// The lowest and highest value of one feature over the batch
-export type FeatureRange = {
-	minimum: number;
-	maximum: number;
+// What one feature's values are compared against: the best value of the batch, and what is added
+// to every value first so that none is negative (0 unless the batch has a negative value)
+export type FeatureReference = {
+	best: number;
+	shift: number;
 };
 
 // Check the criteria and return their total weight, which scores are divided by
@@ -55,7 +68,8 @@ export function validateCriteria(criteria: ScoringCriterion[]): number {
 		throw new RankingInputError("At least one scoring criterion is required");
 	}
 
-	// Feature names must be unique, weights whole percentages, directions lower or higher
+	// Feature names must be unique, weights whole percentages, directions lower or higher,
+	// baselines whole and not negative
 	const features = new Set<string>();
 	let totalWeight = 0;
 	for (const criterion of criteria) {
@@ -81,6 +95,14 @@ export function validateCriteria(criteria: ScoringCriterion[]): number {
 		if (criterion.better !== "lower" && criterion.better !== "higher") {
 			throw new RankingInputError(
 				`Direction for ${criterion.feature} must be lower or higher`,
+			);
+		}
+		if (
+			criterion.baseline !== undefined &&
+			(!Number.isSafeInteger(criterion.baseline) || criterion.baseline < 0)
+		) {
+			throw new RankingInputError(
+				`Baseline for ${criterion.feature} must be a safe integer of 0 or more`,
 			);
 		}
 		totalWeight += criterion.weightPercent;
@@ -143,20 +165,24 @@ export function validateCandidates(
 	});
 }
 
-// The range of every criterion over the batch: ranges[i] belongs to criteria[i]. A loop, not
-// Math.min(...values): a round passes every task's candidates, more than a call takes arguments
-export function calculateRanges(
+// What every criterion's values are compared against over the batch: references[i] belongs to
+// criteria[i]. A loop, not Math.min(...values): a batch can hold more candidates than a call
+// takes arguments
+export function calculateReferences(
 	criteria: ScoringCriterion[],
 	candidates: CandidateValues[],
-): FeatureRange[] {
-	return criteria.map((_, index) => {
+): FeatureReference[] {
+	return criteria.map(({ better }, index) => {
 		let minimum = Number.POSITIVE_INFINITY;
 		let maximum = Number.NEGATIVE_INFINITY;
 		for (const { values } of candidates) {
 			minimum = Math.min(minimum, values[index]);
 			maximum = Math.max(maximum, values[index]);
 		}
-		return { minimum, maximum };
+		// Ratios need values of 0 or more. Features are counts of a unit (seconds, meters, cents),
+		// so a negative one is unusual; such a batch is moved up until its smallest value is 0
+		const shift = minimum < 0 ? -minimum : 0;
+		return { best: (better === "lower" ? minimum : maximum) + shift, shift };
 	});
 }
 
@@ -164,22 +190,23 @@ export function calculateRanges(
 export function calculateScore(
 	criteria: ScoringCriterion[],
 	values: number[],
-	ranges: FeatureRange[],
+	references: FeatureReference[],
 	totalWeight: number,
 ): number {
 	let weightedGoodness = 0;
-	for (const [index, { weightPercent, better }] of criteria.entries()) {
-		const value = values[index];
-		const { minimum, maximum } = ranges[index];
+	for (const [index, criterion] of criteria.entries()) {
+		const { weightPercent, better, baseline = 0 } = criterion;
+		const { best, shift } = references[index];
+		const value = values[index] + shift;
 
-		// Goodness from 0 (worst value of the batch) to 1 (best); all equal -> 1 for everyone
-		const span = maximum - minimum;
-		const goodness =
-			span === 0
-				? 1
-				: better === "lower"
-					? (maximum - value) / span
-					: (value - minimum) / span;
+		// Goodness from 1 (the best value of the batch) toward 0: the best value over this one
+		// where lower is better, this one over the best where higher is, each on top of the
+		// baseline. Nothing to divide by (every value 0, no baseline) -> all equal, 1 for everyone
+		const [numerator, denominator] =
+			better === "lower"
+				? [best + baseline, value + baseline]
+				: [value + baseline, best + baseline];
+		const goodness = denominator === 0 ? 1 : numerator / denominator;
 		weightedGoodness += weightPercent * goodness;
 	}
 	return Math.round((MAX_SCORE * weightedGoodness) / totalWeight);

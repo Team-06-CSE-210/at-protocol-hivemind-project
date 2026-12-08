@@ -25,9 +25,14 @@ const ROUTE_SPEED_METERS_PER_SECOND = 11;
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 // Answers like a route service of one's own: at once, along the straight line with a road point
-// every 40 m, at 11 m/s. Counts the requests
+// every 40 m, at 11 m/s. Counts the requests. Unmetered, the taxis treat it as one's own too and
+// price every offer along it at once (ADR-023); else they estimate first, as with a service that
+// limits its requests
 export class StandInRouter implements RoadRouter {
 	requests = 0;
+
+	// Keep whether the taxis may ask without rationing
+	constructor(readonly unmetered = false) {}
 
 	async route(stops: GeoPoint[]): Promise<RoadRoute[] | typeof NO_ROAD> {
 		this.requests++;

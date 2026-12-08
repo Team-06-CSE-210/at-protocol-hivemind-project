@@ -1,6 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import {
+	DatabaseSync,
+	type SQLInputValue,
+	type StatementSync,
+} from "node:sqlite";
 import { jsonToLex, lexToJson } from "@atproto/lexicon";
 import type { RecordChange } from "../../protocol/interfaces/internal/atproto_gateway.js";
 import type {
@@ -30,13 +34,23 @@ import { classifyPublicChange } from "./public_records.js";
 import { COORDINATOR_SCHEMA } from "./schema.js";
 
 // The coordinator's stores in a SQLite file (node:sqlite, built into Node.js 22.13 and later).
-// node:sqlite is synchronous; the methods stay async because the store interfaces are.
+// node:sqlite is synchronous; the methods stay async because the store interfaces are. Every
+// call runs on the coordinator's event loop, so each is kept short: statements are prepared once
+// (PreparedDatabase), and the tasks with work left are found through an index, not by reading every
+// task the coordinator ever ran (OPEN_TASKS).
 
 export interface SqliteCoordinatorStores extends CoordinatorStores {
 	close(): void;
 }
 
 const IN_MEMORY_DATABASE = ":memory:";
+
+// The tasks listOpen returns: not in an end phase, or with writes still owed. A record without
+// the published field (stored before it existed) has NULL there and counts as published. The
+// index and the query share this condition word for word, which is how SQLite knows the index
+// holds every row the query asks for (sqlite.org/partialindex.html). The phases are this
+// file's own constants, so they are written into the statement
+const OPEN_TASKS = `phase NOT IN (${[...END_PHASES].map((phase) => `'${phase}'`).join(", ")}) OR json_extract(task, '$.published') = 0`;
 
 export function openSqliteStores(
 	config: DataConfig,
@@ -48,18 +62,61 @@ export function openSqliteStores(
 		mkdirSync(dirname(databasePath), { recursive: true });
 	}
 	const database = new DatabaseSync(databasePath);
+	// A write-ahead log: a stored task waits for the disk once, not twice (sqlite.org/wal.html).
+	// Synced at every commit (FULL), so what is stored survives a power cut: an assignment is
+	// stored before it is published, and a restart that had lost it would take the task for one
+	// still collecting and its agent for free. The log lives next to the file (-wal, -shm) and is
+	// folded into it on close()
+	if (databasePath !== IN_MEMORY_DATABASE) {
+		database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
+	}
 	database.exec(COORDINATOR_SCHEMA);
+	// Built anew at every start, so it always matches OPEN_TASKS (one pass over the tasks)
+	database.exec(
+		`DROP INDEX IF EXISTS tasks_open; CREATE INDEX tasks_open ON tasks (task_id) WHERE ${OPEN_TASKS};`,
+	);
 
-	// 2. One store per interface, all on the same connection
+	// 2. One store per interface, all on the same connection and its prepared statements
+	const prepared = new PreparedDatabase(database);
 	return {
-		participants: new SqliteParticipantStore(database),
-		feedMembers: new SqliteFeedMemberStore(database),
-		tasks: new SqliteTaskStore(database),
-		publicIndex: new SqlitePublicRecordIndex(database, coordinator),
-		revisions: new SqliteRevisionStore(database),
-		billing: new SqliteBillingStore(database),
+		participants: new SqliteParticipantStore(prepared),
+		feedMembers: new SqliteFeedMemberStore(prepared),
+		tasks: new SqliteTaskStore(prepared),
+		publicIndex: new SqlitePublicRecordIndex(prepared, coordinator),
+		revisions: new SqliteRevisionStore(prepared),
+		billing: new SqliteBillingStore(prepared),
 		close: () => database.close(),
 	};
+}
+
+// The connection with its statements, each prepared the first time it is used and kept: the
+// stores run the same few statements for every offer and every access check, and preparing one
+// (parsing and planning it) costs more than running it
+class PreparedDatabase {
+	private readonly prepared = new Map<string, StatementSync>();
+
+	constructor(private readonly database: DatabaseSync) {}
+
+	prepare(sql: string): StatementSync {
+		let statement = this.prepared.get(sql);
+		if (statement === undefined) {
+			statement = this.database.prepare(sql);
+			this.prepared.set(sql, statement);
+		}
+		return statement;
+	}
+
+	// Runs `steps` as one transaction, so a task and its record links never disagree
+	inTransaction(steps: () => void): void {
+		this.database.exec("BEGIN");
+		try {
+			steps();
+			this.database.exec("COMMIT");
+		} catch (error) {
+			this.database.exec("ROLLBACK");
+			throw error;
+		}
+	}
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -78,24 +135,12 @@ function fromJsonText<Value>(text: SQLInputValue): Value {
 	return jsonToLex(JSON.parse(String(text))) as Value;
 }
 
-// Runs `steps` as one transaction, so a task and its record links never disagree
-function inTransaction(database: DatabaseSync, steps: () => void): void {
-	database.exec("BEGIN");
-	try {
-		steps();
-		database.exec("COMMIT");
-	} catch (error) {
-		database.exec("ROLLBACK");
-		throw error;
-	}
-}
-
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Participants and allowlists
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 class SqliteParticipantStore implements ParticipantStore {
-	constructor(private readonly database: DatabaseSync) {}
+	constructor(private readonly database: PreparedDatabase) {}
 
 	async get(subject: Did): Promise<Registration | undefined> {
 		const row = this.database
@@ -128,7 +173,7 @@ class SqliteParticipantStore implements ParticipantStore {
 }
 
 class SqliteFeedMemberStore implements FeedMemberStore {
-	constructor(private readonly database: DatabaseSync) {}
+	constructor(private readonly database: PreparedDatabase) {}
 
 	// Only allowed entries are kept; removing one deletes its row
 	async set({ feed, subject, allowed }: FeedMember): Promise<void> {
@@ -164,7 +209,7 @@ class SqliteFeedMemberStore implements FeedMemberStore {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 class SqliteTaskStore implements TaskStore {
-	constructor(private readonly database: DatabaseSync) {}
+	constructor(private readonly database: PreparedDatabase) {}
 
 	async get(taskId: TaskId): Promise<TaskRecord | undefined> {
 		const row = this.database
@@ -189,7 +234,7 @@ class SqliteTaskStore implements TaskStore {
 
 	async put(task: TaskRecord): Promise<void> {
 		const { taskId, requester, requestRkey, request, offers, state } = task;
-		inTransaction(this.database, () => {
+		this.database.inTransaction(() => {
 			// 1. The task itself; its phase is kept apart to find open tasks
 			this.database
 				.prepare(
@@ -212,18 +257,12 @@ class SqliteTaskStore implements TaskStore {
 		});
 	}
 
-	// Not in an end phase, or with writes still owed. A record without the published field (stored
-	// before it existed) has NULL there and counts as published.
+	// Not in an end phase, or with writes still owed: found through the tasks_open index, so it
+	// costs as much as there are open tasks, however many have ended (OPEN_TASKS)
 	async listOpen(): Promise<TaskRecord[]> {
-		const endPhases = [...END_PHASES];
 		const rows = this.database
-			.prepare(
-				`SELECT task FROM tasks
-				WHERE phase NOT IN (${endPhases.map(() => "?").join(", ")})
-					OR json_extract(task, '$.published') = 0
-				ORDER BY task_id`,
-			)
-			.all(...endPhases) as Row[];
+			.prepare(`SELECT task FROM tasks WHERE ${OPEN_TASKS} ORDER BY task_id`)
+			.all() as Row[];
 		return rows.map((row) => fromJsonText<TaskRecord>(row.task));
 	}
 }
@@ -234,7 +273,7 @@ class SqliteTaskStore implements TaskStore {
 
 class SqlitePublicRecordIndex implements PublicRecordIndex {
 	constructor(
-		private readonly database: DatabaseSync,
+		private readonly database: PreparedDatabase,
 		private readonly coordinator: Did,
 	) {}
 
@@ -242,7 +281,7 @@ class SqlitePublicRecordIndex implements PublicRecordIndex {
 		const update = classifyPublicChange(change, this.coordinator);
 		if (update.kind === "profile") {
 			const { agent, profile } = update;
-			inTransaction(this.database, () => this.replaceProfile(agent, profile));
+			this.database.inTransaction(() => this.replaceProfile(agent, profile));
 		}
 		if (update.kind === "feed") {
 			const { uri, owner, declaration } = update;
@@ -321,7 +360,7 @@ function toIndexedFeed(row: Row): IndexedFeed {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 class SqliteRevisionStore implements RevisionStore {
-	constructor(private readonly database: DatabaseSync) {}
+	constructor(private readonly database: PreparedDatabase) {}
 
 	async get(space: SpaceRef, writer: Did): Promise<string | undefined> {
 		const row = this.database
@@ -343,7 +382,7 @@ class SqliteRevisionStore implements RevisionStore {
 }
 
 class SqliteBillingStore implements BillingStore {
-	constructor(private readonly database: DatabaseSync) {}
+	constructor(private readonly database: PreparedDatabase) {}
 
 	async recordAssignment(
 		taskId: TaskId,

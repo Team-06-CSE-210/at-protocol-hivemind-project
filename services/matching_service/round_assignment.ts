@@ -4,13 +4,13 @@ import type {
 	ScoringCriterion,
 } from "../../core/protocol/interfaces/internal/types.js";
 import {
-	calculateRanges,
+	calculateReferences,
 	calculateScore,
 	MAX_SCORE,
 	RankingInputError,
 	validateCandidates,
 	validateCriteria,
-} from "./min_max_scoring.js";
+} from "./relative_scoring.js";
 
 // The matching of an assignment round (ADR-012, MatchingEngine.assignRound): which offer each of
 // the round's tasks gets, each agent at most once. First as many tasks as possible get an offer;
@@ -18,9 +18,10 @@ import {
 // offers of agents not asked for precise ones); among those, the one whose offers score best
 // together.
 //
-// Scores are those of one task's ranking (min_max_scoring.ts), except that each criterion's range
-// spans the whole round, so offers of different tasks compare: a pickup in 2 minutes counts the
-// same in every task.
+// Scores are those of one task's ranking (relative_scoring.ts): each offer against the best
+// offer of its own task. The round takes the plan whose scores add up highest, so an agent goes
+// where it is the better offer by the wider margin, and a task whose offers are all far away
+// still gets its nearest (ADR-021).
 //
 // Solved exactly as an assignment problem: tasks are rows, agents and one way out per task are
 // columns, the cost of a pair is 1 - score / 1000, plus a fixed cost for a fallback offer. Each
@@ -77,15 +78,11 @@ export function assignRoundTasks(
 		}));
 		return { task, values: validateCandidates(criteria, candidates) };
 	});
-	const everyCandidate = checked.flatMap(({ values }) => values);
-	if (everyCandidate.length === 0) {
+	if (checked.every(({ values }) => values.length === 0)) {
 		return [];
 	}
 
-	// 2. Each criterion's range over the whole round
-	const ranges = calculateRanges(criteria, everyCandidate);
-
-	// 3. Columns: every agent of the round, then one way out per task. The score costs of a plan
+	// 2. Columns: every agent of the round, then one way out per task. The score costs of a plan
 	//    add up to less than one per task (each at most about 1). A fallback offer costs more than
 	//    that on top, so among plans that serve as many tasks the fewest fallbacks win. Leaving a
 	//    task without an offer costs more than all offers of any plan together, fallbacks
@@ -108,11 +105,13 @@ export function assignRoundTasks(
 		for (let column = agentColumns.size; column < columnCount; column++) {
 			row[column] = unservedCost;
 		}
+		// Each offer against the best of its own task, as the task's ranking scores it
+		const references = calculateReferences(criteria, values);
 		for (const [index, candidate] of values.entries()) {
 			const score = calculateScore(
 				criteria,
 				candidate.values,
-				ranges,
+				references,
 				totalWeight,
 			);
 			const { agent, fallback } = task.candidates[index];
@@ -126,7 +125,7 @@ export function assignRoundTasks(
 		return row;
 	});
 
-	// 4. The cheapest plan, and the offer each served task gets in it
+	// 3. The cheapest plan, and the offer each served task gets in it
 	const columnOfRow = cheapestAssignment(costs, columnCount);
 	return checked.flatMap(({ task }, row) => {
 		const column = columnOfRow[row];

@@ -199,6 +199,18 @@ test("fares fall to each zone's in turn as rides grow longer: downtown, central,
 	assert.equal(cheapestAt(3), "downtown");
 	assert.equal(cheapestAt(8), "central-san-diego");
 	assert.equal(cheapestAt(20), "san-diego-county");
+	// The tiers cross at 5 km and at 12 km
+	assert.equal(fareAt("downtown", 5), fareAt("central-san-diego", 5));
+	assert.equal(fareAt("central-san-diego", 12), fareAt("san-diego-county", 12));
+	// Away from the crossings a zone's own taxis are cheaper by enough to outweigh a taxi of
+	// another zone a few minutes nearer (the price is 40 % of a ride's rank): at least a quarter
+	// on a short ride, a tenth on a middling one, a sixth on a long one
+	const cheaperBy = (zone: string, other: string, kilometers: number) =>
+		1 - fareAt(zone, kilometers) / fareAt(other, kilometers);
+	assert.ok(cheaperBy("downtown", "central-san-diego", 2) >= 0.25);
+	assert.ok(cheaperBy("central-san-diego", "downtown", 8.5) >= 0.1);
+	assert.ok(cheaperBy("central-san-diego", "san-diego-county", 8.5) >= 0.1);
+	assert.ok(cheaperBy("san-diego-county", "central-san-diego", 25) >= 1 / 6);
 
 	// Each configured vehicle carries the fares of the zone it serves (its colour's), as the added
 	// ones do; the campus shuttles are free

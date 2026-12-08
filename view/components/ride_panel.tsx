@@ -86,6 +86,18 @@ const PHASE: Record<TaskPhase, { label: string; mark: string }> = {
 
 const SECONDS_PER_MINUTE = 60;
 
+// Why a task shows no zone it was sent to. Only noCoverage means that no feed matched: a task
+// whose zones had no free taxi is sent to no one either, and ends in noOffers
+function notRoutedNote(phase: TaskPhase | undefined): string {
+	if (phase === "noCoverage") {
+		return "No feed matched this request.";
+	}
+	if (phase === "noOffers") {
+		return "No taxi was asked: none was free in the zones that cover this request.";
+	}
+	return "No call for offers yet.";
+}
+
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Tab
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -769,7 +781,7 @@ function CoordinatorView({
 
 			<h3 className="subheading">Routed to</h3>
 			{zones.length === 0 ? (
-				<p className="empty-note">No feed matched this request.</p>
+				<p className="empty-note">{notRoutedNote(task.phase)}</p>
 			) : (
 				<ul className="feed-chips">
 					{zones.map((zone) => (

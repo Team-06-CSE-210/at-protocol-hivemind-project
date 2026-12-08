@@ -179,6 +179,75 @@ export function runStoresContract(
 				assert.deepEqual(await tasks.listOpen(), []);
 			}));
 
+		test("listOpen finds the open tasks among many ended ones, and each stays found by its records", () =>
+			withStores(async ({ tasks }) => {
+				// 60 tasks, each with its own request and offer record; every third stays open
+				const ids = Array.from({ length: 60 }, (_, index) =>
+					taskIdFor(`many${String(index).padStart(2, "0")}`),
+				);
+				for (const [index, id] of ids.entries()) {
+					const stored = task();
+					await tasks.put({
+						...stored,
+						taskId: id,
+						requestRkey: `r-${index}`,
+						request: rideRequest(id),
+						offers: [
+							{
+								agent: TAXI_ONE,
+								rkey: `o-${index}`,
+								offer: rideOffer(id, 240),
+							},
+						],
+						state: {
+							...stored.state,
+							phase: index % 3 === 0 ? "collecting" : "completed",
+						},
+					});
+				}
+				const open = ids.filter((_, index) => index % 3 === 0);
+				assert.deepEqual(
+					(await tasks.listOpen()).map(({ taskId: id }) => id).sort(),
+					[...open].sort(),
+				);
+
+				// One of them ends, and its offer is withdrawn: no longer open, no longer found by it
+				const ended = await tasks.get(open[0]);
+				assert.ok(ended);
+				await tasks.put({
+					...ended,
+					offers: [],
+					state: { ...ended.state, phase: "cancelled" },
+				});
+				assert.deepEqual(
+					(await tasks.listOpen()).map(({ taskId: id }) => id).sort(),
+					open.slice(1).sort(),
+				);
+				assert.equal(
+					await tasks.findByRecord(
+						TAXI_ONE,
+						"com.hivemind-network.agent.offer",
+						"o-0",
+					),
+					undefined,
+				);
+				assert.equal(
+					(await tasks.findByRecord(RIDER, rideRequest(open[0]).$type, "r-0"))
+						?.taskId,
+					open[0],
+				);
+				assert.equal(
+					(
+						await tasks.findByRecord(
+							TAXI_ONE,
+							"com.hivemind-network.agent.offer",
+							"o-3",
+						)
+					)?.taskId,
+					open[1],
+				);
+			}));
+
 		test("an ended task stored without the published field counts as published", () =>
 			withStores(async ({ tasks }) => {
 				const { published: _published, ...older } = task();

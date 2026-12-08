@@ -388,8 +388,9 @@ export class RequesterTask implements TaskHandle {
 		}
 		// The assigned agent reports completed or failed; wait until that report has arrived. A
 		// failure the coordinator decided has no report to wait for: it says so in failureReason
-		// (agentDidNotStart, ADR-010; offersNotRankable, before any assignment). A failure without a
-		// reason, from a coordinator that does not write one, waits as one the agent reported.
+		// (agentDidNotStart, ADR-010; agentAbandoned, ADR-024; offersNotRankable, before any
+		// assignment). A failure without a reason, from a coordinator that does not write one,
+		// waits as one the agent reported.
 		const reportedByAgent =
 			state.phase === "completed" ||
 			(state.phase === "failed" &&

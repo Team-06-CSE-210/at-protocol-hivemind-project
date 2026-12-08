@@ -54,6 +54,7 @@ import {
 	type DemoFeed,
 	type DemoNetwork,
 	type DemoScenario,
+	parksWhenShared,
 	startDemoNetwork,
 } from "./demo_network.js";
 import { type CommandHandler, EventStream } from "./event_stream.js";
@@ -378,16 +379,12 @@ async function main(): Promise<void> {
 					...(routing.accessToken === undefined
 						? {}
 						: { accessToken: routing.accessToken }),
-					onError: (error) =>
-						console.error(
-							"Route service (taxis drive in straight lines):",
-							error,
-						),
+					onError: routeErrorReporter(),
 				});
 	console.log(
 		routing === undefined
 			? "Routes: none, taxis drive in straight lines"
-			: `Routes: ${routing.service.name}`,
+			: `Routes: ${routing.service.name}${routing.service.baseUrlVariable === undefined ? "" : ` at ${routing.service.baseUrl}`}`,
 	);
 
 	// 0. With the page: the stream listens while the runner starts. People sign in once the demo
@@ -978,9 +975,11 @@ async function main(): Promise<void> {
 
 	// Who is present: every change goes to the pages at once. Once it has settled
 	// (presenceSettleMs), sharedFrom people or more share the demo: the crowd stops asking (its
-	// riders finish their rides), the free taxis park in their zones, the time scale goes to
+	// riders finish their rides), the free taxis park in their zones (with a route service of
+	// the deployment's own they keep cruising, parksWhenShared), the time scale goes to
 	// sharedTimeScale at the next round, and the settings everyone shares are locked. Fewer, and
 	// the crowd asks again, the taxis cruise, and the settings open
+	const taxisPark = parksWhenShared(router);
 	let settling: ReturnType<typeof setTimeout> | undefined;
 	const sendPresence = () => {
 		const people = sessions.present;
@@ -999,21 +998,26 @@ async function main(): Promise<void> {
 			shared = nowShared;
 			console.log(
 				shared
-					? `${sessions.present} people present: no crowd, taxis park, ${sharedSpeed}x, settings locked`
+					? `${sessions.present} people present: no crowd, taxis ${taxisPark ? "park" : "keep cruising"}, ${sharedSpeed}x, settings locked`
 					: `${sessions.present} present: the crowd asks again, taxis cruise, settings open`,
 			);
 			if (shared) {
 				crowd?.stopAsking();
-				for (const { behavior } of world.taxis) {
-					behavior.park();
+				if (taxisPark) {
+					for (const { behavior } of world.taxis) {
+						behavior.park();
+					}
 				}
 				if (stream.timeScale !== sharedSpeed) {
 					changeTimeScale(context, sharedSpeed);
 				}
 			} else {
 				crowd?.start();
-				for (const { behavior } of world.taxis) {
-					behavior.startCruising();
+				// Taxis that kept cruising are on their rounds already
+				if (taxisPark) {
+					for (const { behavior } of world.taxis) {
+						behavior.startCruising();
+					}
 				}
 			}
 		}
@@ -1155,6 +1159,27 @@ async function connect(
 		config,
 		hooks,
 	);
+}
+
+// Reports the route service's failures: the first at once, then at most one line every
+// ROUTE_ERROR_REPORT_MS with how many there were since. A service of one's own is asked for every
+// offer, so one that is down would otherwise fill the log with a line per offer
+const ROUTE_ERROR_REPORT_MS = 10_000;
+function routeErrorReporter(): (error: unknown) => void {
+	let reportedAt = Number.NEGATIVE_INFINITY;
+	let unreported = 0;
+	return (error) => {
+		unreported++;
+		if (Date.now() - reportedAt < ROUTE_ERROR_REPORT_MS) {
+			return;
+		}
+		console.error(
+			`Route service (taxis drive in straight lines; ${unreported} failed):`,
+			error,
+		);
+		reportedAt = Date.now();
+		unreported = 0;
+	};
 }
 
 // The value after a command-line flag, if the flag is there

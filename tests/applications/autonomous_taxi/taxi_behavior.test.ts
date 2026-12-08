@@ -402,6 +402,96 @@ describe("taxi behavior: answering dispatches", () => {
 		assert.equal(signal?.aborted, true);
 	});
 
+	test("with a route service of its own, prices its first offer along the roads at once", async () => {
+		const estimated: GeoPoint[][] = [];
+		let routed = false;
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					unmetered: true,
+					// An offer needs the legs' totals only, never the way
+					route: async () => {
+						routed = true;
+						return undefined;
+					},
+					estimate: async (stops) => {
+						estimated.push(stops);
+						return stops.slice(1).map(() => ({
+							meters: CORNER_ROUTE_METERS,
+							seconds: CORNER_ROUTE_SECONDS,
+						}));
+					},
+				},
+			}),
+		);
+		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+		const dispatch = dispatchFor(request);
+		const answer = await taxi.onDispatch(dispatch);
+
+		assert.equal(answer.decision, "accept");
+		if (answer.decision !== "accept") {
+			return;
+		}
+		// Precise, so the coordinator has nothing to ask again (ADR-013)
+		assert.equal(answer.precision, undefined);
+		assert.equal(routed, false);
+		const shown = dispatch.payload as unknown as ReturnType<typeof rideRequest>;
+		assert.deepEqual(estimated, [
+			[downtownTaxi.start, shown.pickup, shown.dropoff],
+		]);
+		const offer = rideTaskType.parseOffer(
+			answer.payload,
+			rideTaskType.parseRequest(request as unknown as TypedObject),
+		);
+		assert.equal(offer.pickupEtaSeconds, CORNER_ROUTE_SECONDS);
+		assert.equal(offer.tripDurationSeconds, CORNER_ROUTE_SECONDS);
+		assert.equal(offer.tripDistanceMeters, CORNER_ROUTE_METERS);
+	});
+
+	test("with a route service of its own that does not answer, offers the quick estimate", async () => {
+		const own = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					unmetered: true,
+					route: async () => undefined,
+					estimate: async () => undefined,
+				},
+			}),
+		);
+		const metered = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({ router: { route: async () => undefined } }),
+		);
+		const dispatch = dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK));
+
+		// The same quick offer as with a metered service, so the coordinator may still ask for a
+		// precise one once the service is back
+		const answer = await own.onDispatch(dispatch);
+		assert.equal(answer.decision === "accept" && answer.precision, "quick");
+		assert.deepEqual(answer, await metered.onDispatch(dispatch));
+	});
+
+	test("with a route service of its own, declines a ride no road leads to", async () => {
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					unmetered: true,
+					route: async () => NO_ROAD,
+					estimate: async () => NO_ROAD,
+				},
+			}),
+		);
+		expectDecline(
+			await taxi.onDispatch(
+				dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
+			),
+			"outOfArea",
+		);
+	});
+
 	test("declines while busy with a ride", async () => {
 		// Hold the taxi on its first tick until the test lets it go
 		let release = () => {};

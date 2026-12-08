@@ -109,6 +109,9 @@ interface RunningTask {
 	// When this process began to follow the task space: its first sync has delivered every
 	// record written before, progress included (ADR-010)
 	followedAt?: number;
+	// Since when the assigned agent, after it had started, says it is available again: it may
+	// have dropped the task (ADR-024). Cleared by its next progress or busy status
+	availableSince?: number;
 }
 
 // A task whose writes failed: how often so far, and the timer of the next attempt
@@ -186,6 +189,10 @@ export class TaskRunner {
 	// Both in memory: the offer intake replays the statuses, and the count starts again at start()
 	private readonly statuses: AgentStatusIndex;
 	private candidateMonitor: LoadMonitor;
+	// The collecting tasks that still wait for the refinement decision, with their task type: the
+	// demand the load monitor shares its budget between (ADR-013). Kept as tasks are stored
+	// (commit, refineIfNeeded) and rebuilt at start, so sizing a shortlist reads no store
+	private readonly awaitingRefinement = new Map<TaskId, Nsid>();
 	private stopped = false;
 
 	// The timings in use: the configured ones, the network timings scaled (setTimingScale)
@@ -224,6 +231,7 @@ export class TaskRunner {
 			if (phase === "assigned" && assignedAgent !== undefined) {
 				this.activeTaskOfAgent.set(assignedAgent, task.taskId);
 			}
+			this.noteRefinementDecision(task);
 		}
 		this.loadMonitor = this.newLoadMonitor(openTasks);
 		this.candidateMonitor = new LoadMonitor(this.dependencies.clock);
@@ -276,6 +284,7 @@ export class TaskRunner {
 		this.latestOfferArrival.clear();
 		// start() rebuilds them from the stored tasks
 		this.activeTaskOfAgent.clear();
+		this.awaitingRefinement.clear();
 		await Promise.allSettled([...this.queues.values()]);
 	}
 
@@ -329,9 +338,12 @@ export class TaskRunner {
 	}
 
 	async handleOfferChange(change: RecordChange): Promise<void> {
-		// An agent's status: kept for the pre-filter, nothing else to do (ADR-017)
+		// An agent's status: kept for the pre-filter (ADR-017), and looked at for the task the
+		// agent holds (ADR-024)
 		if (!this.stopped && change.collection === STATUS_COLLECTION) {
-			this.statuses.apply(change);
+			if (this.statuses.apply(change)) {
+				this.noteStatusOfAssigned(change.author);
+			}
 			return;
 		}
 		if (this.stopped || change.collection !== OFFER_COLLECTION) {
@@ -851,7 +863,7 @@ export class TaskRunner {
 		//    allows. The shortlist is sized and reserved in one step, so a task of the same type
 		//    that sizes its own while this one checks eligibility sees the budget spent; what is
 		//    not used goes back. A dispatch names at most MAX_REFINE_AGENTS
-		const waiting = await this.tasksAwaitingRefinement(module.taskType);
+		const waiting = this.tasksAwaitingRefinement(module.taskType);
 		const size = Math.min(
 			MAX_REFINE_AGENTS,
 			this.loadMonitor.shortlistSize(module.taskType, profile, waiting),
@@ -888,6 +900,7 @@ export class TaskRunner {
 		};
 		if (agents.length === 0) {
 			await stores.tasks.put(task);
+			this.noteRefinementDecision(task);
 			return false;
 		}
 		await this.commit(task);
@@ -927,14 +940,26 @@ export class TaskRunner {
 
 	// Tasks of the task type that collect and wait for the refinement decision: the demand the
 	// load monitor shares its budget between
-	private async tasksAwaitingRefinement(taskType: Nsid): Promise<number> {
-		const open = await this.dependencies.stores.tasks.listOpen();
-		return open.filter(
-			(task) =>
-				task.state.phase === "collecting" &&
-				task.refinement === undefined &&
-				taskTypeOf(task.request.payload) === taskType,
-		).length;
+	private tasksAwaitingRefinement(taskType: Nsid): number {
+		let waiting = 0;
+		for (const waitingType of this.awaitingRefinement.values()) {
+			if (waitingType === taskType) {
+				waiting++;
+			}
+		}
+		return waiting;
+	}
+
+	// A task was stored: it waits for the refinement decision while it collects without one
+	private noteRefinementDecision(task: TaskRecord): void {
+		if (task.state.phase === "collecting" && task.refinement === undefined) {
+			this.awaitingRefinement.set(
+				task.taskId,
+				taskTypeOf(task.request.payload),
+			);
+		} else {
+			this.awaitingRefinement.delete(task.taskId);
+		}
 	}
 
 	// Every agent still to answer has: the agents asked for precise offers while they are asked,
@@ -998,20 +1023,24 @@ export class TaskRunner {
 	}
 
 	// The next round at the next multiple of assignmentIntervalMs since 1970, so whoever knows the
-	// interval knows when rounds run. Rounds never overlap: they share one queue
-	private scheduleRound(): void {
+	// interval knows when rounds run. Rounds never overlap: they share one queue. after: the time
+	// of the round that just ran; the next one comes later than that even if its timer fired a
+	// moment early, or the same round would run twice and widen every search by two batches
+	private scheduleRound(after?: Date): void {
 		if (this.stopped || !this.roundsRun()) {
 			return;
 		}
 		const { clock } = this.dependencies;
-		this.cancelRound = clock.setTimer(
-			nextRoundAt(clock.now(), this.config.assignmentIntervalMs),
-			() => {
-				this.cancelRound = undefined;
-				this.scheduleRound();
-				this.enqueue(ROUND_QUEUE, () => this.runRound()).catch(this.onError);
-			},
+		const now = clock.now();
+		const at = nextRoundAt(
+			after !== undefined && after > now ? after : now,
+			this.config.assignmentIntervalMs,
 		);
+		this.cancelRound = clock.setTimer(at, () => {
+			this.cancelRound = undefined;
+			this.scheduleRound(at);
+			this.enqueue(ROUND_QUEUE, () => this.runRound()).catch(this.onError);
+		});
 	}
 
 	// One round: every task whose collection has ended is assigned at once. Auto mode first, all
@@ -1484,6 +1513,54 @@ export class TaskRunner {
 		}
 	}
 
+	// The assigned agent had started, then said it is available again, and reported neither
+	// progress nor busy within the abandon window: it no longer carries the task out (it was
+	// restarted and knows nothing of it, say). The task fails and the agent is free again
+	// (ADR-024). Checked again here: the agent may have gone on meanwhile
+	private async failAbandoned(taskId: TaskId): Promise<void> {
+		const task = await this.dependencies.stores.tasks.get(taskId);
+		const agent = task?.state.assignedAgent;
+		if (
+			task?.state.phase === "assigned" &&
+			task.agentStartedAt !== undefined &&
+			agent !== undefined &&
+			this.running.get(taskId)?.availableSince !== undefined &&
+			this.statuses.isAvailable(agent)
+		) {
+			await this.finish(task, "failed", "agentAbandoned");
+		}
+	}
+
+	// A status arrived from an agent that holds a task. While it carries the task out an agent
+	// reports busy (the SDK does, whatever its behavior says), so one that had started and now
+	// says it is available has dropped the task, or its status is on its way past its progress:
+	// the abandon window tells which. Busy again: the window is off
+	private noteStatusOfAssigned(agent: Did): void {
+		const taskId = this.activeTaskOfAgent.get(agent);
+		if (taskId === undefined) {
+			return;
+		}
+		this.enqueue(taskId, async () => {
+			const task = await this.dependencies.stores.tasks.get(taskId);
+			if (
+				task?.state.phase !== "assigned" ||
+				task.state.assignedAgent !== agent ||
+				task.agentStartedAt === undefined
+			) {
+				return;
+			}
+			const runningTask = this.runningTask(taskId);
+			const available = this.statuses.isAvailable(agent);
+			if (available === (runningTask.availableSince !== undefined)) {
+				return;
+			}
+			runningTask.availableSince = available
+				? this.dependencies.clock.now().getTime()
+				: undefined;
+			this.armTimer(task);
+		}).catch(this.onError);
+	}
+
 	private async expire(taskId: TaskId): Promise<void> {
 		const task = await this.dependencies.stores.tasks.get(taskId);
 		if (task?.state.phase === "awaitingSelection") {
@@ -1568,6 +1645,12 @@ export class TaskRunner {
 					this.onError(error);
 				}
 			}
+			// Progress after the agent said it is available: it carries the task out after all
+			const runningTask = this.running.get(task.taskId);
+			if (runningTask?.availableSince !== undefined) {
+				runningTask.availableSince = undefined;
+				this.cancelTimer(task.taskId);
+			}
 			const { status } = parsed.value;
 			if (status === "completed") {
 				await this.finish(task, "completed");
@@ -1608,6 +1691,7 @@ export class TaskRunner {
 	private async commit(task: TaskRecord): Promise<void> {
 		task.published = false;
 		await this.dependencies.stores.tasks.put(task);
+		this.noteRefinementDecision(task);
 		if (isEndPhase(task.state.phase)) {
 			this.release(task.taskId);
 			this.freeAgent(task.state.assignedAgent, task.taskId);
@@ -1789,7 +1873,8 @@ export class TaskRunner {
 		// The progress of the first sync is queued for this task now: an unstarted agent's start
 		// window can count from here
 		runningTask.followedAt = this.dependencies.clock.now().getTime();
-		if (task.state.phase === "assigned" && task.agentStartedAt === undefined) {
+		// Also the window of an agent that said meanwhile it is available again (ADR-024)
+		if (task.state.phase === "assigned") {
 			this.armTimer(task);
 		}
 	}
@@ -1843,6 +1928,23 @@ export class TaskRunner {
 			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
 				new Date(startDeadline),
 				() => this.runDeadline(taskId, () => this.failUnstarted(taskId)),
+			);
+		}
+		// An agent that had started and now says it is available again (ADR-024): its window to
+		// report progress or busy, counted like the start window. Its progress written while this
+		// process did not follow the task space is queued ahead of the deadline
+		const availableSince = this.running.get(taskId)?.availableSince;
+		if (
+			phase === "assigned" &&
+			task.agentStartedAt !== undefined &&
+			availableSince !== undefined &&
+			followedAt !== undefined
+		) {
+			const abandonDeadline =
+				Math.max(availableSince, followedAt) + this.config.abandonWindowMs;
+			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
+				new Date(abandonDeadline),
+				() => this.runDeadline(taskId, () => this.failAbandoned(taskId)),
 			);
 		}
 	}
@@ -2065,7 +2167,11 @@ function rankedOffers(collected: RankedCollection): StoredOffer[] {
 
 // A task state without options or deadlines; callers add what the phase needs
 // Why the coordinator ended a task as failed (taskState.failureReason)
-type FailureReason = "agentReported" | "agentDidNotStart" | "offersNotRankable";
+type FailureReason =
+	| "agentReported"
+	| "agentDidNotStart"
+	| "agentAbandoned"
+	| "offersNotRankable";
 
 function taskState(phase: TaskPhase, at: Date): TaskState {
 	return {

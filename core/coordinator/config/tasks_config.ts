@@ -13,6 +13,10 @@ export interface TasksConfig {
 	// Time the assigned agent has to report its first progress; without one the task fails and
 	// the agent is free again (ADR-010). Counted from the assignment, and again from a restart
 	readonly startWindowMs: number;
+	// Time an assigned agent that reports itself available again (agent.status) has to report
+	// progress or busy; without either it has dropped the task (a restart, say): the task fails
+	// and the agent is free again (ADR-024)
+	readonly abandonWindowMs: number;
 	// Assignment rounds (ADR-012): every assignmentIntervalMs, at the multiples of it since 1970,
 	// the coordinator assigns every task whose collection has ended at once, so the best agents
 	// are spread over the waiting tasks instead of going to whichever task closes first. A task
@@ -57,6 +61,7 @@ export const DEFAULT_TASKS_CONFIG: TasksConfig = {
 	maxAnswerWindowMs: 600_000,
 	selectionWindowMs: 60_000,
 	startWindowMs: 60_000,
+	abandonWindowMs: 60_000,
 	assignmentIntervalMs: 10_000,
 	minAnswerWindowRounds: 1.5,
 	candidatesPerTask: 20,
