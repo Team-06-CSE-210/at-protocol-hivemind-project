@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import type { Did } from "../../../core/protocol/interfaces/internal/types.js";
+import type { TaskHandle } from "../../../core/protocol/interfaces/internal/client_lib.js";
+import type {
+	Did,
+	TaskId,
+	TaskState,
+} from "../../../core/protocol/interfaces/internal/types.js";
 import {
 	DEFAULT_DEMO_CONFIG,
 	type DemoConfig,
@@ -268,6 +273,122 @@ test("a check the route service did not answer is not kept", async () => {
 	await app.roadsideOf(places);
 
 	assert.equal(asked, 2);
+});
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// The task handle
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// A requester whose request is written when the test says so, and a handle that notes what the
+// app does with it; the test sets the task's states
+function handOver() {
+	const noted: string[] = [];
+	const states: Array<(state: TaskState) => void> = [];
+	const handle: TaskHandle = {
+		taskId: "task-1" as TaskId,
+		ready: Promise.resolve(),
+		onState: (listener) => {
+			states.push(listener);
+			return () => {};
+		},
+		onAssignment: () => () => {},
+		onProgress: () => () => {},
+		select: async () => {},
+		cancel: async () => {
+			noted.push("cancelled");
+		},
+		close: () => {
+			noted.push("closed");
+		},
+	};
+	let write: ((task: TaskHandle) => void) | undefined;
+	const client = {
+		request: () => {
+			noted.push("writing");
+			return new Promise<TaskHandle>((resolve) => {
+				write = resolve;
+			});
+		},
+	} as unknown as HivemindRequester;
+	const rides: Ride[] = [];
+	const app = new RiderApp(client, DEFAULT_DEMO_CONFIG, undefined, {
+		onRide: (ride) => rides.push(ride),
+		onRequesting: () => {},
+		onRefused: (reason) => assert.fail(reason),
+	});
+	const request = () =>
+		app.request({
+			pickup: LITTLE_ITALY,
+			dropoff: BALBOA_PARK,
+			passengers: 1,
+			selectionMode: "auto",
+			autoSelect: false,
+		});
+	// Once the app is writing the request
+	const writing = async () => {
+		while (write === undefined) {
+			await new Promise((resolve) => setImmediate(resolve));
+		}
+	};
+	const written = async () => {
+		await writing();
+		write?.(handle);
+	};
+	const setState = (state: Partial<TaskState>) => {
+		for (const listener of states) {
+			listener(state as TaskState);
+		}
+	};
+	return { app, noted, rides, request, writing, written, setState };
+}
+
+test("a ride cancelled after its assignment is followed no further once it is over", async () => {
+	const { noted, request, written, setState } = handOver();
+	const requested = request();
+	await written();
+	const started = await requested;
+	assert.ok(started !== undefined);
+
+	// The rider got out on the way: the SDK keeps such a handle open, the app closes it
+	setState({ phase: "cancelled", assignedAgent: "did:plc:taxi" as Did });
+	const ride = await started.ended;
+	assert.equal(ride.phase, "cancelled");
+	assert.deepEqual(noted, ["writing", "closed"]);
+});
+
+test("a rider who leaves during a ride cancels it and follows it no further", async () => {
+	const { app, noted, request, written } = handOver();
+	const requested = request();
+	await written();
+	assert.ok((await requested) !== undefined);
+
+	await app.leave();
+	assert.deepEqual(noted, ["writing", "cancelled", "closed"]);
+	await assert.rejects(request(), /The rider has left/);
+});
+
+test("a rider who leaves while the request is written takes it back once it is", async () => {
+	const { app, noted, rides, request, writing, written } = handOver();
+	const requested = request();
+	await writing();
+	// Signed out before the request was written: nothing to cancel yet
+	await app.leave();
+	assert.deepEqual(noted, ["writing"]);
+
+	await written();
+	assert.equal(await requested, undefined);
+	assert.deepEqual(noted, ["writing", "cancelled", "closed"]);
+	assert.deepEqual(rides, []);
+});
+
+test("a rider who leaves during the road check requests nothing", async () => {
+	const { app, noted, rides, request } = handOver();
+	const requested = request();
+	await app.leave();
+
+	assert.equal(await requested, undefined);
+	assert.deepEqual(noted, []);
+	assert.deepEqual(rides, []);
 });
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -6,7 +6,8 @@ import type { PageGate } from "./event_stream.js";
 // anyone may) and a name for the session. A name taken already gets the first free number:
 // Thomas, Thomas1, Thomas2. A session is a random token in a cookie (event_stream.ts); it ends when
 // its person signs out, or after config.idleMs without a request while no ride of theirs is under
-// way, and its rider is taken down (run_demo.ts deletes the account). The people with a page
+// way, or when the runner stops (close), and its rider is taken down (run_demo.ts deletes the
+// account). The people with a page
 // open count as present; a page that closes counts for config.pageGoneMs longer, so a reload does
 // not count as leaving.
 // Used by: run_demo.ts, event_stream.ts
@@ -21,6 +22,8 @@ export const SIGN_IN_PASSWORD_VARIABLE = "DEMO_PASSWORD";
 const DEFAULT_USER = "hivemind";
 // Bytes of a session token
 const TOKEN_BYTES = 24;
+// The sign-in's answer while the runner stops (close)
+const STOPPING = "The demo is restarting; sign in again in a minute";
 // What a name may hold: letters, digits, spaces, dots, dashes and underscores
 const NAME_PATTERN = /^[\p{L}\p{N} ._-]+$/u;
 
@@ -95,6 +98,10 @@ export class UserSessions<R> implements PageGate {
 	private readonly leaving = new Map<string, ReturnType<typeof setTimeout>>();
 	private sweeper?: ReturnType<typeof setInterval>;
 	private lastPresent = 0;
+	// Set once the runner stops (close): no one signs in any more
+	private closing = false;
+	// Sign-ins whose rider is being set up, which close waits for
+	private readonly settingUp = new Set<Promise<unknown>>();
 
 	constructor(
 		private readonly config: UsersConfig,
@@ -140,14 +147,25 @@ export class UserSessions<R> implements PageGate {
 	}
 
 	// The person signs out
-	signOut(id: string): Promise<void> {
-		return this.end(id, "Signed out");
+	signOut(id: string, reason = "Signed out"): Promise<void> {
+		return this.end(id, reason);
 	}
 
 	// Look over the sessions every sweepMs from now on
 	start(): void {
 		this.sweeper ??= setInterval(() => this.sweep(), this.config.sweepMs);
 		this.sweeper.unref?.();
+	}
+
+	// The runner stops: no one signs in any more, and every session ends as a sign-out ends it,
+	// its rider taken down. Resolves once all are down, those still being set up included
+	async close(reason: string): Promise<void> {
+		this.closing = true;
+		this.stop();
+		await Promise.allSettled([...this.settingUp]);
+		await Promise.allSettled(
+			[...this.sessions.keys()].map((id) => this.end(id, reason)),
+		);
 	}
 
 	// Stop looking; the sessions stay as they are
@@ -162,6 +180,9 @@ export class UserSessions<R> implements PageGate {
 
 	// Sign in with the posted form: the session's token and name, or a SignInRefusal
 	async signIn(posted: unknown): Promise<{ id: string; name: string }> {
+		if (this.closing) {
+			throw new SignInRefusal(503, STOPPING);
+		}
 		const form = formOf(posted);
 		if (!this.allowed(form)) {
 			await new Promise((resolve) =>
@@ -178,34 +199,52 @@ export class UserSessions<R> implements PageGate {
 		}
 		const name = this.freeName(wanted);
 		this.reserved.add(name.toLowerCase());
+		const signingIn = this.startSession(name);
+		this.settingUp.add(signingIn);
 		try {
-			const id = randomBytes(TOKEN_BYTES).toString("base64url");
-			let rider: R;
-			try {
-				rider = await this.hooks.setUp(id, name);
-			} catch (error) {
-				if (error instanceof SignInRefusal) {
-					throw error;
-				}
-				this.hooks.onError(error);
-				throw new SignInRefusal(
-					503,
-					`Your rider could not be set up: ${error instanceof Error ? error.message : String(error)}`,
-				);
-			}
-			const at = this.now();
-			this.sessions.set(id, {
-				id,
-				name,
-				rider,
-				signedInAt: at,
-				lastRequestAt: at,
-				pages: 0,
-			});
-			return { id, name };
+			return await signingIn;
 		} finally {
+			this.settingUp.delete(signingIn);
 			this.reserved.delete(name.toLowerCase());
 		}
+	}
+
+	// Set up a session's rider and keep the session; one set up while the runner stopped is taken
+	// down again at once
+	private async startSession(
+		name: string,
+	): Promise<{ id: string; name: string }> {
+		const id = randomBytes(TOKEN_BYTES).toString("base64url");
+		let rider: R;
+		try {
+			rider = await this.hooks.setUp(id, name);
+		} catch (error) {
+			if (error instanceof SignInRefusal) {
+				throw error;
+			}
+			this.hooks.onError(error);
+			throw new SignInRefusal(
+				503,
+				`Your rider could not be set up: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+		const at = this.now();
+		const session: UserSession<R> = {
+			id,
+			name,
+			rider,
+			signedInAt: at,
+			lastRequestAt: at,
+			pages: 0,
+		};
+		if (this.closing) {
+			await this.hooks
+				.tearDown(session)
+				.catch((error) => this.hooks.onError(error));
+			throw new SignInRefusal(503, STOPPING);
+		}
+		this.sessions.set(id, session);
+		return { id, name };
 	}
 
 	// The rider of a session made a request: the session is not idle
@@ -282,7 +321,8 @@ export class UserSessions<R> implements PageGate {
 		);
 	}
 
-	// The name itself if free, else with the first free number after it
+	// The name itself if free, else with the first free number after it, shortened where the
+	// number would not fit in maxNameLength (counted in characters, as nameOf counts them)
 	private freeName(wanted: string): string {
 		const taken = new Set([
 			...[...this.sessions.values()].map(({ name }) => name.toLowerCase()),
@@ -292,7 +332,12 @@ export class UserSessions<R> implements PageGate {
 			return wanted;
 		}
 		for (let number = 1; ; number++) {
-			const candidate = `${wanted}${number}`;
+			const suffix = String(number);
+			const base = [...wanted]
+				.slice(0, this.config.maxNameLength - suffix.length)
+				.join("")
+				.trimEnd();
+			const candidate = `${base}${suffix}`;
 			if (!taken.has(candidate.toLowerCase())) {
 				return candidate;
 			}

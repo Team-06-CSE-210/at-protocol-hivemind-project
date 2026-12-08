@@ -999,11 +999,14 @@ export class TaskRunner {
 			);
 		}
 		this.timingPercent = percent;
+		// Rounds stay on (at least 1 ms apart) when they run, and off when configured off
+		const configuredMs = this.configured.assignmentIntervalMs;
 		this.config = {
 			...this.configured,
-			assignmentIntervalMs: Math.round(
-				(this.configured.assignmentIntervalMs * percent) / 100,
-			),
+			assignmentIntervalMs:
+				configuredMs > 0
+					? Math.max(1, Math.round((configuredMs * percent) / 100))
+					: 0,
 		};
 		if (this.cancelRound !== undefined) {
 			this.cancelRound();
@@ -1384,10 +1387,10 @@ export class TaskRunner {
 	// Start the batch `from`: it names the agents asked before, who stay asked and whose answers
 	// count, and the free agents not asked yet, as many in all as batchSize allows; only those it
 	// adds count against the budget. The answer window starts again. With assignment rounds a batch
-	// that finds no agent to add runs all the same, so each batch lasts until a round and the
-	// search widens only after a round that could not assign the task; its call for offers is not
-	// written again (publish). Without rounds such a batch is skipped, as nothing but its answer
-	// window would end it. False if no batch up to the last runs
+	// that finds no agent to add runs all the same, until the next round, so the search widens
+	// only after a round that could not assign the task; its call for offers is not written again
+	// (publish). Without rounds such a batch is skipped, as nothing but its answer window would end
+	// it. False if no batch up to the last runs
 	private async startBatch(
 		task: TaskRecord,
 		from: number,
@@ -1424,12 +1427,17 @@ export class TaskRunner {
 			}
 			task.search = { batch, batches, candidates: [...asked, ...added] };
 			task.refinement = undefined;
-			const deadline = respondBy(
-				now,
-				await this.answerWindowsOf(task),
-				task.request.maxWaitMs,
-				this.config,
-			);
+			// A batch that names no one new waits for no one new: the next round ends it, even if
+			// an agent asked before has not answered (it had its answer window)
+			const deadline =
+				added.length === 0
+					? nextRoundAt(now, this.config.assignmentIntervalMs)
+					: respondBy(
+							now,
+							await this.answerWindowsOf(task),
+							task.request.maxWaitMs,
+							this.config,
+						);
 			task.state = withSearch(
 				{
 					...taskState("collecting", now),

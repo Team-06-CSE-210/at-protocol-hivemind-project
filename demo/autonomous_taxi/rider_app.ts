@@ -94,6 +94,9 @@ export class RiderApp {
 	private current?: { task: TaskHandle; ride: Ride };
 	// A request on its way: checking the roads or writing the request
 	private requesting = false;
+	// The rider left (signed out): nothing more is requested, and a request already on its way is
+	// taken back once written
+	private left = false;
 	// The ride the rider asked for last, which searchAgain requests again
 	private lastRequest?: RideRequest;
 	// The latest road check the route service answered, kept while the places stay the same:
@@ -124,6 +127,9 @@ export class RiderApp {
 	async request(
 		request: RideRequest,
 	): Promise<{ ended: Promise<Ride> } | undefined> {
+		if (this.left) {
+			throw new Error("The rider has left");
+		}
 		if (this.current !== undefined || this.requesting) {
 			throw new Error(
 				"A ride is under way: cancel it or wait for it to end first",
@@ -146,6 +152,10 @@ export class RiderApp {
 			this.hooks.onRefused(roads.refusal);
 			return undefined;
 		}
+		// The rider left during the road check: no request
+		if (this.left) {
+			return undefined;
+		}
 		// The ride goes from roadside to roadside where the rider's places lie off the road
 		const pickup = roads.roadside?.pickup ?? request.pickup;
 		const dropoff = roads.roadside?.dropoff ?? request.dropoff;
@@ -162,6 +172,11 @@ export class RiderApp {
 			l.asUnknown$TypedObject({ ...payload, $type: RIDE_REQUEST_TYPE }),
 			{ selectionMode },
 		);
+		// The rider left while the request was written: it is taken back at once
+		if (this.left) {
+			await closeAfter(task, () => task.cancel());
+			return undefined;
+		}
 		const ride: Ride = {
 			taskId: task.taskId,
 			selectionMode,
@@ -174,7 +189,11 @@ export class RiderApp {
 		};
 		this.current = { task, ride };
 		this.hooks.onRide(ride);
+		// Once the ride is over the handle is closed: the SDK leaves one open whose task was
+		// cancelled after the assignment, for a report the agent may still send, which the app
+		// does not show (hivemind_sdk/_hivemind_sdk.md, The handle closes itself)
 		const ended = this.follow(task, request.autoSelect).finally(() => {
+			task.close();
 			if (this.current?.task === task) {
 				this.current = undefined;
 			}
@@ -266,9 +285,14 @@ export class RiderApp {
 		return this.current?.ride;
 	}
 
-	// The rider leaves (signs out): a ride under way is cancelled
+	// The rider leaves (signs out): a ride under way is cancelled and no longer followed, and a
+	// request still on its way is taken back once written
 	async leave(): Promise<void> {
-		await this.current?.task.cancel();
+		this.left = true;
+		const task = this.current?.task;
+		if (task !== undefined) {
+			await closeAfter(task, () => task.cancel());
+		}
 	}
 
 	private taskOf(taskId: string): TaskHandle {
@@ -343,6 +367,18 @@ export class RiderApp {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Helpers
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Run a last step on a task, then stop following it, even if the step fails
+async function closeAfter(
+	task: TaskHandle,
+	step: () => Promise<void>,
+): Promise<void> {
+	try {
+		await step();
+	} finally {
+		task.close();
+	}
+}
 
 // The ranked options, with each ride offer's pickup time and price
 function optionsOf(state: TaskState): RideOption[] {

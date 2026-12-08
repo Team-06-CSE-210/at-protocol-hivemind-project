@@ -79,6 +79,13 @@ test("a name taken already gets the first free number, whatever its case", async
 	assert.equal((await users.signIn(form("THOMAS"))).name, "THOMAS");
 });
 
+test("a numbered name stays within the longest a name may be", async () => {
+	const { users } = sessions();
+	assert.equal((await users.signIn(form("Alexandrinas"))).name, "Alexandrinas");
+	// 12 characters at most: the number takes the last one's place
+	assert.equal((await users.signIn(form("alexandrinas"))).name, "alexandrina1");
+});
+
 test("only the demo's user and password sign in; without a password set, anyone", async () => {
 	const { users } = sessions();
 	assert.equal(
@@ -121,7 +128,7 @@ test("past maxUsers the sign-in is refused with 503", async () => {
 });
 
 test("a rider that cannot be set up refuses the sign-in", async () => {
-	const { users, heard } = sessions();
+	const { heard } = sessions();
 	const failing = new UserSessions(
 		CONFIG,
 		CREDENTIALS,
@@ -141,7 +148,7 @@ test("a rider that cannot be set up refuses the sign-in", async () => {
 	assert.equal(refused.status, 503);
 	assert.match(refused.message, /PDS down/);
 	assert.deepEqual(heard, ["Error: PDS down"]);
-	assert.equal(users.all.length, 0);
+	assert.equal(failing.all.length, 0);
 });
 
 test("an idle session ends, but not while a ride of its rider is under way", async () => {
@@ -166,6 +173,56 @@ test("an idle session ends, but not while a ride of its rider is under way", asy
 		"ended: No ride requested for 15 minutes: signed out",
 		"took down Thomas",
 	]);
+});
+
+test("when the runner stops, every session ends as a sign-out does, a rider still set up too", async () => {
+	const heard: string[] = [];
+	// Mia's rider is still being set up when the runner stops
+	let miaReady: () => void = () => {};
+	const users = new UserSessions(
+		CONFIG,
+		CREDENTIALS,
+		{
+			setUp: async (_id, name) => {
+				if (name === "Mia") {
+					await new Promise<void>((resolve) => {
+						miaReady = resolve;
+					});
+				}
+				return name;
+			},
+			tearDown: async ({ rider }) => {
+				heard.push(`took down ${rider}`);
+			},
+			busy: () => true,
+			onPresent: () => {},
+			onEnded: (_id, reason) => heard.push(`ended: ${reason}`),
+			onError: (error) => heard.push(`error ${String(error)}`),
+		},
+		() => 0,
+	);
+	await users.signIn(form("Thomas"));
+	await users.signIn(form("Anna"));
+	const mia = refusal(users.signIn(form("Mia")));
+
+	const closed = users.close("The demo is restarting");
+	miaReady();
+	await closed;
+
+	// Busy or not, each session ended, and Mia's rider was taken down before the close ended
+	assert.deepEqual(heard.sort(), [
+		"ended: The demo is restarting",
+		"ended: The demo is restarting",
+		"took down Anna",
+		"took down Mia",
+		"took down Thomas",
+	]);
+	assert.equal(users.all.length, 0);
+	assert.equal((await mia).status, 503);
+	// No one signs in any more
+	const late = await refusal(users.signIn(form("Lena")));
+	assert.equal(late.status, 503);
+	assert.match(late.message, /restarting/);
 });
 
 test("people with a page open are present; a closed page counts a little longer", async () => {

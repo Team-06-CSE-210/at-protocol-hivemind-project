@@ -104,7 +104,8 @@ export interface PageGate {
 	// Sign in with the posted form: the session's token and name; rejects with an error that has
 	// a status (SignInRefusal) when it cannot
 	signIn(posted: unknown): Promise<{ id: string; name: string }>;
-	signOut(session: string): Promise<void>;
+	// End a session; its pages learn the reason
+	signOut(session: string, reason?: string): Promise<void>;
 	// A page of the session opened or closed
 	onPage(session: string, open: boolean): void;
 }
@@ -494,7 +495,10 @@ export class EventStream {
 			: undefined;
 	}
 
-	// GET: who is signed in (401: no one); POST: sign in, setting the cookie; DELETE: sign out
+	// GET: who is signed in (401: no one); POST: sign in, setting the cookie; DELETE: sign out.
+	// A browser holds one session, as it holds one cookie: a sign-in from another of its tabs ends
+	// the session it replaces, whose pages learn why and show the sign-in, so none of them acts
+	// for the new session's rider
 	private serveSession(
 		request: IncomingMessage,
 		response: ServerResponse,
@@ -523,6 +527,11 @@ export class EventStream {
 		} else if (request.method === "POST") {
 			this.posted(request, response, async (form) => {
 				const { id, name } = await gate.signIn(form);
+				if (session !== undefined && session !== id) {
+					await gate
+						.signOut(session, "Signed in again in another tab of this browser")
+						.catch(() => {});
+				}
 				return {
 					status: 200,
 					headers: {

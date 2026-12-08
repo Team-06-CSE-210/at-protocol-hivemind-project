@@ -211,10 +211,16 @@ function Demo({
 	// a little later (the runner is restarting)
 	const onSignedOutRef = useRef(onSignedOut);
 	onSignedOutRef.current = onSignedOut;
+	// While this page signs out, the stream's end is not the sign-out's: the page shows the sign-in
+	// only once the runner answered the sign-out, so a new sign-in cannot meet its late answer
+	const signingOut = useRef(false);
+	// The stream said the session ended while the page signed out
+	const endedMeanwhile = useRef(false);
 	const [attempt, setAttempt] = useState(0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt opens a new stream
 	useEffect(() => {
-		const source = new EventSource(config.eventsUrl);
+		// With the session's cookie, also from a runner on another origin (library/session.ts)
+		const source = new EventSource(config.eventsUrl, { withCredentials: true });
 		const waiting: DemoEvent[] = [];
 		let frame: number | undefined;
 		let retry: ReturnType<typeof setTimeout> | undefined;
@@ -226,7 +232,7 @@ function Demo({
 				return;
 			}
 			currentSession().then((check) => {
-				if (over) {
+				if (over || signingOut.current) {
 					return;
 				}
 				if ("signedIn" in check && !check.signedIn) {
@@ -243,10 +249,21 @@ function Demo({
 		};
 		source.onmessage = (message) => {
 			const event = JSON.parse(message.data) as DemoEvent;
+			// Each answer to a pin this page moved, at once: the frame's update keeps only the
+			// latest places, and a move whose answer it skipped would hold its pin there for good
+			if (event.type === "riderPlaces") {
+				confirmMoves(event.places);
+			} else if (event.type === "snapshot" && event.riderPlaces !== undefined) {
+				confirmMoves(event.riderPlaces);
+			}
 			if (event.type === "signedOut") {
 				over = true;
 				source.close();
-				onSignedOutRef.current(event.reason);
+				if (signingOut.current) {
+					endedMeanwhile.current = true;
+				} else {
+					onSignedOutRef.current(event.reason);
+				}
 				return;
 			}
 			waiting.push(event);
@@ -270,9 +287,13 @@ function Demo({
 		setError(await postCommand(command));
 	}, []);
 	// Where this page put the pickup or the destination last, until the runner's places show it:
-	// the pins stay there, and a ride requested meanwhile goes from there
+	// the pins stay there, and a ride requested meanwhile goes from there. A refused move takes
+	// its pin back only if no later move of the same pin is under way
 	const [moved, setMoved] = useState<Partial<Record<Place, GeoPoint>>>({});
+	const latestMove = useRef<Partial<Record<Place, number>>>({});
 	const move = useCallback(async (place: Place, point: GeoPoint) => {
+		const number = (latestMove.current[place] ?? 0) + 1;
+		latestMove.current[place] = number;
 		setMoved((current) => ({ ...current, [place]: point }));
 		setError(undefined);
 		const refusal = await postCommand({
@@ -280,15 +301,12 @@ function Demo({
 			point,
 		});
 		setError(refusal);
-		if (refusal !== undefined) {
+		if (refusal !== undefined && latestMove.current[place] === number) {
 			setMoved((current) => without(current, place));
 		}
 	}, []);
-	useEffect(() => {
-		const places = state.riderPlaces;
-		if (places === undefined) {
-			return;
-		}
+	// The runner's places show a moved pin: it is no longer this page's to hold
+	const confirmMoves = useCallback((places: RiderPlaces) => {
 		setMoved((current) => {
 			let next = current;
 			for (const place of ["pickup", "dropoff"] as const) {
@@ -299,7 +317,7 @@ function Demo({
 			}
 			return next;
 		});
-	}, [state.riderPlaces]);
+	}, []);
 	const shown = withMoves(state, moved);
 	const focusZone = useCallback(
 		(uri: string) =>
@@ -328,8 +346,20 @@ function Demo({
 				onToggleDark={onToggleDark}
 				onTimeScale={(timeScale) => send({ type: "setTimeScale", timeScale })}
 				onSignOut={async () => {
-					await signOut();
-					onSignedOut("Signed out. Your rider was taken down.");
+					if (signingOut.current) {
+						return;
+					}
+					signingOut.current = true;
+					setError(undefined);
+					// Signed out once the runner says so, or once the stream said the session ended
+					if ((await signOut()) || endedMeanwhile.current) {
+						onSignedOut("Signed out. Your rider was taken down.");
+						return;
+					}
+					signingOut.current = false;
+					setError(
+						"Signing out did not go through: the demo runner did not answer. Try again.",
+					);
 				}}
 			/>
 
