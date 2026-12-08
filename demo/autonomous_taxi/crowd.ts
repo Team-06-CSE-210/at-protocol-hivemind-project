@@ -9,7 +9,12 @@ import type {
 } from "../../core/protocol/interfaces/internal/types.js";
 import { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
 import type { DemoConnection } from "./demo_connection.js";
-import type { CrowdStats, GeoPoint } from "./demo_events.js";
+import type {
+	CrowdRider,
+	CrowdStats,
+	GeoPoint,
+	TaxiStatus,
+} from "./demo_events.js";
 import { RoadCells } from "./simulation/road_cells.js";
 import {
 	drawZone,
@@ -20,7 +25,8 @@ import {
 
 // A crowd of riders besides the page's rider: each its own account, asking for a ride in a public
 // zone, waiting for it to end, pausing, and asking again. They make the demo as busy as a city;
-// the page shows only how many there are and how their rides end, and the protocol log of the
+// the page shows how many there are and how their rides end, the riders who wait at their pickup
+// (onWaiting, until their taxi has them on board or the ride ends), and the protocol log of the
 // page's rider alone (run_demo.ts). A ride no taxi took even at the widest search is kept, as a
 // request with widestSearch, by about half of them; the others give up and pause.
 // A ride's zone is drawn by the riders' shares (config/spawn_zones.json), its pickup is a uniform
@@ -71,6 +77,8 @@ export interface CrowdHooks {
 	onState?(taskId: string, state: TaskState, sinceRequestMs: number): void;
 	// The numbers changed
 	onStats?(stats: CrowdStats): void;
+	// The riders who wait at their pickups changed: all of them, as they wait now
+	onWaiting?(riders: CrowdRider[]): void;
 	onError(error: unknown): void;
 }
 
@@ -80,6 +88,8 @@ export class Crowd {
 	private readonly riders = new Set<string>();
 	private readonly roads = new RoadCells();
 	private readonly tasks = new Set<string>();
+	// The riders who wait at their pickups, by task
+	private readonly waiting = new Map<string, CrowdRider>();
 	private readonly random: () => number;
 	private readonly stats: CrowdStats = {
 		riders: 0,
@@ -124,6 +134,19 @@ export class Crowd {
 	// Places on roads: the taxis' starts and their courses along the roads
 	noteRoads(points: readonly GeoPoint[]): void {
 		this.roads.note(points);
+	}
+
+	// What a taxi does now, as the runner reads it from the protocol log: once a rider's taxi has
+	// them on board (inProgress), the rider no longer waits at the pickup
+	noteTaxiStatus(did: string, status: TaxiStatus): void {
+		if (status !== "inProgress") {
+			return;
+		}
+		for (const [taskId, rider] of this.waiting) {
+			if (rider.taxi === did) {
+				this.stopWaiting(taskId);
+			}
+		}
 	}
 
 	// The riders' accounts, registered as requesters; onReady after each
@@ -235,6 +258,8 @@ export class Crowd {
 		this.stats.requests++;
 		this.hooks.onRequested?.(task.taskId);
 		this.hooks.onStats?.({ ...this.stats });
+		this.waiting.set(task.taskId, { taskId: task.taskId, pickup });
+		this.hooks.onWaiting?.([...this.waiting.values()]);
 		try {
 			return await new Promise<TaskState | undefined>((resolve) => {
 				let assigned = false;
@@ -253,6 +278,15 @@ export class Crowd {
 						this.stats.assigned++;
 						this.hooks.onAssigned?.(task.taskId, Date.now() - writtenAt);
 						this.hooks.onStats?.({ ...this.stats });
+						// The rider waits for this taxi now
+						const rider = this.waiting.get(task.taskId);
+						if (rider !== undefined) {
+							this.waiting.set(task.taskId, {
+								...rider,
+								taxi: state.assignedAgent,
+							});
+							this.hooks.onWaiting?.([...this.waiting.values()]);
+						}
 					}
 					if (isEndPhase(state.phase)) {
 						if (state.phase === "completed") {
@@ -274,7 +308,16 @@ export class Crowd {
 				task.ready.catch(stopWaiting);
 			});
 		} finally {
+			// The ride ended, or the rider stopped following it: no longer waiting
+			this.stopWaiting(task.taskId);
 			task.close();
+		}
+	}
+
+	// A rider no longer waits at the pickup
+	private stopWaiting(taskId: string): void {
+		if (this.waiting.delete(taskId)) {
+			this.hooks.onWaiting?.([...this.waiting.values()]);
 		}
 	}
 

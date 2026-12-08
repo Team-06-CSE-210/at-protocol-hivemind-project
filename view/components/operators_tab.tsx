@@ -14,8 +14,9 @@ import { NSID_PREFIX } from "../library/message_types";
 // fee per enrolled taxi, plus a small fee per assignment above the included ones. Per operator:
 // its status at the coordinator, this month's invoice with the assignments of this run, and,
 // folded away until asked for, its taxis. A click on a taxi (here or on the map) flies the map to
-// it and shows what is known about it: its account, vehicle, fares, what it is doing, the feeds
-// it follows, and the agent profile it published. A failed payment can be simulated: the
+// it and shows what is known about it: its account, vehicle, fares, what it is doing, the zone it
+// belongs to (its colour on the map), the feeds it follows, and the agent profile it published.
+// An operator's swatches are its taxis' colours: its shade of each zone they belong to. A failed payment can be simulated: the
 // coordinator suspends the operator, and its taxis lose their access to every feed, without
 // touching their data; a payment makes it active again.
 // Used by: components/demo_view.tsx
@@ -147,16 +148,28 @@ function OperatorRow({
 	const taxis = state.taxis.filter(
 		({ operatorDid }) => operatorDid === operator.did,
 	);
+	// Its taxis' colours on the map: its shade of each zone they belong to
+	const shades = new Map<string, string>();
+	for (const { zone, color } of taxis) {
+		if (!shades.has(color)) {
+			shades.set(color, zoneNameOf(state, zone));
+		}
+	}
 	const { invoice } = operator;
 	const active = operator.status === "active";
 	return (
 		<li className={`operator-row${active ? "" : " is-suspended"}`}>
 			<div className="operator-row__title">
-				<span
-					className="operator-swatch"
-					style={{ background: operator.color }}
-					aria-hidden="true"
-				/>
+				<span className="operator-swatches">
+					{[...shades].map(([color, zoneName]) => (
+						<span
+							key={color}
+							className="operator-swatch"
+							style={{ background: color }}
+							title={`Its taxis in ${zoneName}`}
+						/>
+					))}
+				</span>
 				<span className="operator-row__name">{operator.displayName}</span>
 				<span className={`status-tag ${active ? "is-ok" : "is-bad"}`}>
 					{active ? "Active" : "Suspended"}
@@ -303,6 +316,15 @@ function TaxiDetails({
 				<dd>{taxi.plate}</dd>
 				<dt>Position</dt>
 				<dd>{coordinatesOf(taxi.position)}</dd>
+				<dt>Zone</dt>
+				<dd>
+					<span
+						className="operator-swatch operator-swatch--inline"
+						style={{ background: taxi.color }}
+						aria-hidden="true"
+					/>
+					{zoneNameOf(state, taxi.zone)}
+				</dd>
 				<dt>Follows</dt>
 				<dd>{feeds.length === 0 ? "no feed" : feeds.join(", ")}</dd>
 			</dl>
@@ -327,6 +349,13 @@ function TaxiDetails({
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Helpers
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// The name of the zone a taxi belongs to (its colour on the map)
+function zoneNameOf(state: DemoState, zone: string | undefined): string {
+	return zone === undefined
+		? "none"
+		: (state.zones.find(({ uri }) => uri === zone)?.displayName ?? zone);
+}
 
 function fareOf({ pricing }: Taxi): string {
 	const free =

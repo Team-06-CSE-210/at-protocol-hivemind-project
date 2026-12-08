@@ -33,6 +33,8 @@ export interface Zone {
 	// AT-URI of the feed.declaration record
 	uri: string;
 	displayName: string;
+	// Its colour on the map, and the colour of the taxis that cruise in it (zone_colors.ts)
+	color: string;
 	coverage: Coverage;
 	access: "public" | "private";
 	// Display name of the feed owner that declared it
@@ -55,8 +57,6 @@ export interface Zone {
 export interface Operator {
 	did: string;
 	displayName: string;
-	// Colour of its taxis on the map
-	color: string;
 	// Its registration status at the coordinator
 	status: string;
 	taxiDids: string[];
@@ -116,6 +116,10 @@ export interface Taxi {
 	operatorDid: string;
 	// Display name of the operator that enrolled it
 	operatorName: string;
+	// AT-URI of the zone it belongs to, and its colour on the map: the zone's, in its operator's
+	// shade there (zone_colors.ts). No zone for a taxi whose operator follows no feed
+	zone?: string;
+	color: string;
 	model: string;
 	plate: string;
 	seats: number;
@@ -372,6 +376,8 @@ export type DemoEvent =
 			setup?: DemoSetup;
 			// The crowd of riders besides the page's, if there is one
 			crowd?: CrowdStats;
+			// Its riders who wait at their pickups
+			crowdRiders?: CrowdRider[];
 	  }
 	| { type: "zone"; zone: Zone }
 	// An operator changed: its status after a payment, or its invoice after an assignment
@@ -393,7 +399,10 @@ export type DemoEvent =
 	| { type: "timeScale"; timeScale: number; next?: NextTimeScale }
 	// The runner starts (setup), or now runs (none); a new snapshot with the scene follows
 	| { type: "setup"; setup?: DemoSetup }
-	| { type: "crowd"; crowd: CrowdStats };
+	| { type: "crowd"; crowd: CrowdStats }
+	// A rider of the crowd started or stopped waiting at the pickup, or learned its taxi: all who
+	// wait now
+	| { type: "crowdRiders"; riders: CrowdRider[] };
 
 // One taxi's new position
 export interface TaxiMove {
@@ -418,6 +427,15 @@ export interface CrowdStats {
 	completed: number;
 	noOffers: number;
 	otherEnds: number;
+}
+
+// A rider of the crowd who waits at the pickup: from the request until the taxi has them on board
+// or the ride ends without them
+export interface CrowdRider {
+	taskId: string;
+	pickup: GeoPoint;
+	// DID of the taxi assigned, once one is
+	taxi?: string;
 }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

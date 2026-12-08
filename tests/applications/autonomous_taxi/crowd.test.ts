@@ -5,7 +5,10 @@ import type { Did } from "../../../core/protocol/interfaces/internal/types.js";
 import { DEFAULT_DEMO_CONFIG } from "../../../demo/autonomous_taxi/config/demo_config.js";
 import { Crowd } from "../../../demo/autonomous_taxi/crowd.js";
 import { connectInMemory } from "../../../demo/autonomous_taxi/demo_connection.js";
-import type { CrowdStats } from "../../../demo/autonomous_taxi/demo_events.js";
+import type {
+	CrowdRider,
+	CrowdStats,
+} from "../../../demo/autonomous_taxi/demo_events.js";
 import {
 	type DemoScenario,
 	startDemoNetwork,
@@ -73,6 +76,10 @@ test("the crowd's riders ride one after another, and every entry of their tasks 
 	t.after(() => world.stop());
 
 	let stats: CrowdStats | undefined;
+	// The riders who waited at their pickups, as the crowd last told; and whether one waited for
+	// a taxi assigned to them
+	let waiting: CrowdRider[] = [];
+	let waitedForTaxi = false;
 	const ready: number[] = [];
 	const ended = new Promise<void>((resolve) => {
 		crowd = new Crowd(
@@ -91,6 +98,10 @@ test("the crowd's riders ride one after another, and every entry of their tasks 
 					) {
 						resolve();
 					}
+				},
+				onWaiting: (riders) => {
+					waiting = riders;
+					waitedForTaxi ||= riders.some(({ taxi }) => taxi !== undefined);
 				},
 				onError: (error) => errors.push(error),
 			},
@@ -115,6 +126,10 @@ test("the crowd's riders ride one after another, and every entry of their tasks 
 	assert.ok(stats.completed > 0, JSON.stringify(stats));
 	assert.ok(stats.requests >= stats.assigned);
 	assert.ok(stats.assigned >= stats.completed);
+	// A rider waited at the pickup for the taxi assigned to them; once the crowd stopped, nobody
+	// waits any more
+	assert.ok(waitedForTaxi);
+	assert.deepEqual(waiting, []);
 	// Each task of the crowd was known as the crowd's from its first entry on, the request record,
 	// before the rider learned its id: no entry of a crowd ride reaches the page
 	const crowdTasks = [...knownAtEntry].filter(([taskId]) =>

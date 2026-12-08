@@ -53,6 +53,7 @@ function taxi(): Taxi {
 		displayName: "Taxi 1",
 		operatorDid: OPERATOR,
 		operatorName: "Robotaxi Co.",
+		color: "#E5484D",
 		model: "Test car",
 		plate: "TEST 1",
 		seats: 4,
@@ -217,6 +218,24 @@ test("the snapshot holds the latest ride or why there is none, never both", asyn
 	const riding = await snapshotOf(url);
 	assert.deepEqual(riding.ride, RIDE);
 	assert.equal(riding.refusal, undefined);
+});
+
+test("the snapshot holds the crowd's riders who wait now", async (t) => {
+	const { stream, url } = await listening(t);
+	assert.equal((await snapshotOf(url)).crowdRiders, undefined);
+
+	const waiting = { taskId: "crowd-task", pickup: LITTLE_ITALY };
+	stream.send({ type: "crowdRiders", riders: [waiting] });
+	stream.send({
+		type: "crowdRiders",
+		riders: [{ ...waiting, taxi: TAXI_ONE }],
+	});
+	assert.deepEqual((await snapshotOf(url)).crowdRiders, [
+		{ ...waiting, taxi: TAXI_ONE },
+	]);
+
+	stream.send({ type: "crowdRiders", riders: [] });
+	assert.deepEqual((await snapshotOf(url)).crowdRiders, []);
 });
 
 test("the snapshot holds only the latest steps", async (t) => {
