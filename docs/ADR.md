@@ -385,7 +385,8 @@ Every agent of a matched feed answered every dispatch. With 40 taxis and 20 ride
 
 - **Agents report a coarse status.** `agent.status` (key `self`): `operationalStatus` (available, busy, charging, maintenance), a `position` rounded to about 500 m (the dispatches' grid, `coarse_location.ts`), and a `capacity` in a task type's terms (a ride: `mobility.ride#capacity`, its seats). Agents write it into the offer intake, which only the coordinator reads, at start and whenever an assignment starts or ends; in between, only what the pre-filter would notice: another operational status or capacity, or a position at least 1 km from the last one written, and otherwise after 5 min, well within `statusMaxAgeMs`. The SDK does this for a behavior that implements `AgentBehavior.status` (`hivemind_sdk/agent_status.ts`), looking every `AgentClientOptions.statusIntervalMs` (30 s by default), and reports busy while an assignment runs.
 - **The coordinator pre-filters.** It keeps the latest status of each agent in memory (`AgentStatusIndex`; older than `statusMaxAgeMs`, 10 min, counts as unknown). A new task's dispatches name the agents that may answer (`coordinator.dispatch#candidates`): the eligible agents not assigned elsewhere, those whose status says available ranked by the task type's `candidateScore` (a ride: distance to the pickup, with seats enough), then those without a status. Busy agents and those that do not fit are left out. An agent not named does not answer; the coordinator ignores it if it does. Collection ends early once every agent named has answered.
-- **Batches widen the search.** The first batch names `candidatesPerTask` agents (20; per task type in `candidatesPerTaskType`). If no agent takes the task, the next batch names `searchGrowthFactor` (2) times as many, keeps the earlier ones and their answers, and gets an answer window of its own, up to `searchBatches` (3). Then the task ends in `noOffers`. `taskState#search` (batch, batches, agents asked) lets the requester show that the search is widening, and in `noOffers` that the widest search found no one. A request with `widestSearch` starts at the last batch; the demo's rider uses it when keeping a request.
+- **Batches widen the search.** The first batch names `candidatesPerTask` agents (20; per task type in `candidatesPerTaskType`). If no agent takes the task, the next batch names `searchGrowthFactor` (2) times as many, keeps the earlier ones and their answers, and gets an answer window of its own, up to `searchBatches` (3). Then the task ends in `noOffers`. `taskState#search` (batch, batches, agents asked) lets the requester show that the search is widening, and in `noOffers` that the widest search found no one. A request with `widestSearch` starts at the last batch.
+- **One batch per round** (feature/multi-user). With assignment rounds, a batch that finds no agent to add (none free yet, or every free one asked already) still runs until the next round instead of being skipped, so the search widens only after a round that could not assign the task: three batches take two to three intervals (20 to 30 s at 10 s rounds) instead of ending at the first round, and an agent freed meanwhile is asked by the next batch. The dispatches are written again only when a batch names someone new, as every agent of a feed reads each change of them; a batch that names no one writes none. Without rounds such a batch is still skipped.
 - **The load decides how many.** The coordinator names at most `candidateBudgetPerMinute` (1,200; per task type in `candidateBudgetsPerMinute`) agents per minute and task type, counted with the load monitor of ADR-013. Past it the batches shrink, but never below `minCandidatesPerTask` (10, grown like the batches). The two-step refinement then asks the best few of those who answered, within its own budget, as before.
 - **The answer window outlasts a round.** With assignment rounds (ADR-012), the window is at least `minAnswerWindowRounds` (1.5) intervals, so an agent always has longer than the wait for the next round. A request's `maxWaitMs` still caps it.
 
@@ -396,7 +397,7 @@ Every agent of a matched feed answered every dispatch. With 40 taxis and 20 ride
 - A batch that finds no taker adds an answer window to the wait; a task whose batches all fail takes up to three windows.
 - Statuses live in memory: after a restart the intake replays them, and agents without one are still asked, after those with one.
 - The protocol log leaves statuses out; they belong to no task and would make up most of it.
-- Status reports are writes too: at 200 agents every 30 s, about 7 a second. Writing only changes cuts that to the agents that moved a kilometre or changed their status, and one heartbeat per agent every 5 min (perf/fewer-sqlite). A deployment can lengthen the interval; the demo lengthens it as the simulation runs faster.
+- Status reports are writes too: at 200 agents every 30 s, about 7 a second. Writing only changes cuts that to the agents that moved a kilometre or changed their status, and one heartbeat per agent every 5 min (perf/fewer-sqlite). A deployment can lengthen the interval; the demo keeps it at the same simulated time at every speed (ADR-020).
 
 ## ADR-018: The dispatch names the winner, so only the winner opens the task space
 
@@ -443,3 +444,25 @@ A PDS is one Node process and uses one core. In the demo deployment every accoun
 - The demo's accounts are created anew on the second PDS; those on the first stay unused.
 - Cross-PDS spaces are what the Spaces beta is built for, and the demo now uses them: a writer on one PDS in a space hosted by another.
 - The demo's handles on the second PDS are not resolvable from outside (no wildcard certificates); the demo resolves them on the PDS itself, and everything else uses DIDs.
+
+## ADR-020: The coordinator's network timings follow a simulation's speed
+
+Date: 2026-12-08. Status: proposed (feature/multi-user).
+
+### Context
+
+The demo runs its city faster or slower than real time (its speed, 10x by default). The taxis drive, board and pause at that speed, but the coordinator, a service of its own, assigns in rounds every 10 s of real time and waits for answers for the feeds' answer windows, also in real time. At 10x a round is 100 simulated seconds; at 1x it was 10, at 100x 1,000. So the same city behaved differently at every speed: at 1x the search for a taxi gave up after a few simulated seconds, at high speeds riders waited simulated quarter hours for a round. The demo's own waits (a rider's retries, the crowd's pauses, the taxis' status reports) were scaled with the speed, but the wrong way round, which hid the mismatch at 10x only.
+
+### Decision
+
+- **A procedure stretches the network timings.** `com.hivemind-network.coordinator.setTimingScale` takes a percent (10 to 10,000) of the configured interval of the assignment rounds and of the feeds' declared answer windows. Rounds run at the multiples of the new interval since 1970, from the next one on; batches started from then on get the stretched windows (and with them the minimum of 1.5 rounds). The selection window (a person picks), the start window, the refinement's window (the agents' own look-ups) and the retries stay as configured.
+- **Only the coordinator's own account may call it,** with service auth like every other call: whoever holds its password runs the deployment. The demo already has that password for its protocol log (`HIVEMIND_ACCOUNT_PASSWORD`), so no new secret is needed. Without it, the demo keeps its speed at the fleet's reference (10x), where the configured timings fit.
+- **Held in memory.** A coordinator that restarts goes back to 100 percent; the demo sets the scale again when it starts.
+- **The demo sets it to its reference speed over its current speed** (the fleet's 10x over the speed: 1,000 percent at 1x, 50 at 20x) at the round where a new speed takes effect, and scales its own waits the same way. Every wait then keeps its simulated length; at 10x everything is as before.
+
+### Consequences
+
+- The demo behaves the same at every speed, only faster or slower: three search batches take 200 to 300 s at 1x, 20 to 30 s at 10x.
+- The network load grows with the speed (rounds, answers and status reports per second). The demo caps its speed at 20x.
+- One deployment-wide setting: a coordinator that served several simulations at different speeds at once could not follow both. The demo deployment has one.
+- A new XRPC method in the coordinator's API, outside the protocol participants use.

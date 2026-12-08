@@ -21,6 +21,7 @@ import {
 	SpaceAlreadyExistsError,
 	type SpaceAuthority,
 	type SpacePolicy,
+	WriterGoneError,
 } from "../../interfaces/internal/atproto_gateway.js";
 import type { RevisionStore } from "../../interfaces/internal/stores.js";
 import type {
@@ -70,6 +71,14 @@ const ACCESS_REFUSALS = new Set([
 	"NotAuthorized",
 	"SpaceNotFound",
 	"SpaceDeleted",
+]);
+
+// What a PDS answers for a writer's repo that is not there any more (WriterGoneError)
+const GONE_REPOS = new Set([
+	"RepoNotFound",
+	"RepoDeactivated",
+	"RepoTakendown",
+	"RepoSuspended",
 ]);
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -254,11 +263,22 @@ export class PdsGateway implements AtprotoGateway, SpaceReader {
 					continue;
 				}
 
-				// First sync of this writer: whole repo; afterwards: only new operations
-				const sync =
-					lastRevision === undefined
-						? await this.readSpaceRepo(space, writer.repo)
-						: await this.readSpaceOps(space, writer.repo, lastRevision);
+				// First sync of this writer: whole repo; afterwards: only new operations. A writer
+				// whose repo is gone (its account deleted) is skipped until it is listed at another
+				// revision
+				let sync: WriterSync;
+				try {
+					sync =
+						lastRevision === undefined
+							? await this.readSpaceRepo(space, writer.repo)
+							: await this.readSpaceOps(space, writer.repo, lastRevision);
+				} catch (error) {
+					if (!(error instanceof WriterGoneError)) {
+						throw error;
+					}
+					syncedRevisions.set(writer.repo, writer.repoRev);
+					continue;
+				}
 				for (const change of sync.changes) {
 					if (!stopped) {
 						onChange(change);
@@ -642,11 +662,12 @@ export class PdsGateway implements AtprotoGateway, SpaceReader {
 				error?: string;
 				message?: string;
 			};
+			const message = `${method} failed: ${body.error ?? response.status} ${body.message ?? ""}`;
 			throw (
 				asAccessDenied(body.error) ??
-				new Error(
-					`${method} failed: ${body.error ?? response.status} ${body.message ?? ""}`,
-				)
+				(body.error !== undefined && GONE_REPOS.has(body.error)
+					? new WriterGoneError(message)
+					: new Error(message))
 			);
 		}
 		return response;

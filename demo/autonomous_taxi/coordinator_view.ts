@@ -12,7 +12,7 @@ import type {
 } from "./demo_events.js";
 
 // What only the coordinator sees, read from its protocol log: for each task, the zones it called
-// for offers in and every answer; for each taxi, what it is doing (idle, offered, assigned, on its
+// for offers in, the taxis the calls name, and every answer; for each taxi, what it is doing (idle, offered, assigned, on its
 // way). The demo page shows it next to the rider's view, to make the routing visible. The observer
 // must log records (includeRecords). A log without the offer intake (a crowd runs,
 // ObserverConfig.followOfferIntake) has no answers; a ride in choose mode still gets the options
@@ -75,7 +75,7 @@ export class CoordinatorView {
 			return;
 		}
 		const { collection, action } = entry;
-		if (collection === DISPATCH && action === "create") {
+		if (collection === DISPATCH && action !== "delete") {
 			this.noteDispatch(entry.taskId, entry);
 		} else if (collection === OFFER) {
 			this.noteOffer(entry.taskId, entry);
@@ -112,15 +112,31 @@ export class CoordinatorView {
 		}
 	}
 
-	// A call for offers in a feed space: one more zone the task went to
-	private noteDispatch(taskId: string, { space }: ObservedRecord): void {
+	// A call for offers in a feed space, new or widened to the next batch: one more zone the task
+	// went to, and the taxis it names (ADR-017)
+	private noteDispatch(
+		taskId: string,
+		{ space, record }: ObservedRecord,
+	): void {
 		const zone =
 			space === undefined ? undefined : this.hooks.zoneOfSpace(space);
 		const task = this.taskOf(taskId);
-		if (zone === undefined || task.dispatchedZones.includes(zone)) {
+		const newZone = zone !== undefined && !task.dispatchedZones.includes(zone);
+		const named = candidatesOf(record);
+		const candidates =
+			named === undefined
+				? task.candidates
+				: [...new Set([...(task.candidates ?? []), ...named])];
+		if (!newZone && candidates?.length === task.candidates?.length) {
 			return;
 		}
-		this.update({ ...task, dispatchedZones: [...task.dispatchedZones, zone] });
+		this.update({
+			...task,
+			dispatchedZones: newZone
+				? [...task.dispatchedZones, zone]
+				: task.dispatchedZones,
+			...(candidates === undefined ? {} : { candidates }),
+		});
 	}
 
 	// An answer, written, changed or withdrawn; an accept makes the taxi offered
@@ -268,4 +284,15 @@ function answerOf(
 				}
 			: {}),
 	};
+}
+
+// The taxis a call for offers names (dispatch#candidates, ADR-017); undefined for one that names
+// none in particular
+function candidatesOf(record: unknown): string[] | undefined {
+	const candidates = (record as { candidates?: unknown } | undefined)
+		?.candidates;
+	return Array.isArray(candidates) &&
+		candidates.every((did) => typeof did === "string")
+		? candidates
+		: undefined;
 }

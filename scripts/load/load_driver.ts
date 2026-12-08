@@ -147,17 +147,12 @@ async function main(): Promise<void> {
 	const setupStartedAt = performance.now();
 
 	// The runner's per-entry work: words for the terminal and the page, the coordinator view
-	const stream = new EventStream(
-		config,
-		{ pickup: scenario.rider.pickup, dropoff: scenario.rider.dropoff },
-		fleet.timeScale,
-		{
-			currency: "USD",
-			monthlyFeePerAgentMinor: 0,
-			includedAssignmentsPerAgent: 0,
-			feePerThousandExtraAssignmentsMinor: 0,
-		},
-	);
+	const stream = new EventStream(config, fleet.timeScale, {
+		currency: "USD",
+		monthlyFeePerAgentMinor: 0,
+		includedAssignmentsPerAgent: 0,
+		feePerThousandExtraAssignmentsMinor: 0,
+	});
 	const send: EventStream["send"] = (event) => {
 		counters.events++;
 		stream.send(event);
@@ -252,9 +247,6 @@ async function main(): Promise<void> {
 			},
 			onCourse: (did, points, onRoads, legEnd) => {
 				counters.courses++;
-				if (onRoads) {
-					crowd?.noteRoads(points);
-				}
 				send({
 					type: "taxiCourse",
 					did,
@@ -297,21 +289,31 @@ async function main(): Promise<void> {
 				status: "idle",
 			}),
 		),
-		riderPlaces: {
-			pickup: scenario.rider.pickup,
-			dropoff: scenario.rider.dropoff,
-		},
 		timeScale: fleet.timeScale,
 	});
 
-	// 2. The map: viewers that follow the event stream and count what reaches them
+	// 2. The map: viewers that follow the event stream and count what reaches them, all in one
+	//    session, as a signed-in page follows it (no sign-in here)
+	const viewerSession = "load-viewers";
+	stream.openSession(viewerSession, "Load viewers", {
+		pickup: scenario.rider.pickup,
+		dropoff: scenario.rider.dropoff,
+	});
 	stream.listen(
-		() => {},
+		{
+			has: (session) => session === viewerSession,
+			signIn: async () => {
+				throw new Error("The load test signs no one in");
+			},
+			signOut: async () => {},
+			onPage: () => {},
+		},
 		async () => {},
 	);
 	for (let viewer = 0; viewer < VIEWERS; viewer++) {
 		httpGet(
 			`http://localhost:${EVENTS_PORT}${config.eventsPath}`,
+			{ headers: { cookie: `${config.sessionCookie}=${viewerSession}` } },
 			(response) => {
 				response.on("data", (chunk: Buffer) => {
 					counters.sseBytes += chunk.length;

@@ -6,7 +6,7 @@ import type {
 	Taxi,
 	TaxiStatus,
 } from "../../demo/autonomous_taxi/demo_events";
-import { type DemoState, moneyOf } from "../library/demo_state";
+import { type DemoState, moneyOf, sharedLock } from "../library/demo_state";
 import { coordinatesOf } from "../library/geo_points";
 import { NSID_PREFIX } from "../library/message_types";
 
@@ -228,6 +228,9 @@ function OperatorRow({
 				className={
 					active ? "text-button text-button--warn" : "secondary-button"
 				}
+				// Not while several people use the demo
+				disabled={sharedLock(state) !== undefined}
+				title={sharedLock(state)}
 				onClick={() =>
 					send({
 						type: "setOperatorSuspended",
@@ -326,7 +329,13 @@ function TaxiDetails({
 					{zoneNameOf(state, taxi.zone)}
 				</dd>
 				<dt>Follows</dt>
-				<dd>{feeds.length === 0 ? "no feed" : feeds.join(", ")}</dd>
+				<dd>
+					{taxi.zone === undefined
+						? feeds.length === 0
+							? "no feed"
+							: feeds.join(", ")
+						: zoneNameOf(state, taxi.zone)}
+				</dd>
 			</dl>
 			{profile === undefined ? (
 				<p className="empty-note">

@@ -30,6 +30,10 @@
 	--ok-line: #bbf7d0;
 	--map-ground: #e9eced;
 	--legend-ground: rgb(255 255 255 / 0.95);
+	/* Other riders on the map, muted (components/demo_map.tsx, MapColors) */
+	--map-crowd-rider: #b08a3e;
+	--map-person: #6c7a8a;
+	--map-ring: #ffffff;
 	--sans:
 		var(--font-sans), system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 	--mono:
@@ -65,6 +69,9 @@
 	--ok-line: #1f4a30;
 	--map-ground: #1a2227;
 	--legend-ground: rgb(21 28 33 / 0.94);
+	--map-crowd-rider: #c9a45c;
+	--map-person: #a9b4c0;
+	--map-ring: #10181d;
 	color-scheme: dark;
 }
 
@@ -223,6 +230,29 @@ pre {
 	color: var(--danger);
 	background: var(--danger-wash);
 	border-color: var(--danger-line);
+}
+
+.header-fact.is-shared {
+	color: var(--ink);
+	background: var(--coordinator-tint);
+	border-color: var(--coordinator-line);
+}
+
+/* Who is signed in on this page, and the way out */
+.header-user {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 12.5px;
+	white-space: nowrap;
+}
+
+.header-user__name {
+	max-width: 14ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-weight: 600;
+	color: var(--ink);
 }
 
 .header-fact__dot {
@@ -452,6 +482,23 @@ pre {
 	inset: 6px;
 	border-radius: 50%;
 	background: var(--magenta);
+}
+
+/* Another rider waiting at the pickup: a small square, the crowd's ochre, the people's slate */
+.rider-square {
+	display: block;
+	width: 11px;
+	height: 11px;
+	border: 2px solid var(--map-ring);
+	box-shadow: 0 0 0 1px rgb(0 0 0 / 0.18);
+}
+
+.rider-square--crowd {
+	background: var(--map-crowd-rider);
+}
+
+.rider-square--person {
+	background: var(--map-person);
 }
 
 .destination-marker {
@@ -1842,10 +1889,9 @@ pre {
 	margin: 10px 0 5px;
 }
 
-/* ~~~ Rider prompts: no taxi available, not in a service zone, waiting for a taxi ~~~ */
+/* ~~~ Rider prompts: no taxi available, not in a service zone ~~~ */
 
-.prompt,
-.waiting {
+.prompt {
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
@@ -1856,13 +1902,7 @@ pre {
 	background: var(--danger-wash);
 }
 
-.waiting {
-	border-color: var(--hairline);
-	background: var(--panel-tint);
-}
-
-.prompt__title,
-.waiting__title {
+.prompt__title {
 	font-size: 15px;
 	font-weight: 600;
 	color: var(--ink);
@@ -1877,8 +1917,89 @@ pre {
 	gap: 8px;
 }
 
-.waiting .secondary-button {
-	align-self: flex-start;
+/* ~~~ Sign-in: before the demo, one card in the middle ~~~ */
+
+.sign-in {
+	display: grid;
+	place-items: center;
+	min-height: 100vh;
+	padding: 24px;
+	background: var(--panel-tint);
+}
+
+.sign-in__card {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	width: min(100%, 380px);
+	padding: 28px 28px 24px;
+	background: var(--background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-surface);
+	box-shadow: 0 10px 30px rgb(20 38 48 / 0.08);
+}
+
+.sign-in__card .wordmark {
+	margin: 0;
+}
+
+.sign-in__lead {
+	margin: -8px 0 4px;
+	font-size: 13px;
+	color: var(--ink-soft);
+}
+
+.sign-in__field {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--ink);
+}
+
+.sign-in__field input {
+	padding: 9px 11px;
+	font: inherit;
+	font-weight: 400;
+	font-size: 14.5px;
+	color: var(--foreground);
+	background: var(--background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-control);
+}
+
+.sign-in__field input:focus {
+	outline: 2px solid var(--magenta);
+	outline-offset: 1px;
+	border-color: transparent;
+}
+
+.sign-in__hint {
+	margin: 0;
+	font-size: 12.5px;
+	line-height: 1.45;
+	color: var(--ink-soft);
+}
+
+.sign-in__notice,
+.sign-in__refusal {
+	margin: 0;
+	padding: 9px 11px;
+	font-size: 13px;
+	border-radius: var(--radius-control);
+}
+
+.sign-in__notice {
+	color: var(--ink);
+	background: var(--coordinator-tint);
+	border: 1px solid var(--coordinator-line);
+}
+
+.sign-in__refusal {
+	color: var(--danger);
+	background: var(--danger-wash);
+	border: 1px solid var(--danger-line);
 }
 
 /* ~~~ Small screens ~~~ */

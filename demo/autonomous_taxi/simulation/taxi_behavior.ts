@@ -71,7 +71,7 @@ export interface TaxiFleetConfig {
 	// Simulated seconds per real second: 10 means a 10-minute ride takes 1 minute in the demo
 	timeScale: number;
 	// Real milliseconds between two status reports of a taxi at timeScale (agent.status, ADR-017),
-	// longer in proportion at a faster time scale (time_scale.ts); none: the SDK's 30 s
+	// the same simulated time at any other speed (time_scale.ts); none: the SDK's 30 s
 	statusIntervalMs?: number;
 	// Real milliseconds between two position updates while driving
 	tickMs: number;
@@ -89,6 +89,11 @@ export interface TaxiFleetConfig {
 	alightingSeconds: number;
 	// How free taxis drive around while they wait for a ride; none: they stand still
 	cruise?: CruiseConfig;
+	// The fares of the taxis of each zone (a feed's rkey), so a ride's length decides which is
+	// cheapest: downtown a low flat fare and a high rate per km, the county the other way round.
+	// The added taxis of the demo at scale take their zone's (scaled_fleet.ts); the configured
+	// vehicles carry the same in their own pricing
+	pricingByZone?: Readonly<Record<string, TaxiConfig["pricing"]>>;
 	vehicles: TaxiConfig[];
 }
 
@@ -157,6 +162,8 @@ export class TaxiBehavior implements AgentBehavior {
 	// Whether the taxi cruises while free, and the number of its current round: a round ends
 	// when another begins, a ride starts or the taxi stops
 	private cruises = false;
+	// Whether the taxi parks while free (park): back into its zones, then standing
+	private parks = false;
 	private round = 0;
 	// The roads the taxi last drove, joined: its ride's last leg or its round. Once the rounds'
 	// budget is spent, a free taxi drives them to and fro again, without asking the route service
@@ -209,7 +216,18 @@ export class TaxiBehavior implements AgentBehavior {
 	// router, the taxi stands still as before
 	startCruising(): void {
 		this.cruises = true;
+		this.parks = false;
 		this.cruise();
+	}
+
+	// Park whenever free, from now on: the round under way ends, a taxi outside its zones drives
+	// back in (now, or once its ride is over), then it stands until a ride comes. startCruising()
+	// lets it drive rounds again
+	park(): void {
+		this.cruises = false;
+		this.parks = true;
+		this.round++;
+		this.parkInside();
 	}
 
 	// Stop for good: no more rounds, e.g. when the demo ends
@@ -432,7 +450,11 @@ export class TaxiBehavior implements AgentBehavior {
 			this.showCourse([]);
 			this.riding = undefined;
 			this.busy = false;
-			this.cruise();
+			if (this.parks) {
+				this.parkInside();
+			} else {
+				this.cruise();
+			}
 		}
 	}
 
@@ -501,6 +523,27 @@ export class TaxiBehavior implements AgentBehavior {
 		};
 		// The router never rejects; a round that fails otherwise only leaves the taxi standing
 		drive().catch(() => {});
+	}
+
+	// A parked taxi outside its zones drives back in, at the roads' own speed; inside, or without
+	// zones, it stays where it is
+	private parkInside(): void {
+		const { home } = this.simulation;
+		if (
+			!this.parks ||
+			home === undefined ||
+			this.busy ||
+			this.stopped ||
+			home.contains(this.position)
+		) {
+			return;
+		}
+		const round = ++this.round;
+		const live = () => round === this.round && !this.busy && !this.stopped;
+		const tickMs =
+			this.simulation.cruise?.config.tickMs ?? this.simulation.tickMs;
+		// The router never rejects; a way back that fails otherwise only leaves the taxi standing
+		this.driveBack(home, tickMs, live).catch(() => {});
 	}
 
 	// Drive a way to and fro at the cruise's speed, from `at` seconds along it, until a ride or

@@ -9,7 +9,6 @@ import { connectInMemory } from "../../../demo/autonomous_taxi/demo_connection.j
 import type {
 	GeoPoint,
 	Ride,
-	RiderWaiting,
 } from "../../../demo/autonomous_taxi/demo_events.js";
 import {
 	type DemoNetwork,
@@ -23,6 +22,7 @@ import {
 	type RoadRouter,
 } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 import type { TaxiFleetConfig } from "../../../demo/autonomous_taxi/simulation/taxi_behavior.js";
+import type { HivemindRequester } from "../../../hivemind_sdk/hivemind_requester.js";
 import { BALBOA_PARK, LITTLE_ITALY } from "../../coordinator/fixtures.js";
 import { readDemoConfig } from "./scenario_ride.js";
 
@@ -77,7 +77,7 @@ function router(answers: {
 function appWithout(roads: RoadRouter | undefined) {
 	const refusals: string[] = [];
 	const app = new RiderApp(
-		undefined as unknown as DemoNetwork,
+		undefined as unknown as HivemindRequester,
 		DEFAULT_DEMO_CONFIG,
 		roads,
 		{
@@ -314,26 +314,19 @@ async function appOnNetwork(
 	t.after(() => world.stop());
 
 	const rides: Ride[] = [];
-	const waits: (RiderWaiting | undefined)[] = [];
-	const retries: Promise<Ride>[] = [];
 	let requesting = 0;
-	const app = new RiderApp(world, config, undefined, {
+	const app = new RiderApp(world.rider.client, config, undefined, {
 		onRide: (ride) => rides.push(ride),
 		onRequesting: () => {
 			requesting++;
 		},
 		onRefused: (reason) => assert.fail(reason),
-		onWaiting: (waiting) => waits.push(waiting),
-		onRetry: (ended) => retries.push(ended),
-		onError,
 	});
 	const { pickup, dropoff, passengers } = scenario.rider;
 	return {
 		app,
 		world,
 		rides,
-		waits,
-		retries,
 		errors,
 		requesting: () => requesting,
 		places: { pickup, dropoff, passengers },
@@ -438,72 +431,51 @@ test("the rider selects an option, or cancels the ride", async (t) => {
 	assert.deepEqual(errors, []);
 });
 
-test("a rider who waits for a free taxi gets one once a taxi may answer again", async (t) => {
-	const { app, world, rides, waits, retries, errors, places } =
-		await appOnNetwork(t, { ...DEFAULT_DEMO_CONFIG, waitRetryMs: 50 }, 200);
+test("a rider who searches again requests the same ride once more, and nothing more on its own", async (t) => {
+	const { app, world, rides, errors, places } = await appOnNetwork(
+		t,
+		DEFAULT_DEMO_CONFIG,
+		200,
+	);
 	const request = {
 		...places,
 		selectionMode: "auto",
 		autoSelect: false,
 	} as const;
+	assert.equal(
+		await app.searchAgain(places).catch(() => "none yet"),
+		"none yet",
+	);
 
-	// 1. Every operator's payment failed, so no taxi may answer: the request ends without offers
+	// 1. Every operator's payment failed, so no taxi may answer: the search runs its batches, one
+	//    per round, and ends without offers
 	for (const { did } of world.operators) {
 		await world.setOperatorSuspended(did, true);
 	}
 	const first = await app.request(request);
 	assert.ok(first !== undefined);
-	assert.equal((await first.ended).phase, "noOffers");
+	const none = await first.ended;
+	assert.equal(none.phase, "noOffers");
 	assert.equal(app.placesLocked, false);
 
-	// 2. The rider waits: the places are fixed, and the app requests the ride again, still in vain
-	app.waitForTaxi(places);
-	assert.equal(app.placesLocked, true);
-	assert.equal(waits[0]?.tries, 0);
-	assert.ok(waits[0]?.nextTryAt !== undefined);
-	while (retries.length === 0) {
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
-	assert.equal((await retries[0]).phase, "noOffers");
+	// 2. Searching again in vain: one more request, from the first batch again, and no other
+	const again = await app.searchAgain(places);
+	assert.ok(again !== undefined);
+	assert.equal((await again.ended).phase, "noOffers");
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	assert.equal(new Set(rides.map(({ taskId }) => taskId)).size, 2);
 
-	// 3. The operators pay again: a later request gets a taxi, and the waiting ends with it. At this
-	//    speed the ride can be over before the rider first reads its task space, so the rider may
-	//    never see the assigned phase itself: the ride names its taxi either way
+	// 3. The operators pay again: searching again gets a taxi. At this speed the ride can be over
+	//    before the rider first reads its task space; the ride names its taxi either way
 	for (const { did } of world.operators) {
 		await world.setOperatorSuspended(did, false);
 	}
-	const assigned = await shown(
-		rides,
-		({ assignedAgent }) => assignedAgent !== undefined,
-	);
-	assert.notEqual(assigned.taskId, rides[0].taskId);
-	const ride = await retries.at(-1);
-	assert.equal(ride?.phase, "completed");
-	assert.equal(waits.at(-1), undefined);
+	const third = await app.searchAgain(places);
+	assert.ok(third !== undefined);
+	const ride = await third.ended;
+	assert.equal(ride.phase, "completed");
+	assert.ok(ride.assignedAgent !== undefined);
+	assert.deepEqual(ride.pickup, places.pickup);
 	assert.equal(app.placesLocked, false);
-	assert.deepEqual(errors, []);
-});
-
-test("a rider who stops waiting gets no more requests", async (t) => {
-	const { app, world, waits, retries, errors, places } = await appOnNetwork(
-		t,
-		{ ...DEFAULT_DEMO_CONFIG, waitRetryMs: 5_000 },
-		200,
-	);
-	for (const { did } of world.operators) {
-		await world.setOperatorSuspended(did, true);
-	}
-	const first = await app.request({
-		...places,
-		selectionMode: "auto",
-		autoSelect: false,
-	});
-	assert.equal((await first?.ended)?.phase, "noOffers");
-
-	app.waitForTaxi(places);
-	await app.stopWaiting();
-	assert.equal(app.placesLocked, false);
-	assert.equal(waits.at(-1), undefined);
-	assert.deepEqual(retries, []);
 	assert.deepEqual(errors, []);
 });

@@ -6,12 +6,13 @@ import type {
 	CrowdStats,
 	DemoEvent,
 	DemoSetup,
+	MapRider,
 	NextTimeScale,
 	Operator,
+	Presence,
 	ProtocolStep,
 	Ride,
 	RiderPlaces,
-	RiderWaiting,
 	Taxi,
 	Zone,
 } from "../../demo/autonomous_taxi/demo_events";
@@ -33,8 +34,6 @@ export interface DemoState {
 	ride?: Ride;
 	// Why the rider's app did not request the latest ride, if it did not
 	refusal?: string;
-	// The rider waits for a free taxi
-	waiting?: RiderWaiting;
 	tasks: Record<string, CoordinatorTask>;
 	steps: ProtocolStep[];
 	// Anomalies on the protocol: in the snapshot's steps, and every one since
@@ -51,6 +50,13 @@ export interface DemoState {
 	crowd?: CrowdStats;
 	// Its riders who wait at their pickups
 	crowdRiders: CrowdRider[];
+	// Who this page is signed in as: the name of the session
+	you?: { name: string };
+	// How many people use the demo now, and whether the settings everyone shares are locked
+	presence?: Presence;
+	// Where the other people present wait for their taxis; never their destinations. This
+	// page's own person is left out
+	riders: MapRider[];
 }
 
 export const EMPTY_DEMO_STATE: DemoState = {
@@ -58,6 +64,7 @@ export const EMPTY_DEMO_STATE: DemoState = {
 	operators: [],
 	taxis: [],
 	crowdRiders: [],
+	riders: [],
 	tasks: {},
 	steps: [],
 	anomalies: 0,
@@ -82,7 +89,6 @@ export function applyDemoEvent(
 				riderPlaces: event.riderPlaces,
 				ride: event.ride,
 				refusal: event.refusal,
-				waiting: event.waiting,
 				tasks: Object.fromEntries(
 					event.tasks.map((task) => [task.taskId, task]),
 				),
@@ -95,6 +101,9 @@ export function applyDemoEvent(
 				setup: event.setup,
 				crowd: event.crowd,
 				crowdRiders: event.crowdRiders ?? [],
+				you: event.you,
+				presence: event.presence,
+				riders: othersOf(event.riders ?? [], event.you),
 			};
 		}
 		case "zone":
@@ -130,6 +139,10 @@ export function applyDemoEvent(
 			return { ...state, crowd: event.crowd };
 		case "crowdRiders":
 			return { ...state, crowdRiders: event.riders };
+		case "presence":
+			return { ...state, presence: event.presence };
+		case "riders":
+			return { ...state, riders: othersOf(event.riders, state.you) };
 		case "taxiStatus":
 			return updateTaxi(state, event.did, { status: event.status });
 		case "taxiCourse":
@@ -140,8 +153,6 @@ export function applyDemoEvent(
 			return { ...state, refusal: event.reason, ride: undefined };
 		case "ride":
 			return { ...state, ride: event.ride, refusal: undefined };
-		case "riderWaiting":
-			return { ...state, waiting: event.waiting };
 		case "coordinatorTask":
 			return {
 				...state,
@@ -163,6 +174,11 @@ export function applyDemoEvent(
 		default:
 			return state;
 	}
+}
+
+// The people's riders but this page's own
+function othersOf(riders: MapRider[], you?: { name: string }): MapRider[] {
+	return riders.filter(({ name }) => name !== you?.name);
 }
 
 function updateTaxi(
@@ -187,13 +203,22 @@ export function taxiNameOf(state: DemoState, did: string): string {
 	return state.taxis.find((taxi) => taxi.did === did)?.displayName ?? did;
 }
 
-// The ride under way: not yet in an end phase
-// The rider's places stay where they are while a ride is under way or the rider waits for a
-// taxi; the runner refuses to move them then (rider_app.ts, placesLocked)
+// The rider's places stay where they are while a ride is under way; the runner refuses to move
+// them then (rider_app.ts, placesLocked)
 export function placesLocked(state: DemoState): boolean {
-	return rideUnderWay(state.ride) || state.waiting !== undefined;
+	return rideUnderWay(state.ride);
 }
 
+// Why the settings everyone shares cannot be changed now (several people use the demo); none
+// while they can
+export function sharedLock(state: DemoState): string | undefined {
+	return state.presence?.shared === true
+		? (state.presence.lockedReason ??
+				"Locked while several people use the demo")
+		: undefined;
+}
+
+// The ride under way: not yet in an end phase
 export function rideUnderWay(ride: Ride | undefined): boolean {
 	return (
 		ride !== undefined &&

@@ -151,6 +151,29 @@ test("a call for offers adds the zone of its feed space, once", () => {
 	);
 
 	assert.deepEqual(seenBy.task?.dispatchedZones, [DOWNTOWN_FEED]);
+	// A call that names no one in particular: every taxi of the zone may answer
+	assert.equal(seenBy.task?.candidates, undefined);
+});
+
+test("the taxis a call names grow with each wider batch", () => {
+	const { seenBy, observe } = watch();
+	const feed = { place: "feed", space: FEED_SPACE } as const;
+	observe(
+		seen(
+			COORDINATOR,
+			DISPATCH,
+			{ $type: DISPATCH, candidates: [TAXI_ONE] },
+			feed,
+		),
+		seen(
+			COORDINATOR,
+			DISPATCH,
+			{ $type: DISPATCH, candidates: [TAXI_ONE, TAXI_TWO] },
+			{ ...feed, action: "update" },
+		),
+	);
+	assert.deepEqual(seenBy.task?.candidates, [TAXI_ONE, TAXI_TWO]);
+	assert.deepEqual(seenBy.task?.dispatchedZones, [DOWNTOWN_FEED]);
 });
 
 test("an accept puts the taxi's offer out with its terms, a decline leaves the taxi free", () => {

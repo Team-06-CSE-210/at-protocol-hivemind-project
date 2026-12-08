@@ -6,10 +6,11 @@ import type { TaxiConfig, TaxiFleetConfig } from "./taxi_behavior.js";
 // The demo at another size: the scenario's fleet grown (or cut) to a number of taxis, and random
 // rides, for the crowd of riders (crowd.ts) and the load test (scripts/load/). Where the added
 // taxis and the riders go is config/spawn_zones.json: each zone's share of them. A zone's taxis
-// are copies of the vehicles of an operator that serves it, each with its own id, plate and name,
-// cruising in that zone (TaxiConfig.homeZone) and starting at a uniform random point of it; with
-// a route service, on the road nearest that point (startsOnRoads). A rider's ride starts at a
-// uniform random point of a zone drawn by the riders' shares and stays in that zone.
+// are copies of the vehicles of the operators that serve it, taken in turn, each with its own id,
+// plate and name, cruising in that zone (TaxiConfig.homeZone) and starting at a uniform random
+// point of it; with a route service, on the road nearest that point (startsOnRoads). A rider's
+// ride starts in a zone drawn by the riders' shares and ends 1 to 15 km away, anywhere a zone that
+// covers the pickup covers too, so the taxis of that zone can take the whole ride (rideFrom).
 // Operators on private zones keep their own vehicles. Cutting the fleet keeps each public
 // operator's first vehicles, in the proportion the operators have now.
 // Used by: run_demo.ts (--taxis), crowd.ts, scripts/load/load_driver.ts
@@ -23,8 +24,8 @@ const E7 = 10_000_000;
 const METERS_PER_DEGREE = 111_320;
 // Rides of the crowd: at least and at most this far, as the crow flies
 const MIN_RIDE_METERS = 1_000;
-const MAX_RIDE_METERS = 6_000;
-// Tries for a ride that fits (in its zone, near roads) before giving up for now
+const MAX_RIDE_METERS = 15_000;
+// Tries for a ride that fits (its drop-off in reach and covered) before giving up for now
 const MAX_RIDE_ATTEMPTS = 200;
 // Copies placed on the roads at once (each one route request; the router keeps its own pace)
 const ROAD_START_CONCURRENCY = 8;
@@ -161,26 +162,77 @@ export function pointIn(coverage: Coverage, random: () => number): GeoPoint {
 	throw new Error("No point found in the coverage");
 }
 
-// A ride of the crowd in one zone, 1 to 6 km as the crow flies: the pickup a uniform random point
-// of the zone, the drop-off in it too, and with nearRoad both near a road. Drawn again until it
-// fits; undefined if none fits in MAX_RIDE_ATTEMPTS tries
-export function rideIn(
-	coverage: Coverage,
+// Places on the roads the demo knows, to draw a ride's ends from (road_cells.ts)
+export interface KnownRoads {
+	sample(
+		random: () => number,
+		fits: (place: GeoPoint) => boolean,
+	): GeoPoint | undefined;
+}
+
+// A ride of the crowd from the zone drawn, 1 to 15 km as the crow flies, to anywhere one of the
+// zones that cover the pickup covers too: the taxis of that zone can take the whole ride
+// (coversWholeTask). With known roads both ends are places on them; without, the pickup is a
+// uniform random point of the zone. Undefined when no ride fits for now: no known road in the
+// zone yet, or none at a fitting distance
+export function rideFrom(
+	zone: WeightedZone,
+	zones: readonly WeightedZone[],
 	random: () => number,
-	nearRoad?: (point: GeoPoint) => boolean,
+	roads?: KnownRoads,
 ): { pickup: GeoPoint; dropoff: GeoPoint } | undefined {
+	if (roads !== undefined) {
+		const pickup = roads.sample(random, (place) =>
+			covers(zone.coverage, place),
+		);
+		const dropoff =
+			pickup === undefined
+				? undefined
+				: destinationFrom(pickup, zones, random, roads);
+		return pickup === undefined || dropoff === undefined
+			? undefined
+			: { pickup, dropoff };
+	}
 	for (let attempt = 0; attempt < MAX_RIDE_ATTEMPTS; attempt++) {
-		const pickup = pointIn(coverage, random);
+		const pickup = pointIn(zone.coverage, random);
+		const dropoff = destinationFrom(pickup, zones, random, undefined, 1);
+		if (dropoff !== undefined) {
+			return { pickup, dropoff };
+		}
+	}
+	return undefined;
+}
+
+// A destination for a ride from the pickup, as rideFrom draws one: 1 to 15 km away, where a zone
+// that covers the pickup covers too; on a known road if there are any. A person's next ride
+// starts where the last one ended, and goes here (run_demo.ts). Undefined when none fits
+export function destinationFrom(
+	pickup: GeoPoint,
+	zones: readonly WeightedZone[],
+	random: () => number,
+	roads?: KnownRoads,
+	attempts = MAX_RIDE_ATTEMPTS,
+): GeoPoint | undefined {
+	const covering = zones.filter(({ coverage }) => covers(coverage, pickup));
+	const fits = (dropoff: GeoPoint) => {
+		const meters = straightLineDistance(pickup, dropoff);
+		return (
+			meters >= MIN_RIDE_METERS &&
+			meters <= MAX_RIDE_METERS &&
+			covering.some(({ coverage }) => covers(coverage, dropoff))
+		);
+	};
+	if (roads !== undefined) {
+		return roads.sample(random, fits);
+	}
+	for (let attempt = 0; attempt < attempts; attempt++) {
 		const dropoff = offset(
 			pickup,
 			MIN_RIDE_METERS + random() * (MAX_RIDE_METERS - MIN_RIDE_METERS),
 			random() * 2 * Math.PI,
 		);
-		if (
-			covers(coverage, dropoff) &&
-			(nearRoad === undefined || (nearRoad(pickup) && nearRoad(dropoff)))
-		) {
-			return { pickup, dropoff };
+		if (fits(dropoff)) {
+			return dropoff;
 		}
 	}
 	return undefined;
@@ -251,26 +303,31 @@ export function scaledFleet(
 	}
 
 	// More: every configured vehicle, and copies by the zones' shares. A zone's copies come from
-	// the first operator that serves it, its vehicles in turn
+	// the public operators that serve it, in turn (in the scenario's order), each copy from its
+	// operator's vehicles in turn
 	const added = new Map<string, TaxiConfig[]>();
 	const copies: string[] = [];
 	const toAdd = taxiCount - configured;
 	for (const zone of taxiZones) {
-		const operator = scenario.operators.find(
+		const serving = scenario.operators.filter(
 			(candidate) =>
-				!isPrivate(candidate) && candidate.feeds.includes(zone.rkey),
+				!isPrivate(candidate) &&
+				candidate.feeds.includes(zone.rkey) &&
+				candidate.vehicles.length > 0,
 		);
-		if (operator === undefined || operator.vehicles.length === 0) {
+		if (serving.length === 0) {
 			throw new Error(
 				`spawn_zones.json: no operator with vehicles serves ${zone.rkey}`,
 			);
 		}
-		const own = operator.vehicles.map(
-			(id) => vehicleById.get(id) as TaxiConfig,
-		);
-		const list = added.get(operator.name) ?? [];
 		const count = toAdd === 0 ? 0 : Math.max(1, Math.round(toAdd * zone.share));
 		for (let index = 0; index < count; index++) {
+			const operator = serving[index % serving.length];
+			const own = operator.vehicles.map(
+				(id) => vehicleById.get(id) as TaxiConfig,
+			);
+			const list = added.get(operator.name) ?? [];
+			added.set(operator.name, list);
 			const number = own.length + list.length + 1;
 			const template = own[(number - 1) % own.length];
 			const id = `${template.id.replace(/-\d+$/, "")}-${number}`;
@@ -281,10 +338,10 @@ export function scaledFleet(
 				plate: `${template.plate.replace(/-\d+$/, "")}-${String(number).padStart(3, "0")}`,
 				start: pointIn(zone.coverage, random),
 				homeZone: zone.rkey,
+				pricing: fleet.pricingByZone?.[zone.rkey] ?? template.pricing,
 			});
 			copies.push(id);
 		}
-		added.set(operator.name, list);
 	}
 	const operators = scenario.operators.map((operator) => ({
 		...operator,

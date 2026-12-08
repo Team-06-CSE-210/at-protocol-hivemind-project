@@ -102,7 +102,7 @@ Every start is a new PDS with a new DID and no accounts. Its data goes to a rand
 npm run coordinator -- --local
 ```
 
-It logs in as `coordinator.test`, checks that its DID document carries both entries (it refuses to start otherwise), follows the request and offer intakes and the PDS's firehose, and listens on port 2590 for `register`, `setFeedMember` and the PDS's `checkAccess` calls. It prints `Coordinator did:plc:... listening on port 2590`. Its data stays in memory, like the local PDS's; there is no payment service, so operators are active as soon as they register. Add `--log protocol.jsonl` to write the protocol log.
+It logs in as `coordinator.test`, checks that its DID document carries both entries (it refuses to start otherwise), follows the request and offer intakes and the PDS's firehose, and listens on port 2590 for `register`, `setFeedMember`, `setTimingScale` (its own account only) and the PDS's `checkAccess` calls. It prints `Coordinator did:plc:... listening on port 2590`. Its data stays in memory, like the local PDS's; there is no payment service, so operators are active as soon as they register. Add `--log protocol.jsonl` to write the protocol log.
 
 ### 7. Run the demo (terminal 3)
 

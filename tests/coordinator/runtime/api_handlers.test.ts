@@ -192,6 +192,51 @@ describe("setFeedMember", () => {
 // checkUserAccess
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+describe("setTimingScale", () => {
+	test("only the coordinator's own account stretches the timings, once the task runner runs", async () => {
+		const { stores } = setUp();
+		const asked: number[] = [];
+		let running = false;
+		const api = new CoordinatorApiHandlers({
+			coordinator: COORDINATOR,
+			stores,
+			gateway: { getRecord: async () => undefined },
+			indexer: new PublicIndexer({
+				gateway: { watchPublic: async () => () => {} },
+				publicIndex: stores.publicIndex,
+				spaces: new FakeSpaceService(),
+			}),
+			clock: new ManualClock(START),
+			timing: () =>
+				running
+					? {
+							setTimingScale: (percent) => {
+								asked.push(percent);
+								return { percent, assignmentIntervalMs: percent * 100 };
+							},
+						}
+					: undefined,
+		});
+		await rejectsWith(
+			api.setTimingScale(TAXI_ONE, { percent: 1_000 }),
+			"NotCoordinator",
+		);
+		await rejectsWith(
+			api.setTimingScale(COORDINATOR, { percent: 1_000 }),
+			"NotReady",
+		);
+		running = true;
+		assert.deepEqual(
+			await api.setTimingScale(COORDINATOR, { percent: 1_000 }),
+			{
+				percent: 1_000,
+				assignmentIntervalMs: 100_000,
+			},
+		);
+		assert.deepEqual(asked, [1_000]);
+	});
+});
+
 describe("checkUserAccess", () => {
 	async function seeded() {
 		const context = setUp();

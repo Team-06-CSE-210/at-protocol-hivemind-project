@@ -67,6 +67,38 @@ const CATEGORIES: Record<string, StepCategory> = {
 // A step before the runner numbers it
 export type StepDraft = Omit<ProtocolStep, "id">;
 
+// The coordinator writes a task's state again whenever it publishes the task, also when the
+// state stays the same (when it asks for precise offers, say). Such a write says nothing new and
+// is no step of its own. Remembers the last state of the newest tasks
+export class RepeatedStates {
+	private readonly last = new Map<string, string>();
+
+	constructor(private readonly maxTasks = 10_000) {}
+
+	// Whether the entry writes the state its task already had
+	repeats(entry: ProtocolLogEntry): boolean {
+		if (
+			entry.type !== "record" ||
+			entry.collection !== TASK_STATE ||
+			entry.action === "delete" ||
+			entry.record === undefined
+		) {
+			return false;
+		}
+		const key = `${entry.space ?? ""} ${entry.rkey}`;
+		const value = JSON.stringify(entry.record);
+		const repeated = this.last.get(key) === value;
+		// Newest last, so the first is the one to forget
+		this.last.delete(key);
+		this.last.set(key, value);
+		if (this.last.size > this.maxTasks) {
+			const [oldest] = this.last.keys();
+			this.last.delete(oldest);
+		}
+		return repeated;
+	}
+}
+
 // Names for the steps: an account by DID, a zone by the feed space it is dispatched into
 export interface StepNames {
 	nameOf(did: string): string;
@@ -168,8 +200,13 @@ function describeRecord(
 		case REQUEST:
 			return describeRequest(record);
 		case DISPATCH: {
-			// Two-step offers (ADR-013): the dispatch is written again with the agents asked
+			// Two-step offers (ADR-013): the dispatch is written again with the agents asked; once
+			// the task is assigned, again with the winner, which closes it (ADR-018). It still names
+			// the agents asked then, so the winner comes first
 			const dispatch = hivemind.coordinator.dispatch.main.safeParse(record);
+			if (dispatch.success && dispatch.value.assignedAgent !== undefined) {
+				return `closed the call for offers in ${zone ?? "a zone"}: assigned to ${names.nameOf(dispatch.value.assignedAgent)}`;
+			}
 			const asked = dispatch.success
 				? dispatch.value.refine?.agents
 				: undefined;

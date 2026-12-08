@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { GeoPoint } from "../../../demo/autonomous_taxi/demo_events.js";
 import { RoadCells } from "../../../demo/autonomous_taxi/simulation/road_cells.js";
 import { straightLineDistance } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
+import { seededRandom } from "../../../demo/autonomous_taxi/simulation/scaled_fleet.js";
 
-// Places on roads the demo knows, for the crowd's check that a ride starts and ends near a road
-// (crowd.ts): within the reach of a known place, and never beyond it.
+// Places on roads the demo knows, for the crowd (crowd.ts): whether a point lies within the reach
+// of a known place, and never beyond it, and known places drawn for a ride's ends.
 
 // About 0.0009° of latitude are 100 m
 const METERS_PER_E7_LAT = 111_320 / 10_000_000;
@@ -57,4 +59,32 @@ test("near agrees with the distance to the nearest known place", () => {
 			assert.equal(roads.near(point, 500), false);
 		}
 	}
+});
+
+test("sample draws known places that fit, and none when none fits", () => {
+	const roads = new RoadCells();
+	const random = seededRandom(4);
+	assert.equal(
+		roads.sample(random, () => true),
+		undefined,
+	);
+	const places = Array.from({ length: 50 }, (_, index) => ({
+		latE7: 327_000_000 + index * 20_000,
+		lonE7: -1_172_000_000,
+	}));
+	roads.note(places);
+	const north = (place: GeoPoint) => place.latE7 >= 327_500_000;
+	for (let draw = 0; draw < 20; draw++) {
+		const place = roads.sample(random, north);
+		assert.ok(place !== undefined && north(place));
+		assert.ok(
+			places.some(
+				({ latE7, lonE7 }) => latE7 === place.latE7 && lonE7 === place.lonE7,
+			),
+		);
+	}
+	assert.equal(
+		roads.sample(random, () => false),
+		undefined,
+	);
 });
