@@ -62,12 +62,13 @@ export function openSqliteStores(
 		mkdirSync(dirname(databasePath), { recursive: true });
 	}
 	const database = new DatabaseSync(databasePath);
-	// A write-ahead log, synced at checkpoints: a stored task no longer waits for the disk twice
-	// (sqlite.org/wal.html). A power cut can lose the last moments' writes, never the file's
-	// consistency; the coordinator then reads those records from its spaces again (ADR-007).
-	// The log lives next to the file (-wal, -shm) and is folded into it on close()
+	// A write-ahead log: a stored task waits for the disk once, not twice (sqlite.org/wal.html).
+	// Synced at every commit (FULL), so what is stored survives a power cut: an assignment is
+	// stored before it is published, and a restart that had lost it would take the task for one
+	// still collecting and its agent for free. The log lives next to the file (-wal, -shm) and is
+	// folded into it on close()
 	if (databasePath !== IN_MEMORY_DATABASE) {
-		database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+		database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
 	}
 	database.exec(COORDINATOR_SCHEMA);
 	// Built anew at every start, so it always matches OPEN_TASKS (one pass over the tasks)

@@ -520,7 +520,7 @@ A second fault had the same effect on the search: Node.js fires a timer up to a 
 
 - **The open tasks are found through an index.** SQLite: a partial index `tasks_open` over the condition `listOpen` asks for (not in an end phase, or `published` 0), built anew at each start so it always matches the query. In memory: a set kept as tasks are put, and each task's record links kept by task.
 - **Statements are prepared once** per connection and kept.
-- **The database file uses a write-ahead log** with `synchronous = NORMAL`: a stored task no longer waits for the disk twice. A power cut can lose the last moments' writes, never the file's consistency; the coordinator reads those records from its spaces again (ADR-007). In-memory databases are unchanged.
+- **The database file uses a write-ahead log**, synced at every commit (`synchronous = FULL`): a stored task waits for the disk once, not twice, and what is stored survives a power cut. `NORMAL` would be faster still, but could lose the last moments' writes, and a lost assignment is not read back from its space: after the restart the task would count as collecting and its agent as free. In-memory databases are unchanged.
 - **The tasks that wait for a refinement decision are counted in memory**, kept as tasks are stored and rebuilt at start, instead of listing the store for every shortlist.
 - **A timer never fires before its time.** `systemClock.setTimer` arms again for what is left; and a round schedules the next one after its own time, whatever the clock says.
 

@@ -13,6 +13,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# The image the osrm service runs, so the files fit it: OSRM_IMAGE from the environment, else from
+# deploy/.env as docker compose reads it, else OSRM's own
+if [[ -z "${OSRM_IMAGE:-}" && -f .env ]]; then
+	OSRM_IMAGE="$(sed -n 's/^OSRM_IMAGE=//p' .env | tail -n 1)"
+fi
 IMAGE="${OSRM_IMAGE:-ghcr.io/project-osrm/osrm-backend}"
 EXTRACT_URL="${1:-${OSRM_EXTRACT_URL:-https://download.openstreetmap.fr/extracts/north-america/us-west/california/san_diego-latest.osm.pbf}}"
 DATA=data/osrm

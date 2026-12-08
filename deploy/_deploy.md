@@ -300,7 +300,7 @@ The demo's taxis ask a route service for every ride and, where they can, for eve
    ```
    ./prepare_osrm.sh
    ```
-   Another area: pass the URL of its `.osm.pbf` extract (`./prepare_osrm.sh https://download.geofabrik.de/north-america/us/california/socal-latest.osm.pbf`); the area must hold every zone the taxis serve. OSRM keeps its files in memory, so a larger area needs more of it.
+   The script uses the image the service will run (`OSRM_IMAGE` in `.env`, step 2): to pin a release, set it before this step, and run the script again after changing it, since OSRM refuses files another version made. Another area: pass the URL of its `.osm.pbf` extract (`./prepare_osrm.sh https://download.geofabrik.de/north-america/us/california/socal-latest.osm.pbf`); the area must hold every zone the taxis serve. OSRM keeps its files in memory, so a larger area needs more of it.
 2. In `.env`, uncomment `COMPOSE_PROFILES=osrm` (with a second PDS: `COMPOSE_PROFILES=demo-pds,osrm`). The profile makes every `docker compose` command, the deploy's too, include the route service. `OSRM_IMAGE` there pins OSRM's image to a release (`ghcr.io/project-osrm/osrm-backend:<tag>`); without it, the image's latest.
 3. Start it and ask it for a route, from the demo's container (the service has no port outside the server):
    ```

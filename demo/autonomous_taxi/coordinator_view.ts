@@ -29,8 +29,8 @@ const DISPATCH = hivemind.coordinator.dispatch.$nsid;
 const TASK_STATE = hivemind.coordinator.taskState.$nsid;
 const ASSIGNMENT = hivemind.coordinator.assignment.$nsid;
 
-// Tasks kept, the newest: a task is read while it runs, and the page asks for its own a while
-// longer. The crowd alone starts several a minute, so a view that kept them all would grow for
+// Tasks kept, the newest, and every task still running: a task is read while it runs, and the
+// page asks for its own a while longer. The crowd alone starts several a minute, so a view that kept them all would grow for
 // as long as the demo runs
 const MAX_TASKS = 1_000;
 
@@ -69,7 +69,7 @@ export class CoordinatorView {
 
 	constructor(private readonly hooks: CoordinatorViewHooks) {}
 
-	// The tasks seen so far, the newest MAX_TASKS
+	// The tasks seen so far: those still running, and of the ended ones the newest up to MAX_TASKS in all
 	get allTasks(): CoordinatorTask[] {
 		return [...this.tasks.values()];
 	}
@@ -230,11 +230,18 @@ export class CoordinatorView {
 
 	private update(task: CoordinatorTask): void {
 		this.tasks.set(task.taskId, task);
-		// A Map keeps the order its keys were first set in: the first is the oldest task
+		// Over the cap, the oldest task that has ended goes (a Map keeps the order its keys were
+		// first set in). A task still running stays, with the taxis that offered, until its end
+		// has been seen: its taxi is freed by that end. There are never more running tasks than
+		// riders, so the view is over its cap only while none of its tasks has ended
 		if (this.tasks.size > MAX_TASKS) {
-			const [oldest] = this.tasks.keys();
-			this.tasks.delete(oldest);
-			this.offered.delete(oldest);
+			for (const [taskId, { phase }] of this.tasks) {
+				if (phase !== undefined && isEndPhase(phase)) {
+					this.tasks.delete(taskId);
+					this.offered.delete(taskId);
+					break;
+				}
+			}
 		}
 		this.hooks.onTask(task);
 	}
