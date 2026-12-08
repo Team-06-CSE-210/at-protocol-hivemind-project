@@ -209,7 +209,13 @@ function RequestForm({
 	const [sending, setSending] = useState(false);
 	// The ride whose prompt the rider answered; the prompt stays until then
 	const [answered, setAnswered] = useState<string>();
-	const outcome = ride?.phase === undefined ? undefined : OUTCOME[ride.phase];
+	// A ride cancelled with the rider on board: they got out on the way
+	const outcome =
+		ride?.phase === "cancelled" && ride.progress === "inProgress"
+			? "You got out before the destination; the next ride starts there."
+			: ride?.phase === undefined
+				? undefined
+				: OUTCOME[ride.phase];
 	const wait = riderPlaces?.waitSeconds;
 
 	// From the places as the page shows them: a pin moved a moment ago counts, even if the
@@ -698,15 +704,20 @@ function ActiveRide({
 				</div>
 			)}
 
-			{!onBoard && (
-				<button
-					type="button"
-					className="text-button"
-					onClick={() => send({ type: "cancelRide", taskId: ride.taskId })}
-				>
-					Cancel request
-				</button>
-			)}
+			{/* Picked up (or the taxi waits at the pickup): getting out ends the ride where the taxi
+			    is now, which cancels the task; the taxi stops and is free again */}
+			<button
+				type="button"
+				className="text-button"
+				title={
+					onBoard
+						? "Get out where the taxi is now; it is free again"
+						: undefined
+				}
+				onClick={() => send({ type: "cancelRide", taskId: ride.taskId })}
+			>
+				{onBoard ? "Exit ride" : "Cancel request"}
+			</button>
 		</div>
 	);
 }

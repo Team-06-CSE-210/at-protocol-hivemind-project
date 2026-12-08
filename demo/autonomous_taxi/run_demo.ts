@@ -828,14 +828,21 @@ async function main(): Promise<void> {
 			Math.random,
 			router === undefined ? undefined : knownRoads,
 		) ?? { pickup, dropoff };
-	// A person's ride took them to their destination: their next ride starts where they got out,
-	// to a destination drawn as the first one was (else back to where they came from), so the map
-	// shows them where the taxi left them
-	const arrived = (session: string, ride: Ride) => {
-		if (ride.phase !== "completed") {
+	// A person got out of the taxi: at their destination, or on the way (Exit ride: they cancelled
+	// with the taxi on the ride, which stops it where it is). Their next ride starts where they got
+	// out, to a destination drawn as the first one was (else back to where they came from), so the
+	// map shows them where the taxi left them
+	const gotOut = (session: string, ride: Ride) => {
+		const pickup =
+			ride.phase === "completed"
+				? (ride.riderDropoff ?? ride.dropoff)
+				: ride.phase === "cancelled" && ride.progress === "inProgress"
+					? world.taxis.find(({ did }) => did === ride.assignedAgent)?.behavior
+							.currentPosition
+					: undefined;
+		if (pickup === undefined) {
 			return;
 		}
-		const pickup = ride.riderDropoff ?? ride.dropoff;
 		const dropoff =
 			destinationFrom(
 				pickup,
@@ -855,7 +862,7 @@ async function main(): Promise<void> {
 	const followRide = (session: string, app: RiderApp, ended: Promise<Ride>) =>
 		ended
 			.then((ride) => {
-				arrived(session, ride);
+				gotOut(session, ride);
 				return report(ride);
 			})
 			.then(() => suggestRoadside(session, app))
