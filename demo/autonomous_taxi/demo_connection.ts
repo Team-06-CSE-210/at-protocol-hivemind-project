@@ -60,6 +60,10 @@ export const DEMO_INVITE_CODE_VARIABLE = "HIVEMIND_DEMO_INVITE_CODE";
 // Uses of an invite code the runner makes with PDS_ADMIN_PASSWORD: the next accounts it creates,
 // the demo's own at its default size and those of the people who sign in
 const INVITE_CODE_USES = 50;
+// Waits before deleting an account again, after the PDS could not be reached or answered with a
+// server error: three tries within about four seconds, so a stopping runner still gets them all
+// done (deploy/docker-compose.yml, stop_grace_period)
+const DELETE_RETRY_DELAYS_MS = [1_000, 3_000];
 // The coordinator's procedure for its network timings (ADR-020)
 const SET_TIMING_SCALE = "com.hivemind-network.coordinator.setTimingScale";
 
@@ -424,7 +428,9 @@ export async function connectToPds(
 		};
 	};
 
-	// An account deleted by the PDS admin (com.atproto.admin.deleteAccount)
+	// An account deleted by the PDS admin (com.atproto.admin.deleteAccount), tried again after
+	// DELETE_RETRY_DELAYS_MS while the PDS cannot be reached or answers with a server error; a
+	// refusal (4xx) is final
 	const adminPassword = environment[DEFAULT_PDS_CONFIG.adminPasswordVariable];
 	const removeParticipant = async (did: Did): Promise<boolean> => {
 		if (adminPassword === undefined || adminPassword === "") {
@@ -433,23 +439,37 @@ export async function connectToPds(
 		const credentials = Buffer.from(`admin:${adminPassword}`).toString(
 			"base64",
 		);
-		const response = await fetch(
-			`${accountsPdsUrl}/xrpc/com.atproto.admin.deleteAccount`,
-			{
-				method: "POST",
-				headers: {
-					authorization: `Basic ${credentials}`,
-					"content-type": "application/json",
-				},
-				body: JSON.stringify({ did }),
-			},
-		);
-		if (!response.ok) {
-			throw new Error(
+		let failure: unknown;
+		for (const delayMs of [0, ...DELETE_RETRY_DELAYS_MS]) {
+			await new Promise((resolve) => setTimeout(resolve, delayMs));
+			let response: Response;
+			try {
+				response = await fetch(
+					`${accountsPdsUrl}/xrpc/com.atproto.admin.deleteAccount`,
+					{
+						method: "POST",
+						headers: {
+							authorization: `Basic ${credentials}`,
+							"content-type": "application/json",
+						},
+						body: JSON.stringify({ did }),
+					},
+				);
+			} catch (error) {
+				failure = error;
+				continue;
+			}
+			if (response.ok) {
+				return true;
+			}
+			failure = new Error(
 				`Deleting ${did} failed: ${response.status} ${await response.text()}`,
 			);
+			if (response.status < 500) {
+				break;
+			}
 		}
-		return true;
+		throw failure;
 	};
 
 	return {

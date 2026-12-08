@@ -91,6 +91,8 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.coordinator
     restart: unless-stopped
+    # On a stop the runner signs everyone out and deletes their riders first (run_demo.ts)
+    stop_grace_period: 20s
     env_file: ./demo.env
     environment:
       DEMO_USER: ${DEMO_USER:-hivemind}

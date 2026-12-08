@@ -139,6 +139,9 @@ interface Person {
 type Hooks = UserHooks<Person>;
 const TAXIS_VARIABLE = "HIVEMIND_DEMO_TAXIS";
 const CROWD_VARIABLE = "HIVEMIND_DEMO_CROWD";
+// How long a stopping runner signs people out before it ends anyway: a little less than Docker
+// waits before it kills the process (deploy/docker-compose.yml, stop_grace_period)
+const STOP_LIMIT_MS = 15_000;
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Start
@@ -423,6 +426,34 @@ async function main(): Promise<void> {
 			onError: reportError,
 		},
 	);
+	// Stopping (docker compose stop or restart, a deploy, Ctrl+C): no one signs in any more and
+	// everyone is signed out as a sign-out does it, their rides cancelled and their accounts
+	// deleted, then the process ends. A second signal ends it at once
+	if (!headless) {
+		let stopping = false;
+		const stop = (signal: NodeJS.Signals) => {
+			if (stopping) {
+				process.exit(1);
+			}
+			stopping = true;
+			console.log(`${signal}: signing everyone out before stopping`);
+			setTimeout(() => {
+				console.log("Not everyone was signed out in time: stopping anyway");
+				process.exit(1);
+			}, STOP_LIMIT_MS).unref();
+			sessions
+				.close(
+					"The demo is restarting, so you were signed out. Sign in again in a minute.",
+				)
+				.catch(reportError)
+				.finally(() => {
+					stream.close();
+					process.exit(0);
+				});
+		};
+		process.on("SIGTERM", stop);
+		process.on("SIGINT", stop);
+	}
 	if (!headless) {
 		stream.send({ type: "setup", setup });
 		stream.listen(sessions, async (command, session) => {
