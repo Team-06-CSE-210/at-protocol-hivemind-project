@@ -46,7 +46,7 @@ import {
 } from "./demo_network.js";
 import { EventStream } from "./event_stream.js";
 import { placeNamerOf } from "./place_names.js";
-import { type StepDraft, stepOf } from "./protocol_steps.js";
+import { RepeatedStates, type StepDraft, stepOf } from "./protocol_steps.js";
 import { RiderApp } from "./rider_app.js";
 import {
 	OsrmRoadRouter,
@@ -258,6 +258,7 @@ async function main(): Promise<void> {
 	// Tasks whose end the observer has logged, and who waits for the next one
 	const observedEnds = new Set<string>();
 	const endWaiters = new Set<() => void>();
+	const repeatedStates = new RepeatedStates();
 	const onProtocolLog = (entry: ProtocolLogEntry) => {
 		protocolLog?.write(entry);
 		if (isEarlier(entry)) {
@@ -276,6 +277,10 @@ async function main(): Promise<void> {
 		// The crowd's rides only count; the page follows its own rider's step by step
 		crowd?.observe(entry);
 		if (entry.taskId !== undefined && crowd?.owns(entry.taskId)) {
+			return;
+		}
+		// A task state written again unchanged is no step
+		if (repeatedStates.repeats(entry)) {
 			return;
 		}
 		const step = stepOf(entry, stepNames);
