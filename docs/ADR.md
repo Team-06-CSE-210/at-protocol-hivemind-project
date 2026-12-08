@@ -581,3 +581,31 @@ Measured with OSRM 26.4.0 on a generated road network of the county's size (154,
 - The times are those of OSRM's car profile, without live traffic; rush hour looks like midnight. A demo that should show traffic keeps Mapbox.
 - The road data ages; `prepare_osrm.sh` fetches it anew when run again. A place outside the prepared area is snapped to the nearest road inside it, so the area must hold every zone.
 - Not yet run: the server with San Diego County's own extract, and the `osrm` container itself. The steps of `prepare_osrm.sh` ran with OSRM's tools outside Docker. `deploy/_deploy.md` (Routes of our own) ends with a request that shows whether the service answers.
+
+## ADR-024: An agent that says it is available again has dropped its task
+
+Date: 2026-12-08. Status: proposed (fix/dropped-rides-and-zone-fares).
+
+### Context
+
+An assigned task ends when its agent writes `completed` or `failed`, or when the agent never starts (ADR-010). ADR-010 left one case open: an agent that goes silent after it started still holds its task, and with ADR-008 the coordinator never assigns that agent again, even after a restart, which rebuilds the reservations from the stored tasks.
+
+A restart of the agents is such a case, and the demo's deployment does it at every deploy: the runner's taxis start anew, know nothing of the rides they were on, and never write the end of them. On the demo server, after a reboot and a deploy on one evening, 88 of 99 assigned tasks were rides of taxis that had been restarted. The map showed those taxis as free; the coordinator did not ask them. Rides went to taxis far away while free ones stood next to the rider, and then to no one: a request found no agent to ask in two searches and ended in `noOffers`.
+
+Reproduced on a local PDS (40 taxis, 20 riders, the runner and the coordinator stopped while 20 rides were under way and started again): the 20 taxis stayed reserved, and of the next 75 requests 49 ended in `noOffers`, 34 of them without a single agent asked.
+
+### Decision
+
+- **An agent reports busy while it carries a task out.** The SDK's status reporter already does, whatever the behavior says, and writes a status when the agent starts (ADR-017).
+- **So an assigned agent that had started and now reports `available` no longer carries its task out.** The coordinator gives it `TasksConfig.abandonWindowMs` (60 s) from that status. Progress from the agent, or a busy status, calls the window off. Without either the task ends in `failed` with `taskState.failureReason` `agentAbandoned`, and the agent is free again.
+- The window is needed because statuses and progress travel through different spaces: the status after a task's end can reach the coordinator before the `completed` it follows, and one written just before an assignment can arrive after the agent's first progress.
+- The window counts from the first such status; later ones do not put it off. After a restart of the coordinator it counts from when the task space is followed again, as the start window does (ADR-010).
+- A status from before the agent's first progress does not count: every agent is available when it is assigned. That case stays with the start window.
+
+### Consequences
+
+- In the reproduction above, with this change: the 20 rides ended as `agentAbandoned` about 90 s after the restart (the runner's start, then the window), and every taxi was asked again. The 16 requests made in those 90 s still ended in `noOffers`; none did after.
+- A requester learns within about a minute that the ride will not be finished. As with `agentDidNotStart`, the task is not handed to another agent; the requester asks again. The SDK's task handle closes on it without waiting for an agent report.
+- An agent that never reports a status is not affected: only an `available` status starts the window. An agent that dies and does not come back still holds its task. A deadline for that needs the coordinator to count on the status heartbeat (every 5 min from the SDK), which it does not yet.
+- An agent whose `completed` cannot be written for longer than the window, after its `available` status was, has its task marked failed. The agent is free either way.
+- Tasks stranded before this change are not ended by it until their agents report a status again, which every running agent does within 5 minutes.

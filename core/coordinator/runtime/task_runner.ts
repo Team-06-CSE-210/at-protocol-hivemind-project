@@ -109,6 +109,9 @@ interface RunningTask {
 	// When this process began to follow the task space: its first sync has delivered every
 	// record written before, progress included (ADR-010)
 	followedAt?: number;
+	// Since when the assigned agent, after it had started, says it is available again: it may
+	// have dropped the task (ADR-024). Cleared by its next progress or busy status
+	availableSince?: number;
 }
 
 // A task whose writes failed: how often so far, and the timer of the next attempt
@@ -335,9 +338,12 @@ export class TaskRunner {
 	}
 
 	async handleOfferChange(change: RecordChange): Promise<void> {
-		// An agent's status: kept for the pre-filter, nothing else to do (ADR-017)
+		// An agent's status: kept for the pre-filter (ADR-017), and looked at for the task the
+		// agent holds (ADR-024)
 		if (!this.stopped && change.collection === STATUS_COLLECTION) {
-			this.statuses.apply(change);
+			if (this.statuses.apply(change)) {
+				this.noteStatusOfAssigned(change.author);
+			}
 			return;
 		}
 		if (this.stopped || change.collection !== OFFER_COLLECTION) {
@@ -1507,6 +1513,54 @@ export class TaskRunner {
 		}
 	}
 
+	// The assigned agent had started, then said it is available again, and reported neither
+	// progress nor busy within the abandon window: it no longer carries the task out (it was
+	// restarted and knows nothing of it, say). The task fails and the agent is free again
+	// (ADR-024). Checked again here: the agent may have gone on meanwhile
+	private async failAbandoned(taskId: TaskId): Promise<void> {
+		const task = await this.dependencies.stores.tasks.get(taskId);
+		const agent = task?.state.assignedAgent;
+		if (
+			task?.state.phase === "assigned" &&
+			task.agentStartedAt !== undefined &&
+			agent !== undefined &&
+			this.running.get(taskId)?.availableSince !== undefined &&
+			this.statuses.isAvailable(agent)
+		) {
+			await this.finish(task, "failed", "agentAbandoned");
+		}
+	}
+
+	// A status arrived from an agent that holds a task. While it carries the task out an agent
+	// reports busy (the SDK does, whatever its behavior says), so one that had started and now
+	// says it is available has dropped the task, or its status is on its way past its progress:
+	// the abandon window tells which. Busy again: the window is off
+	private noteStatusOfAssigned(agent: Did): void {
+		const taskId = this.activeTaskOfAgent.get(agent);
+		if (taskId === undefined) {
+			return;
+		}
+		this.enqueue(taskId, async () => {
+			const task = await this.dependencies.stores.tasks.get(taskId);
+			if (
+				task?.state.phase !== "assigned" ||
+				task.state.assignedAgent !== agent ||
+				task.agentStartedAt === undefined
+			) {
+				return;
+			}
+			const runningTask = this.runningTask(taskId);
+			const available = this.statuses.isAvailable(agent);
+			if (available === (runningTask.availableSince !== undefined)) {
+				return;
+			}
+			runningTask.availableSince = available
+				? this.dependencies.clock.now().getTime()
+				: undefined;
+			this.armTimer(task);
+		}).catch(this.onError);
+	}
+
 	private async expire(taskId: TaskId): Promise<void> {
 		const task = await this.dependencies.stores.tasks.get(taskId);
 		if (task?.state.phase === "awaitingSelection") {
@@ -1590,6 +1644,12 @@ export class TaskRunner {
 				} catch (error) {
 					this.onError(error);
 				}
+			}
+			// Progress after the agent said it is available: it carries the task out after all
+			const runningTask = this.running.get(task.taskId);
+			if (runningTask?.availableSince !== undefined) {
+				runningTask.availableSince = undefined;
+				this.cancelTimer(task.taskId);
 			}
 			const { status } = parsed.value;
 			if (status === "completed") {
@@ -1813,7 +1873,8 @@ export class TaskRunner {
 		// The progress of the first sync is queued for this task now: an unstarted agent's start
 		// window can count from here
 		runningTask.followedAt = this.dependencies.clock.now().getTime();
-		if (task.state.phase === "assigned" && task.agentStartedAt === undefined) {
+		// Also the window of an agent that said meanwhile it is available again (ADR-024)
+		if (task.state.phase === "assigned") {
 			this.armTimer(task);
 		}
 	}
@@ -1867,6 +1928,23 @@ export class TaskRunner {
 			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
 				new Date(startDeadline),
 				() => this.runDeadline(taskId, () => this.failUnstarted(taskId)),
+			);
+		}
+		// An agent that had started and now says it is available again (ADR-024): its window to
+		// report progress or busy, counted like the start window. Its progress written while this
+		// process did not follow the task space is queued ahead of the deadline
+		const availableSince = this.running.get(taskId)?.availableSince;
+		if (
+			phase === "assigned" &&
+			task.agentStartedAt !== undefined &&
+			availableSince !== undefined &&
+			followedAt !== undefined
+		) {
+			const abandonDeadline =
+				Math.max(availableSince, followedAt) + this.config.abandonWindowMs;
+			this.runningTask(taskId).cancelTimer = this.dependencies.clock.setTimer(
+				new Date(abandonDeadline),
+				() => this.runDeadline(taskId, () => this.failAbandoned(taskId)),
 			);
 		}
 	}
@@ -2089,7 +2167,11 @@ function rankedOffers(collected: RankedCollection): StoredOffer[] {
 
 // A task state without options or deadlines; callers add what the phase needs
 // Why the coordinator ended a task as failed (taskState.failureReason)
-type FailureReason = "agentReported" | "agentDidNotStart" | "offersNotRankable";
+type FailureReason =
+	| "agentReported"
+	| "agentDidNotStart"
+	| "agentAbandoned"
+	| "offersNotRankable";
 
 function taskState(phase: TaskPhase, at: Date): TaskState {
 	return {

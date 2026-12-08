@@ -430,7 +430,7 @@ Every push to `develop` that passes Check, Build and test, Build the view and th
 3. waits up to three minutes for the PDS and the coordinator to answer over HTTPS and for the map and the runner to answer in their containers,
 4. if a step fails or they do not answer, deploys the previous commit again, so the checkout is back on the last good commit, and fails the job.
 
-Each deploy appends to `/var/log/hivemind-deploy.log` on the server. The repository's checkout on the server belongs to the deploys: local changes to tracked files are lost at the next one. Settings and secrets stay, since git ignores them.
+Each deploy appends to `/var/log/hivemind-deploy.log` on the server. A deploy restarts the demo runner, so the rides under way end there: their taxis start anew and report as free, and about a minute and a half later the coordinator marks those rides failed and asks the taxis again (ADR-024). The repository's checkout on the server belongs to the deploys: local changes to tracked files are lost at the next one. Settings and secrets stay, since git ignores them.
 
 Setting it up, once:
 

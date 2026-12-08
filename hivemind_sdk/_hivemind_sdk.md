@@ -78,7 +78,7 @@ What callers can rely on:
 - **The handle closes itself** once the task reached an end phase and the records it still needs
   have arrived: the assignment if an agent was assigned, and for `completed`, or `failed` with
   `failureReason: agentReported`, that agent's final progress. A failure the coordinator decided
-  (`agentDidNotStart`, ADR-010; `offersNotRankable`) has no report to wait for. A task cancelled
+  (`agentDidNotStart`, ADR-010; `agentAbandoned`, ADR-024; `offersNotRankable`) has no report to wait for. A task cancelled
   after assignment stays open, because the agent's last progress may still be on its way and no
   sync round is visible; the caller closes it.
   `close()` ends the watch or a pending retry; the last values stay available to new listeners.
@@ -194,6 +194,11 @@ because a DID document may be unreachable for a moment. Anything refused is repo
 (`declineOthers`, ADR-008). Each call of the `ProgressReporter` writes one `agent.progress` record into the task
 space under a new key, retried with the same key; the behavior reports `accepted` first and ends
 with `completed` or `failed`.
+
+An agent restarted in the middle of a task does not take the task up again: it answered the
+dispatch in an earlier life, so the closed dispatch is none of its business now. Its first status
+says `available`, and the coordinator ends the task as `failed` (`agentAbandoned`) once its abandon
+window has passed, so the agent is asked again (ADR-024).
 
 The runner keeps following the task space while the behavior carries the task out. Once the
 coordinator's `taskState` shows an end phase, for example `cancelled` after the requester deleted
