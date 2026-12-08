@@ -211,10 +211,16 @@ function Demo({
 	// a little later (the runner is restarting)
 	const onSignedOutRef = useRef(onSignedOut);
 	onSignedOutRef.current = onSignedOut;
+	// While this page signs out, the stream's end is not the sign-out's: the page shows the sign-in
+	// only once the runner answered the sign-out, so a new sign-in cannot meet its late answer
+	const signingOut = useRef(false);
+	// The stream said the session ended while the page signed out
+	const endedMeanwhile = useRef(false);
 	const [attempt, setAttempt] = useState(0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt opens a new stream
 	useEffect(() => {
-		const source = new EventSource(config.eventsUrl);
+		// With the session's cookie, also from a runner on another origin (library/session.ts)
+		const source = new EventSource(config.eventsUrl, { withCredentials: true });
 		const waiting: DemoEvent[] = [];
 		let frame: number | undefined;
 		let retry: ReturnType<typeof setTimeout> | undefined;
@@ -226,7 +232,7 @@ function Demo({
 				return;
 			}
 			currentSession().then((check) => {
-				if (over) {
+				if (over || signingOut.current) {
 					return;
 				}
 				if ("signedIn" in check && !check.signedIn) {
@@ -246,7 +252,11 @@ function Demo({
 			if (event.type === "signedOut") {
 				over = true;
 				source.close();
-				onSignedOutRef.current(event.reason);
+				if (signingOut.current) {
+					endedMeanwhile.current = true;
+				} else {
+					onSignedOutRef.current(event.reason);
+				}
 				return;
 			}
 			waiting.push(event);
@@ -328,8 +338,20 @@ function Demo({
 				onToggleDark={onToggleDark}
 				onTimeScale={(timeScale) => send({ type: "setTimeScale", timeScale })}
 				onSignOut={async () => {
-					await signOut();
-					onSignedOut("Signed out. Your rider was taken down.");
+					if (signingOut.current) {
+						return;
+					}
+					signingOut.current = true;
+					setError(undefined);
+					// Signed out once the runner says so, or once the stream said the session ended
+					if ((await signOut()) || endedMeanwhile.current) {
+						onSignedOut("Signed out. Your rider was taken down.");
+						return;
+					}
+					signingOut.current = false;
+					setError(
+						"Signing out did not go through: the demo runner did not answer. Try again.",
+					);
 				}}
 			/>
 

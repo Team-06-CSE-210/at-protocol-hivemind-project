@@ -889,7 +889,18 @@ async function main(): Promise<void> {
 			gateway: account.gateway,
 			coordinator: world.coordinator,
 		});
-		const registration = await client.register();
+		// An account whose registration failed is deleted again: the sign-in fails, and a new
+		// one would make another
+		let registration: Awaited<ReturnType<HivemindRequester["register"]>>;
+		try {
+			registration = await client.register();
+		} catch (error) {
+			names.delete(account.did);
+			await connection
+				.removeParticipant(account.did)
+				.catch((cleanup) => reportError(cleanup));
+			throw error;
+		}
 		stream.openSession(session, name, firstPlaces());
 		sessionOfRider.set(account.did, session);
 		showCall(
@@ -1007,7 +1018,9 @@ async function main(): Promise<void> {
 				for (const { behavior } of world.taxis) {
 					behavior.park();
 				}
-				if (stream.timeScale !== sharedSpeed) {
+				// Also when a speed one person chose is still to come at the next round: the
+				// shared speed takes its place
+				if (stream.timeScale !== sharedSpeed || scheduled.has("timeScale")) {
 					changeTimeScale(context, sharedSpeed);
 				}
 			} else {

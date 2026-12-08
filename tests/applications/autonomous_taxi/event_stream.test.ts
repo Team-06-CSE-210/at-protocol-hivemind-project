@@ -118,9 +118,11 @@ async function listening(
 			heard.push(`signed in ${name}`);
 			return { id: NEW, name };
 		},
-		signOut: async (session) => {
+		signOut: async (session, reason) => {
 			signedIn.delete(session);
-			heard.push(`signed out ${session}`);
+			heard.push(
+				`signed out ${session}${reason === undefined ? "" : `: ${reason}`}`,
+			);
 		},
 		onPage: (session, open) => {
 			heard.push(`${open ? "opened" : "closed"} ${session}`);
@@ -509,6 +511,32 @@ test("a page not signed in gets 401, signs in for a cookie, and signs out", asyn
 	assert.equal(out.status, 204);
 	assert.match(out.headers.get("set-cookie") ?? "", /Max-Age=0/);
 	assert.deepEqual(heard, ["signed in Mia", `signed out ${NEW}`]);
+});
+
+test("a sign-in from another tab of the browser ends the session it replaces", async (t) => {
+	const { url, heard } = await listening(t);
+
+	// Thomas's tab is open; another tab of the same browser signs in as Mia
+	const signedIn = await fetch(`${url}${CONFIG.sessionPath}`, {
+		method: "POST",
+		body: JSON.stringify({ name: "Mia" }),
+		headers: cookie(THOMAS),
+	});
+	assert.equal(signedIn.status, 200);
+	assert.match(
+		signedIn.headers.get("set-cookie") ?? "",
+		new RegExp(`^${CONFIG.sessionCookie}=${NEW}; `),
+	);
+	// Thomas's session ends, so his tab cannot move Mia's rider
+	assert.deepEqual(heard, [
+		"signed in Mia",
+		`signed out ${THOMAS}: Signed in again in another tab of this browser`,
+	]);
+	assert.equal(
+		(await fetch(`${url}${CONFIG.sessionPath}`, { headers: cookie(THOMAS) }))
+			.status,
+		401,
+	);
 });
 
 test("behind HTTPS the cookie is Secure", async (t) => {

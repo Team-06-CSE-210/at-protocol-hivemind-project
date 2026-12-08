@@ -369,16 +369,23 @@ export async function connectToPds(
 
 	// 4. Accounts: logged in, or created with an invite code if the PDS wants one. A code made
 	//    here has INVITE_CODE_USES uses; a large demo (--taxis, --crowd) gets the next once they
-	//    are spent. Counted before the call, so accounts set up at once share a code correctly
+	//    are spent. Counted before the call, so accounts set up at once share a code correctly. A
+	//    code that could not be made is not kept: the next account asks for one again
 	let invite:
 		| { code: Promise<string | undefined>; usesLeft: number }
 		| undefined;
 	const inviteCode = () => {
 		if (invite === undefined || invite.usesLeft === 0) {
-			invite = {
+			const asked = {
 				code: inviteCodeFor(accountsPdsUrl, environment),
 				usesLeft: INVITE_CODE_USES,
 			};
+			asked.code.catch(() => {
+				if (invite === asked) {
+					invite = undefined;
+				}
+			});
+			invite = asked;
 		}
 		invite.usesLeft--;
 		return invite.code;

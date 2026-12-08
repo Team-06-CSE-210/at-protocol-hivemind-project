@@ -21,6 +21,7 @@ import {
 	NO_ROAD,
 	type RoadRoute,
 	type RoadRouter,
+	straightLineDistance,
 } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 import {
 	TaxiBehavior,
@@ -664,6 +665,28 @@ describe("taxi behavior: cruising in its zones", () => {
 	// Let the cruising taxi's detached steps run: the simulation never really sleeps
 	const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+	// Each leg along the roads: straight here, with two points between its stops, 60 s and 450 m
+	const straightRoads = (onAsk: () => void): RoadRouter => ({
+		route: async (stops) => {
+			onAsk();
+			return stops.slice(1).map((end, index) => {
+				const start = stops[index];
+				const at = (share: number) => ({
+					latE7: Math.round(start.latE7 + (end.latE7 - start.latE7) * share),
+					lonE7: Math.round(start.lonE7 + (end.lonE7 - start.lonE7) * share),
+				});
+				return {
+					points: [start, at(1 / 3), at(2 / 3), end],
+					secondsAt: [0, 20, 40, 60],
+					metersAt: [0, 150, 300, 450],
+					onRoads: true,
+					startToRoadMeters: 0,
+					roadToEndMeters: 0,
+				};
+			});
+		},
+	});
+
 	test("a free taxi outside its zones drives back in before it cruises", async () => {
 		const home = new HomeArea([zone]);
 		const outside = pointAt(LITTLE_ITALY, 3_500, Math.PI / 2);
@@ -690,27 +713,9 @@ describe("taxi behavior: cruising in its zones", () => {
 	test("once the rounds are spent, a free taxi drives the roads it last drove again, without a request", async () => {
 		const home = new HomeArea([zone]);
 		let asked = 0;
-		// Each leg along the roads: straight here, with two points between its stops
-		const router: RoadRouter = {
-			route: async (stops) => {
-				asked++;
-				return stops.slice(1).map((end, index) => {
-					const start = stops[index];
-					const at = (share: number) => ({
-						latE7: Math.round(start.latE7 + (end.latE7 - start.latE7) * share),
-						lonE7: Math.round(start.lonE7 + (end.lonE7 - start.lonE7) * share),
-					});
-					return {
-						points: [start, at(1 / 3), at(2 / 3), end],
-						secondsAt: [0, 20, 40, 60],
-						metersAt: [0, 150, 300, 450],
-						onRoads: true,
-						startToRoadMeters: 0,
-						roadToEndMeters: 0,
-					};
-				});
-			},
-		};
+		const router = straightRoads(() => {
+			asked++;
+		});
 		const moves: GeoPoint[] = [];
 		const behavior = new TaxiBehavior(
 			{ ...downtownTaxi, start: LITTLE_ITALY },
@@ -736,6 +741,48 @@ describe("taxi behavior: cruising in its zones", () => {
 		assert.ok(moves.length > afterRound);
 		assert.ok(moves.every((move) => home.contains(move)));
 		behavior.stop();
+	});
+
+	test("a taxi that parked midway goes on from there once the rounds are spent, without a jump", async (t) => {
+		const home = new HomeArea([zone]);
+		const moves: GeoPoint[] = [];
+		let parkedAt: GeoPoint | undefined;
+		const behavior: TaxiBehavior = new TaxiBehavior(
+			{ ...downtownTaxi, start: LITTLE_ITALY },
+			instantSimulation({
+				home,
+				router: straightRoads(() => {}),
+				cruise: { config: cruise, budget: { roundsLeft: 1 } },
+				onMove: (position) => {
+					moves.push(position);
+					// Many people came: it parks well along its round, far from where the round ends
+					if (moves.length === 40) {
+						behavior.park();
+						parkedAt = position;
+					}
+				},
+				sleep: () => new Promise((resolve) => setImmediate(resolve)),
+			}),
+		);
+		// Stopped even if a check fails, or the taxi would keep the test running
+		t.after(() => behavior.stop());
+
+		behavior.startCruising();
+		await settle();
+		assert.ok(parkedAt !== undefined);
+		assert.equal(moves.length, 40);
+		// The round ends where it began; the taxi stopped far from there
+		assert.ok(straightLineDistance(parkedAt, LITTLE_ITALY) > 200);
+
+		// The people left: no round left, so it drives the same roads again, from where it stands
+		behavior.startCruising();
+		await settle();
+		const [first] = moves.slice(40);
+		assert.ok(first !== undefined);
+		assert.ok(
+			straightLineDistance(first, parkedAt) < 20,
+			`${straightLineDistance(first, parkedAt)} m from where it parked`,
+		);
 	});
 
 	test("near its zone's border, a taxi's round turns well inside the zone", async () => {

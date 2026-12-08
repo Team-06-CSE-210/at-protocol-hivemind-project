@@ -140,8 +140,8 @@ export class UserSessions<R> implements PageGate {
 	}
 
 	// The person signs out
-	signOut(id: string): Promise<void> {
-		return this.end(id, "Signed out");
+	signOut(id: string, reason = "Signed out"): Promise<void> {
+		return this.end(id, reason);
 	}
 
 	// Look over the sessions every sweepMs from now on

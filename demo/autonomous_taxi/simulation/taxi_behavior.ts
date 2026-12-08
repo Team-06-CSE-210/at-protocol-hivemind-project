@@ -168,6 +168,14 @@ export class TaxiBehavior implements AgentBehavior {
 	// The roads the taxi last drove, joined: its ride's last leg or its round. Once the rounds'
 	// budget is spent, a free taxi drives them to and fro again, without asking the route service
 	private lastRoads?: RoadRoute;
+	// Where on those roads it was when it last drove them to and fro, and which way it went: a
+	// taxi that parked there and cruises again goes on from there, as long as it has not moved
+	private cruiseCursor?: {
+		way: RoadRoute;
+		at: number;
+		forward: boolean;
+		position: GeoPoint;
+	};
 	private stopped = false;
 	private readonly sleep: (milliseconds: number) => Promise<void>;
 	private readonly now: () => Date;
@@ -488,14 +496,25 @@ export class TaxiBehavior implements AgentBehavior {
 			}
 
 			// 2. A round through two turning points and back; without budget, the roads it last
-			//    drove, from their end, where the taxi stands
+			//    drove: from where it stopped on them if it still stands there (it parked), else
+			//    from their end, where a ride or a round left it
 			if (cruise.budget.roundsLeft <= 0) {
 				const roads = this.lastRoads;
 				if (
 					roads !== undefined &&
 					(home === undefined || inside(home, roads))
 				) {
-					await this.toAndFro(roads, durationOf(roads), false, live);
+					const cursor = this.cruiseCursor;
+					const resume =
+						cursor !== undefined &&
+						cursor.way === roads &&
+						cursor.position === this.position;
+					await this.toAndFro(
+						roads,
+						resume ? cursor.at : durationOf(roads),
+						resume ? cursor.forward : false,
+						live,
+					);
 				}
 				return;
 			}
@@ -577,6 +596,7 @@ export class TaxiBehavior implements AgentBehavior {
 				forward = !forward;
 			}
 			this.position = positionAt(way, at);
+			this.cruiseCursor = { way, at, forward, position: this.position };
 			this.simulation.onMove?.(this.currentPosition);
 			// The roads of a round can bend out of the zones: every homeCheckMs, a taxi that left
 			// them starts a new round, which drives it back in first
