@@ -2,10 +2,11 @@ import type { ProtocolStep } from "../../demo/autonomous_taxi/demo_events";
 import type { DemoState } from "../library/demo_state";
 import { MESSAGE_TYPES, NSID_PREFIX } from "../library/message_types";
 
-// The Messages tab: every record type a ride writes, in the order a ride writes them: who writes
-// it, where it lives and who can read it there, with the latest one of this run as JSON. Then,
-// set apart, why the protocol is built this way: each party learns only what it needs.
-// Used by: components/demo_view.tsx
+// The message information in the Info tab (the Messages tab before): every record type a ride
+// writes, in the order a ride writes them: who writes it, where it lives and who can read it
+// there, with the latest one of this run as JSON. Then, set apart, why the protocol is built this
+// way: each party learns only what it needs.
+// Used by: components/info_tab.tsx
 
 export default function MessagesTab({ state }: { state: DemoState }) {
 	// The latest step of each collection that carries its record, and how many were seen

@@ -199,6 +199,7 @@ describe("coordinator identity: published with a PLC update", () => {
 		const api: CoordinatorApi = {
 			register: (caller, input) => handlers.register(caller, input),
 			setFeedMember: (caller, input) => handlers.setFeedMember(caller, input),
+			setTimingScale: (caller, input) => handlers.setTimingScale(caller, input),
 			checkUserAccess: async (space, user, access) => {
 				const allowed = await handlers.checkUserAccess(space, user, access);
 				decisions.push({ user, allowed });

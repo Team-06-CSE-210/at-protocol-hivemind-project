@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { DEFAULT_DEMO_CONFIG } from "../../../demo/autonomous_taxi/config/demo_config.js";
 import {
 	type CommandContext,
+	type CommandUser,
 	runCommand,
 } from "../../../demo/autonomous_taxi/demo_commands.js";
 import type {
@@ -29,7 +30,7 @@ import {
 
 // The page's commands, on a network and a rider's app that only note what they are asked: a
 // command is checked against DemoConfig.commandLimits, then carried out by the participant who
-// would do it, and what it changed reaches the stream.
+// would do it (the person's own rider, or a zone's owner), and what it changed reaches the stream.
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Fixtures
@@ -37,6 +38,10 @@ import {
 
 // When the coordinator's next assignment round runs, for commands that wait for it
 const NEXT_ROUND = new Date("2026-11-19T12:00:10.000Z");
+// The session of the person who posts the commands
+const SESSION = "session-token";
+// The rider of the person who sends the commands, another than the network's (RIDER)
+const PERSON_RIDER = "did:plc:personrider";
 
 const PLACES: RiderPlaces = {
 	pickup: LITTLE_ITALY,
@@ -72,22 +77,22 @@ function demo() {
 	const moved: string[] = [];
 	const statuses: [string, string][] = [];
 	let rides = 0;
-	// Whether the rider's app holds the places fixed
+	const allowed: [string, boolean][] = [];
+	// Whether the rider's app holds the places fixed, and why the shared settings are locked
 	let locked = false;
+	let sharedLock: string | undefined;
 
-	const stream = new EventStream(DEFAULT_DEMO_CONFIG, PLACES, 10, {
+	const stream = new EventStream(DEFAULT_DEMO_CONFIG, 10, {
 		currency: "USD",
-		monthlyFeePerAgentMinor: 0,
-		includedAssignmentsPerAgent: 0,
-		feePerThousandExtraAssignmentsMinor: 0,
+		rideFeePercent: 0,
 	});
 	stream.setScene({
 		zones: [zone(DOWNTOWN_FEED, "public"), zone(PRIVATE_FEED, "private")],
 		operators: [],
 		taxis: [],
-		riderPlaces: PLACES,
 		timeScale: 10,
 	});
+	stream.openSession(SESSION, "Thomas", PLACES);
 	const world = {
 		rider: { did: RIDER, displayName: "Rider" },
 		operators: [{ did: OPERATOR, displayName: "Robotaxi Co." }],
@@ -111,11 +116,9 @@ function demo() {
 		get placesLocked() {
 			return locked;
 		},
-		waitForTaxi: (places: RiderPlaces) => {
-			asked.push(`wait for a taxi from ${places.pickup.latE7}`);
-		},
-		stopWaiting: async () => {
-			asked.push("stop waiting");
+		searchAgain: async (places: RiderPlaces) => {
+			asked.push(`search again from ${places.pickup.latE7}`);
+			return { ended: Promise.resolve(undefined) };
 		},
 		request: async (request: RideRequest) => {
 			requests.push(request);
@@ -131,19 +134,35 @@ function demo() {
 	const context: CommandContext = {
 		world,
 		stream,
-		rider,
 		limits: DEFAULT_DEMO_CONFIG.commandLimits,
 		onCall: (call) => calls.push(call),
-		onPlaceMoved: (place) => moved.push(place),
 		onOperatorStatus: (operator, status) => statuses.push([operator, status]),
-		onRide: () => {
-			rides++;
-		},
 		nextRoundAt: () => NEXT_ROUND,
+		followSpeed: (timeScale) => {
+			asked.push(`the coordinator follows ${timeScale}x`);
+		},
 		// Run at once, noting when it was due
 		schedule: (key, at, run) => {
 			asked.push(`${key} at ${at.toISOString()}`);
 			run();
+		},
+		locked: () => sharedLock,
+	};
+	let requested = 0;
+	const user: CommandUser = {
+		session: SESSION,
+		// A rider of its own, not the network's: the commands act on the person's
+		rider: { did: PERSON_RIDER, displayName: "Thomas", app: rider },
+		onRequest: () => {
+			requested++;
+		},
+		onPlaceMoved: (place) => moved.push(place),
+		onRide: () => {
+			rides++;
+		},
+		onRiderAllowed: (zoneUri, value) => {
+			allowed.push([zoneUri, value]);
+			stream.setRiderAllowed(SESSION, zoneUri, value);
 		},
 	};
 	return {
@@ -153,11 +172,17 @@ function demo() {
 		calls,
 		moved,
 		statuses,
+		allowed,
 		rides: () => rides,
+		requested: () => requested,
+		places: () => stream.riderPlacesOf(SESSION),
 		lock: (value: boolean) => {
 			locked = value;
 		},
-		run: (command: unknown) => runCommand(command, context),
+		lockShared: (reason: string | undefined) => {
+			sharedLock = reason;
+		},
+		run: (command: unknown) => runCommand(command, context, user),
 	};
 }
 
@@ -212,18 +237,18 @@ test("a number outside the config's limits is refused", async () => {
 });
 
 test("a moved place loses its address and both roadside points, the other keeps its address", async () => {
-	const { run, stream, moved } = demo();
+	const { run, places, moved } = demo();
 	const point = { latE7: 327_300_000, lonE7: -1_171_600_000 };
 
 	await run({ type: "setPickup", point });
-	assert.deepEqual(stream.riderPlaces, {
+	assert.deepEqual(places(), {
 		pickup: point,
 		dropoff: BALBOA_PARK,
 		dropoffAddress: "El Prado, San Diego",
 	});
 
 	await run({ type: "setDropoff", point: LITTLE_ITALY });
-	assert.deepEqual(stream.riderPlaces, {
+	assert.deepEqual(places(), {
 		pickup: point,
 		dropoff: LITTLE_ITALY,
 	});
@@ -231,7 +256,7 @@ test("a moved place loses its address and both roadside points, the other keeps 
 });
 
 test("the places stay where they are while the rider's app holds them fixed", async () => {
-	const { run, stream, moved, lock } = demo();
+	const { run, places, moved, lock } = demo();
 
 	lock(true);
 	await assert.rejects(
@@ -242,28 +267,25 @@ test("the places stay where they are while the rider's app holds them fixed", as
 		run({ type: "setDropoff", point: LITTLE_ITALY }),
 		/stay where they are/,
 	);
-	assert.deepEqual(stream.riderPlaces, PLACES);
+	assert.deepEqual(places(), PLACES);
 	assert.deepEqual(moved, []);
 
-	// Once the ride is over, or the rider stopped waiting
+	// Once the ride is over
 	lock(false);
 	await run({ type: "setDropoff", point: LITTLE_ITALY });
 	assert.deepEqual(moved, ["dropoff"]);
 });
 
-test("waiting for a taxi starts from the rider's places, and stops when asked", async () => {
-	const { run, asked } = demo();
+test("searching again requests the ride once more from the rider's places, and follows it", async () => {
+	const { run, asked, rides } = demo();
 
-	await run({ type: "waitForTaxi" });
-	await run({ type: "stopWaiting" });
-	assert.deepEqual(asked, [
-		`wait for a taxi from ${LITTLE_ITALY.latE7}`,
-		"stop waiting",
-	]);
+	await run({ type: "searchAgain" });
+	assert.deepEqual(asked, [`search again from ${LITTLE_ITALY.latE7}`]);
+	assert.equal(rides(), 1);
 });
 
 test("a ride is requested from the rider's places, in the mode the page chose", async () => {
-	const { run, requests, rides } = demo();
+	const { run, requests, rides, requested } = demo();
 
 	await run({ type: "requestRide", passengers: 3, chooseFromBest: true });
 	await run({ type: "requestRide", passengers: 1 });
@@ -273,6 +295,46 @@ test("a ride is requested from the rider's places, in the mode the page chose", 
 		{ ...PLACES, passengers: 1, selectionMode: "auto", autoSelect: false },
 	]);
 	assert.equal(rides(), 2);
+	// Each request keeps the session from going idle
+	assert.equal(requested(), 2);
+});
+
+test("a ride goes from the places the page shows, also when the runner had not heard of a move", async () => {
+	const { run, requests, moved, places } = demo();
+	const moved_to = { latE7: 327_300_000, lonE7: -1_171_600_000 };
+
+	await run({
+		type: "requestRide",
+		passengers: 1,
+		pickup: moved_to,
+		dropoff: BALBOA_PARK,
+	});
+
+	assert.deepEqual(
+		requests.map(({ pickup, dropoff }) => [pickup, dropoff]),
+		[[moved_to, BALBOA_PARK]],
+	);
+	// The new pickup is the person's now, with its address to be looked up; the dropoff stayed
+	assert.deepEqual(moved, ["pickup"]);
+	assert.deepEqual(places()?.pickup, moved_to);
+});
+
+test("while the demo is shared, its settings are locked, a person's own ride is not", async () => {
+	const { run, asked, requests, lockShared } = demo();
+	lockShared("Locked while 3 people use the demo, at 5x");
+
+	for (const command of [
+		{ type: "setTimeScale", timeScale: 20 },
+		{ type: "setAnswerWindow", zoneUri: DOWNTOWN_FEED, answerWindowMs: 5_000 },
+		{ type: "setRiderAllowed", zoneUri: PRIVATE_FEED, allowed: true },
+		{ type: "setOperatorSuspended", operatorDid: OPERATOR, suspended: true },
+	]) {
+		await assert.rejects(run(command), /Locked while 3 people use the demo/);
+	}
+	assert.deepEqual(asked, []);
+
+	await run({ type: "requestRide", passengers: 1 });
+	assert.equal(requests.length, 1);
 });
 
 test("selecting and cancelling go to the rider's app", async () => {
@@ -305,15 +367,16 @@ test("a new answer window is declared by the zone's owner and shown on the zone"
 	);
 });
 
-test("only a private zone has an allowlist for the rider", async () => {
-	const { run, asked, calls, stream } = demo();
+test("only a private zone has an allowlist, for the person's own rider", async () => {
+	const { run, asked, calls, allowed, stream } = demo();
 
 	await run({ type: "setRiderAllowed", zoneUri: PRIVATE_FEED, allowed: true });
-	assert.deepEqual(asked, [`${RIDER} on ${PRIVATE_FEED}: true`]);
-	assert.equal(stream.zoneOf(PRIVATE_FEED)?.riderAllowed, true);
+	assert.deepEqual(asked, [`${PERSON_RIDER} on ${PRIVATE_FEED}: true`]);
+	assert.deepEqual(allowed, [[PRIVATE_FEED, true]]);
+	assert.equal(stream.riderMayPost(SESSION, PRIVATE_FEED), true);
 	assert.deepEqual(
 		calls.map(({ actor, summary }) => `${actor} ${summary}`),
-		["Feed owner allowed Rider on Campus"],
+		["Feed owner allowed Thomas on Campus"],
 	);
 
 	await assert.rejects(
@@ -355,21 +418,22 @@ test("a new time scale reaches every taxi at the next assignment round", async (
 		send(event);
 	};
 
-	await run({ type: "setTimeScale", timeScale: 40 });
+	await run({ type: "setTimeScale", timeScale: 20 });
 
 	assert.deepEqual(asked, [
 		`timeScale at ${NEXT_ROUND.toISOString()}`,
-		"taxi 1 drives at 40",
-		"taxi 2 drives at 40",
+		"taxi 1 drives at 20",
+		"taxi 2 drives at 20",
+		"the coordinator follows 20x",
 	]);
 	// First shown waiting for the round, then in effect
 	assert.deepEqual(sent, [
 		{
 			type: "timeScale",
 			timeScale: 10,
-			next: { timeScale: 40, at: NEXT_ROUND.toISOString() },
+			next: { timeScale: 20, at: NEXT_ROUND.toISOString() },
 		},
-		{ type: "timeScale", timeScale: 40 },
+		{ type: "timeScale", timeScale: 20 },
 	]);
-	assert.equal(stream.timeScale, 40);
+	assert.equal(stream.timeScale, 20);
 });

@@ -10,9 +10,10 @@ import type {
 	TaskPhase,
 	TaxiStatus,
 } from "./demo_events.js";
+import type { RequestOutcome } from "./request_monitor.js";
 
 // What only the coordinator sees, read from its protocol log: for each task, the zones it called
-// for offers in and every answer; for each taxi, what it is doing (idle, offered, assigned, on its
+// for offers in, the taxis the calls name, and every answer; for each taxi, what it is doing (idle, offered, assigned, on its
 // way). The demo page shows it next to the rider's view, to make the routing visible. The observer
 // must log records (includeRecords). A log without the offer intake (a crowd runs,
 // ObserverConfig.followOfferIntake) has no answers; a ride in choose mode still gets the options
@@ -28,6 +29,11 @@ const PROGRESS = hivemind.agent.progress.$nsid;
 const DISPATCH = hivemind.coordinator.dispatch.$nsid;
 const TASK_STATE = hivemind.coordinator.taskState.$nsid;
 const ASSIGNMENT = hivemind.coordinator.assignment.$nsid;
+
+// Tasks kept, the newest, and every task still running: a task is read while it runs, and the
+// page asks for its own a while longer. The crowd alone starts several a minute, so a view that kept them all would grow for
+// as long as the demo runs
+const MAX_TASKS = 1_000;
 
 // agent.progress statuses, as what the taxi does next; a finished ride frees it
 const STATUS_OF_PROGRESS: Record<string, TaxiStatus> = {
@@ -47,8 +53,10 @@ export interface CoordinatorViewHooks {
 	// The zone (feed declaration AT-URI) a feed space belongs to
 	zoneOfSpace(space: string): string | undefined;
 	onTask(task: CoordinatorTask): void;
-	// The coordinator signed an assignment for a taxi
-	onAssignment(agent: string): void;
+	// A taxi completed a ride, at the fare of its assignment's terms, in minor units
+	onRideCompleted(agent: string, fareMinor: number): void;
+	// A request was decided, once per task: assigned (after which search), or no taxi found
+	onOutcome(outcome: RequestOutcome): void;
 	onTaxiStatus(did: string, status: TaxiStatus): void;
 	// A task ended while its taxi was still on the ride (the rider cancelled)
 	onRideOver(taskId: string, agent: string): void;
@@ -61,10 +69,17 @@ export class CoordinatorView {
 	private readonly offered = new Map<string, Set<string>>();
 	// The task each assigned taxi holds, until the task ends
 	private readonly holding = new Map<string, string>();
+	// The fare each assigned task was assigned at, until the task ends
+	private readonly fares = new Map<string, number>();
+	// The tasks whose outcome has been reported, for as long as the task is kept
+	private readonly decided = new Set<string>();
+	// The search each task is in (taskState#search, ADR-017), until its outcome is known: the
+	// coordinator's assigned state does not repeat it
+	private readonly searches = new Map<string, number>();
 
 	constructor(private readonly hooks: CoordinatorViewHooks) {}
 
-	// Every task seen so far
+	// The tasks seen so far: those still running, and of the ended ones the newest up to MAX_TASKS in all
 	get allTasks(): CoordinatorTask[] {
 		return [...this.tasks.values()];
 	}
@@ -75,7 +90,7 @@ export class CoordinatorView {
 			return;
 		}
 		const { collection, action } = entry;
-		if (collection === DISPATCH && action === "create") {
+		if (collection === DISPATCH && action !== "delete") {
 			this.noteDispatch(entry.taskId, entry);
 		} else if (collection === OFFER) {
 			this.noteOffer(entry.taskId, entry);
@@ -86,9 +101,15 @@ export class CoordinatorView {
 				entry.record,
 			);
 			if (assignment.success) {
-				const { agent } = assignment.value;
+				const { agent, terms } = assignment.value;
 				this.update({ ...this.taskOf(entry.taskId), assignedAgent: agent });
-				this.hooks.onAssignment(agent);
+				const { priceMinor } = answerOf(agent, {
+					decision: "accept",
+					payload: terms,
+				});
+				if (priceMinor !== undefined) {
+					this.fares.set(entry.taskId, priceMinor);
+				}
 				this.offered.get(entry.taskId)?.delete(agent);
 				this.holding.set(agent, entry.taskId);
 				this.setStatus(agent, "assigned");
@@ -112,15 +133,31 @@ export class CoordinatorView {
 		}
 	}
 
-	// A call for offers in a feed space: one more zone the task went to
-	private noteDispatch(taskId: string, { space }: ObservedRecord): void {
+	// A call for offers in a feed space, new or widened to the next batch: one more zone the task
+	// went to, and the taxis it names (ADR-017)
+	private noteDispatch(
+		taskId: string,
+		{ space, record }: ObservedRecord,
+	): void {
 		const zone =
 			space === undefined ? undefined : this.hooks.zoneOfSpace(space);
 		const task = this.taskOf(taskId);
-		if (zone === undefined || task.dispatchedZones.includes(zone)) {
+		const newZone = zone !== undefined && !task.dispatchedZones.includes(zone);
+		const named = candidatesOf(record);
+		const candidates =
+			named === undefined
+				? task.candidates
+				: [...new Set([...(task.candidates ?? []), ...named])];
+		if (!newZone && candidates?.length === task.candidates?.length) {
 			return;
 		}
-		this.update({ ...task, dispatchedZones: [...task.dispatchedZones, zone] });
+		this.update({
+			...task,
+			dispatchedZones: newZone
+				? [...task.dispatchedZones, zone]
+				: task.dispatchedZones,
+			...(candidates === undefined ? {} : { candidates }),
+		});
 	}
 
 	// An answer, written, changed or withdrawn; an accept makes the taxi offered
@@ -155,7 +192,7 @@ export class CoordinatorView {
 		if (!state.success) {
 			return;
 		}
-		const { phase, respondBy, options = [] } = state.value;
+		const { phase, respondBy, options = [], search } = state.value;
 		const task = this.taskOf(taskId);
 		// The options ranked for the rider (choose mode), as offers where the answers themselves
 		// were not read; their taxis offered
@@ -190,6 +227,21 @@ export class CoordinatorView {
 		// The task is over, also without a last report from its taxi (the rider cancelled, the
 		// taxi did not start): the taxi holds nothing any more
 		const assigned = this.taskOf(taskId).assignedAgent;
+		if (search !== undefined && !this.decided.has(taskId)) {
+			this.searches.set(taskId, search.batch);
+		}
+		this.noteOutcome(taskId, phase, assigned !== undefined);
+		if (isEndPhase(phase)) {
+			this.searches.delete(taskId);
+		}
+		// A completed ride is paid for, once: its fare is forgotten with the task's end
+		const fare = this.fares.get(taskId);
+		if (isEndPhase(phase)) {
+			this.fares.delete(taskId);
+		}
+		if (phase === "completed" && assigned !== undefined && fare !== undefined) {
+			this.hooks.onRideCompleted(assigned, fare);
+		}
 		if (
 			isEndPhase(phase) &&
 			assigned !== undefined &&
@@ -201,6 +253,32 @@ export class CoordinatorView {
 		}
 	}
 
+	// The task's outcome, reported once: assigned as soon as a state says so (the assigned phase,
+	// or a later one of a task with an assignment, where the assigned state itself was not seen),
+	// after the search its latest state named; or no taxi found. Other ends (cancelled before an
+	// assignment, expired, no coverage) are neither
+	private noteOutcome(
+		taskId: string,
+		phase: string,
+		hasAssignment: boolean,
+	): void {
+		if (this.decided.has(taskId)) {
+			return;
+		}
+		const assigned =
+			phase === "assigned" ||
+			(hasAssignment && (phase === "completed" || phase === "failed"));
+		if (!assigned && phase !== "noOffers") {
+			return;
+		}
+		this.decided.add(taskId);
+		const search = this.searches.get(taskId) ?? 1;
+		this.searches.delete(taskId);
+		this.hooks.onOutcome(
+			assigned ? { assigned: true, search } : { assigned: false },
+		);
+	}
+
 	private taskOf(taskId: string): CoordinatorTask {
 		return (
 			this.tasks.get(taskId) ?? { taskId, dispatchedZones: [], offers: [] }
@@ -209,6 +287,20 @@ export class CoordinatorView {
 
 	private update(task: CoordinatorTask): void {
 		this.tasks.set(task.taskId, task);
+		// Over the cap, the oldest task that has ended goes (a Map keeps the order its keys were
+		// first set in). A task still running stays, with the taxis that offered, until its end
+		// has been seen: its taxi is freed by that end. There are never more running tasks than
+		// riders, so the view is over its cap only while none of its tasks has ended
+		if (this.tasks.size > MAX_TASKS) {
+			for (const [taskId, { phase }] of this.tasks) {
+				if (phase !== undefined && isEndPhase(phase)) {
+					this.tasks.delete(taskId);
+					this.offered.delete(taskId);
+					this.decided.delete(taskId);
+					break;
+				}
+			}
+		}
 		this.hooks.onTask(task);
 	}
 
@@ -268,4 +360,15 @@ function answerOf(
 				}
 			: {}),
 	};
+}
+
+// The taxis a call for offers names (dispatch#candidates, ADR-017); undefined for one that names
+// none in particular
+function candidatesOf(record: unknown): string[] | undefined {
+	const candidates = (record as { candidates?: unknown } | undefined)
+		?.candidates;
+	return Array.isArray(candidates) &&
+		candidates.every((did) => typeof did === "string")
+		? candidates
+		: undefined;
 }

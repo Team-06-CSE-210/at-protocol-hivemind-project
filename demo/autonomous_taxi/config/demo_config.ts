@@ -1,7 +1,13 @@
 import type { CommandLimits } from "../demo_events.js";
 import type { PlaceNamesConfig } from "../place_names.js";
+import type { MonitorConfig } from "../request_monitor.js";
+import type { RideFeeConfig } from "../ride_fees.js";
 import type { OsrmRoutingConfig } from "../simulation/road_routes.js";
+import type { UsersConfig } from "../user_sessions.js";
 import type { OperatorShade } from "../zone_colors.js";
+
+// The names of the demo's sizes (DemoConfig.sizes)
+export type DemoSize = "default" | "medium" | "large";
 
 // Settings of the demo runner (run_demo.ts) that are not part of the scenario: where the map
 // follows the demo, how much history a map that connects late receives, what the page's commands
@@ -13,16 +19,36 @@ export interface DemoConfig {
 	readonly eventsPort: number;
 	// Path of the event stream
 	readonly eventsPath: string;
-	// Path the page posts its commands to (demo_events.ts, DemoCommand), on the same port; every
-	// other path answers 404
+	// Path the page posts its commands to (demo_events.ts, DemoCommand), on the same port
 	readonly commandPath: string;
+	// Path of the session: GET who is signed in, POST to sign in, DELETE to sign out
+	// (user_sessions.ts); every other path answers 404
+	readonly sessionPath: string;
+	// Name of the cookie that holds a session's token
+	readonly sessionCookie: string;
 	// A command is a few hundred bytes; one longer than this many bytes is refused with 413
 	readonly maxCommandBytes: number;
 	// Origins of pages that may follow the events and post commands from another origin (CORS),
 	// for a page that reaches the runner directly (NEXT_PUBLIC_DEMO_RUNNER_URL). The page's own
-	// /runner proxy is the same origin and needs none. The runner has no login of its own: a
-	// deployment puts it behind the page's proxy and that proxy's access control
+	// /runner proxy is the same origin and needs none. Every page signs in (user_sessions.ts)
 	readonly allowedOrigins: readonly string[];
+	// The people signed in, each with a rider of their own (user_sessions.ts)
+	readonly users: UsersConfig;
+	// With this many people present or more, the crowd stops asking, the free taxis park in their
+	// zones (they keep cruising with a route service of the deployment's own, parksWhenShared),
+	// the time scale goes to sharedTimeScale at the next round, and the settings everyone
+	// shares (answer windows, allowlist, payments, time scale) are locked; with fewer, all comes
+	// back. Changes of who is present settle for presenceSettleMs first
+	readonly sharedFrom: number;
+	readonly sharedTimeScale: number;
+	// What operators pay Hivemind in the demo: a share of every completed ride's fare
+	// (ride_fees.ts)
+	readonly rideFee: RideFeeConfig;
+	// The requests' outcomes per assignment round, for the page's Info tab (request_monitor.ts)
+	readonly monitor: MonitorConfig;
+	readonly presenceSettleMs: number;
+	// How often the other people's riders on the map are brought up to date, at most
+	readonly ridersSyncMs: number;
 	// What the page's commands may ask for; the runner refuses a command outside them, and the
 	// page receives them in its snapshot
 	readonly commandLimits: CommandLimits;
@@ -32,16 +58,19 @@ export interface DemoConfig {
 	// event
 	readonly moveBatchMs: number;
 	// The crowd of riders besides the page's (crowd.ts, run_demo.ts --crowd): the mean real
-	// milliseconds a rider pauses between rides at the fleet's time scale
+	// milliseconds a rider pauses between rides at the fleet's time scale, the same simulated time
+	// at any other
 	readonly crowdPauseMs: number;
+	// The demo's sizes a server picks by name (HIVEMIND_DEMO_SIZE in deploy/demo.env): taxis in
+	// all, and riders in the crowd
+	readonly sizes: Readonly<Record<DemoSize, { taxis: number; crowd: number }>>;
 	// Coordinator tasks the runner keeps for a page that connects late: the latest ones, so a
 	// demo that runs for days does not keep every ride
 	readonly maxTasksInSnapshot: number;
+	// Tasks of the people's riders the runner remembers the owner of, the newest
+	readonly maxTasksRemembered: number;
 	// Headless, choose mode: wait before the rider picks the best option, as a rider would look
 	readonly selectionDelayMs: number;
-	// A rider who waits for a free taxi (rider_app.ts, waitForTaxi): real milliseconds between
-	// the end of a request no taxi took and the next request
-	readonly waitRetryMs: number;
 	// The coordinator's assignment rounds (ADR-012): every this many real milliseconds, at the
 	// multiples of it since 1970. In memory the demo's coordinator runs with it; on a PDS the
 	// demo takes the coordinator's tasks.assignmentIntervalMs from the deployment config instead. A
@@ -77,8 +106,9 @@ export interface DemoConfig {
 	// overrides it); none: the log is only shown
 	readonly protocolLogFile?: string;
 	// The route services the taxis' rides follow the roads with (simulation/road_routes.ts), by
-	// preference: the first whose access token is in the environment (.env), or that needs none.
-	// Empty: straight lines. Offline, a ride falls back to straight lines after timeoutMs.
+	// preference: the first whose base URL or access token is in the environment (.env), or that
+	// needs neither. Empty: straight lines. Offline, a ride falls back to straight lines after
+	// timeoutMs.
 	readonly roadRouting: readonly OsrmRoutingConfig[];
 	// The rider's app requests a ride only if the pickup and the dropoff each lie within this
 	// many meters of a road the route service finds; else it tells the rider which point has no
@@ -101,14 +131,33 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	eventsPort: 8787,
 	eventsPath: "/events",
 	commandPath: "/command",
+	sessionPath: "/session",
+	sessionCookie: "hivemind_session",
 	maxCommandBytes: 16_384,
 	// The page's dev server (view/, next dev)
 	allowedOrigins: ["http://localhost:3000"],
+	users: {
+		maxUsers: 150,
+		maxNameLength: 20,
+		idleMs: 15 * 60_000,
+		sweepMs: 60_000,
+		pageGoneMs: 15_000,
+		refusalDelayMs: 1_000,
+	},
+	sharedFrom: 2,
+	sharedTimeScale: 5,
+	rideFee: { percent: 2, currency: "USD" },
+	// 25 rounds: four minutes of real time at the fleet's speed. Three searches, as the
+	// coordinator's tasks.searchBatches
+	monitor: { steps: 25, searches: 3, stepMs: 10_000, sendDelayMs: 500 },
+	presenceSettleMs: 5_000,
+	ridersSyncMs: 5_000,
 	commandLimits: {
 		// What feed.declaration#answerWindowMs allows: 50 ms to 10 min
 		answerWindowMs: { min: 50, max: 600_000 },
-		// From real time to a hundred times as fast
-		timeScale: { min: 1, max: 100 },
+		// From real time to twenty times as fast: every wait keeps its simulated length, so the
+		// load on the network grows with the speed (simulation/time_scale.ts)
+		timeScale: { min: 1, max: 20 },
 		// The ride lexicon asks for at least 1 passenger (mobility/ride.json); up to the largest
 		// vehicle of the fleet (taxi_fleet.json), so a request the page makes can find a taxi
 		passengers: { min: 1, max: 8 },
@@ -116,10 +165,14 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	maxStepsInSnapshot: 500,
 	moveBatchMs: 250,
 	crowdPauseMs: 60_000,
+	sizes: {
+		default: { taxis: 30, crowd: 5 },
+		medium: { taxis: 100, crowd: 20 },
+		large: { taxis: 200, crowd: 40 },
+	},
 	maxTasksInSnapshot: 50,
+	maxTasksRemembered: 10_000,
 	selectionDelayMs: 2_000,
-	// Long enough for taxis to finish rides or move, short enough that the rider sees it try
-	waitRetryMs: 10_000,
 	// The coordinator's default (core/coordinator/config/tasks_config.ts)
 	assignmentIntervalMs: 10_000,
 	accessRetryMs: 250,
@@ -135,6 +188,23 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 		// one every 210 ms is about 286, a margin below the limit. On a map that is not Mapbox's,
 		// its terms ask for a "powered by" credit to Mapbox next to OpenStreetMap's
 		// (https://docs.mapbox.com/help/dive-deeper/attribution/)
+		// One's own OSRM, where HIVEMIND_OSRM_URL names it (deploy/_deploy.md, Routes of our own;
+		// ADR-023): no rate limit and no bill, so the taxis price every offer along the roads
+		{
+			name: "Self-hosted OSRM",
+			baseUrl: "",
+			baseUrlVariable: "HIVEMIND_OSRM_URL",
+			routePath: "route/v1/driving",
+			attribution:
+				'Routes: <a href="https://project-osrm.org/">OSRM</a>, data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+			userAgent:
+				"hivemind-taxi-demo (https://github.com/Team-06-CSE-210/at-protocol-hivemind-project)",
+			minIntervalMs: 0,
+			maxConcurrent: 32,
+			unmetered: true,
+			retries: 1,
+			timeoutMs: 2_000,
+		},
 		{
 			name: "Mapbox Directions",
 			baseUrl: "https://api.mapbox.com",

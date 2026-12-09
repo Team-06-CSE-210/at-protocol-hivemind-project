@@ -385,7 +385,8 @@ Every agent of a matched feed answered every dispatch. With 40 taxis and 20 ride
 
 - **Agents report a coarse status.** `agent.status` (key `self`): `operationalStatus` (available, busy, charging, maintenance), a `position` rounded to about 500 m (the dispatches' grid, `coarse_location.ts`), and a `capacity` in a task type's terms (a ride: `mobility.ride#capacity`, its seats). Agents write it into the offer intake, which only the coordinator reads, at start and whenever an assignment starts or ends; in between, only what the pre-filter would notice: another operational status or capacity, or a position at least 1 km from the last one written, and otherwise after 5 min, well within `statusMaxAgeMs`. The SDK does this for a behavior that implements `AgentBehavior.status` (`hivemind_sdk/agent_status.ts`), looking every `AgentClientOptions.statusIntervalMs` (30 s by default), and reports busy while an assignment runs.
 - **The coordinator pre-filters.** It keeps the latest status of each agent in memory (`AgentStatusIndex`; older than `statusMaxAgeMs`, 10 min, counts as unknown). A new task's dispatches name the agents that may answer (`coordinator.dispatch#candidates`): the eligible agents not assigned elsewhere, those whose status says available ranked by the task type's `candidateScore` (a ride: distance to the pickup, with seats enough), then those without a status. Busy agents and those that do not fit are left out. An agent not named does not answer; the coordinator ignores it if it does. Collection ends early once every agent named has answered.
-- **Batches widen the search.** The first batch names `candidatesPerTask` agents (20; per task type in `candidatesPerTaskType`). If no agent takes the task, the next batch names `searchGrowthFactor` (2) times as many, keeps the earlier ones and their answers, and gets an answer window of its own, up to `searchBatches` (3). Then the task ends in `noOffers`. `taskState#search` (batch, batches, agents asked) lets the requester show that the search is widening, and in `noOffers` that the widest search found no one. A request with `widestSearch` starts at the last batch; the demo's rider uses it when keeping a request.
+- **Batches widen the search.** The first batch names `candidatesPerTask` agents (20; per task type in `candidatesPerTaskType`). If no agent takes the task, the next batch names `searchGrowthFactor` (2) times as many, keeps the earlier ones and their answers, and gets an answer window of its own, up to `searchBatches` (3). Then the task ends in `noOffers`. `taskState#search` (batch, batches, agents asked) lets the requester show that the search is widening, and in `noOffers` that the widest search found no one. A request with `widestSearch` starts at the last batch.
+- **One batch per round** (feature/multi-user). With assignment rounds, a batch that finds no agent to add (none free yet, or every free one asked already) still runs until the next round instead of being skipped, so the search widens only after a round that could not assign the task: three batches take two to three intervals (20 to 30 s at 10 s rounds) instead of ending at the first round, and an agent freed meanwhile is asked by the next batch. The dispatches are written again only when a batch names someone new, as every agent of a feed reads each change of them; a batch that names no one writes none. Without rounds such a batch is still skipped.
 - **The load decides how many.** The coordinator names at most `candidateBudgetPerMinute` (1,200; per task type in `candidateBudgetsPerMinute`) agents per minute and task type, counted with the load monitor of ADR-013. Past it the batches shrink, but never below `minCandidatesPerTask` (10, grown like the batches). The two-step refinement then asks the best few of those who answered, within its own budget, as before.
 - **The answer window outlasts a round.** With assignment rounds (ADR-012), the window is at least `minAnswerWindowRounds` (1.5) intervals, so an agent always has longer than the wait for the next round. A request's `maxWaitMs` still caps it.
 
@@ -396,7 +397,7 @@ Every agent of a matched feed answered every dispatch. With 40 taxis and 20 ride
 - A batch that finds no taker adds an answer window to the wait; a task whose batches all fail takes up to three windows.
 - Statuses live in memory: after a restart the intake replays them, and agents without one are still asked, after those with one.
 - The protocol log leaves statuses out; they belong to no task and would make up most of it.
-- Status reports are writes too: at 200 agents every 30 s, about 7 a second. Writing only changes cuts that to the agents that moved a kilometre or changed their status, and one heartbeat per agent every 5 min (perf/fewer-sqlite). A deployment can lengthen the interval; the demo lengthens it as the simulation runs faster.
+- Status reports are writes too: at 200 agents every 30 s, about 7 a second. Writing only changes cuts that to the agents that moved a kilometre or changed their status, and one heartbeat per agent every 5 min (perf/fewer-sqlite). A deployment can lengthen the interval; the demo keeps it at the same simulated time at every speed (ADR-020).
 
 ## ADR-018: The dispatch names the winner, so only the winner opens the task space
 
@@ -443,3 +444,168 @@ A PDS is one Node process and uses one core. In the demo deployment every accoun
 - The demo's accounts are created anew on the second PDS; those on the first stay unused.
 - Cross-PDS spaces are what the Spaces beta is built for, and the demo now uses them: a writer on one PDS in a space hosted by another.
 - The demo's handles on the second PDS are not resolvable from outside (no wildcard certificates); the demo resolves them on the PDS itself, and everything else uses DIDs.
+
+## ADR-020: The coordinator's network timings follow a simulation's speed
+
+Date: 2026-12-08. Status: proposed (feature/multi-user).
+
+### Context
+
+The demo runs its city faster or slower than real time (its speed, 10x by default). The taxis drive, board and pause at that speed, but the coordinator, a service of its own, assigns in rounds every 10 s of real time and waits for answers for the feeds' answer windows, also in real time. At 10x a round is 100 simulated seconds; at 1x it was 10, at 100x 1,000. So the same city behaved differently at every speed: at 1x the search for a taxi gave up after a few simulated seconds, at high speeds riders waited simulated quarter hours for a round. The demo's own waits (a rider's retries, the crowd's pauses, the taxis' status reports) were scaled with the speed, but the wrong way round, which hid the mismatch at 10x only.
+
+### Decision
+
+- **A procedure stretches the network timings.** `com.hivemind-network.coordinator.setTimingScale` takes a percent (10 to 10,000) of the configured interval of the assignment rounds and of the feeds' declared answer windows. Rounds run at the multiples of the new interval since 1970, from the next one on; batches started from then on get the stretched windows (and with them the minimum of 1.5 rounds). The selection window (a person picks), the start window, the refinement's window (the agents' own look-ups) and the retries stay as configured.
+- **Only the coordinator's own account may call it,** with service auth like every other call: whoever holds its password runs the deployment. The demo already has that password for its protocol log (`HIVEMIND_ACCOUNT_PASSWORD`), so no new secret is needed. Without it, the demo keeps its speed at the fleet's reference (10x), where the configured timings fit.
+- **Held in memory.** A coordinator that restarts goes back to 100 percent; the demo sets the scale again when it starts.
+- **The demo sets it to its reference speed over its current speed** (the fleet's 10x over the speed: 1,000 percent at 1x, 50 at 20x) at the round where a new speed takes effect, and scales its own waits the same way. Every wait then keeps its simulated length; at 10x everything is as before.
+
+### Consequences
+
+- The demo behaves the same at every speed, only faster or slower: three search batches take 200 to 300 s at 1x, 20 to 30 s at 10x.
+- The network load grows with the speed (rounds, answers and status reports per second). The demo caps its speed at 20x.
+- One deployment-wide setting: a coordinator that served several simulations at different speeds at once could not follow both. The demo deployment has one.
+- A new XRPC method in the coordinator's API, outside the protocol participants use.
+
+## ADR-021: Offers are scored in proportion to the best offer
+
+Date: 2026-12-08. Status: proposed (fix/matching-and-performance). Replaces the min-max scaling of the ranking, and how ADR-012 scores a round.
+
+### Context
+
+The ranking scaled each criterion between the lowest and the highest value among a task's offers: the best value took all of the criterion's weight, the worst none. Two things followed, and both showed on the demo's map as taxis driving across town past free ones.
+
+- **Small differences decided.** In a simulated run (100 taxis, 40 riders, the real coordinator, SDK and taxi simulation), a ride's 20 quick offers had pickup times from 191 s to 3,422 s and two prices: $21.64 from the vehicles that estimate with 11 m/s and $22.11 from those with 10 m/s. The three cheaper-by-47-cents taxis took the whole weight of the price (40 %) and of the trip time (10 %), were shortlisted for precise offers (ADR-013) ahead of every nearer taxi, and the ride went to one 14.8 km away while a free one stood 1.4 km from the pickup.
+- **One outlier set the scale.** The first batch names the 20 nearest free taxis (ADR-017); in the county the farthest of them is half an hour away. With the range that wide, ten minutes more or less among the near ones moved the pickup score by a few percent, while a fare difference of a dollar still moved the price score by all of it.
+
+Over three such runs, 46 of 206 assignments (18 to 26 % per run) went to a taxi more than twice as far and more than 3 km further than the nearest free taxi that could have served the ride; in 44 of them that taxi had offered and was ranked lower.
+
+In a round (ADR-012) the ranges were taken over all tasks of the round, which made the weight of a minute depend on which other rides happened to close in the same ten seconds.
+
+### Decision
+
+- **A value counts in proportion to the best value** of its feature among the task's offers: `best / value` where lower is better, `value / best` where higher is (the linear scale transformation of simple additive weighting, Hwang & Yoon 1981). Twice the lowest price earns half the price's weight. Weights, the 0 to 1000 score and the order of ties stay as they were (`services/matching_service/relative_scoring.ts`).
+- **A criterion may set a baseline** (`scoringCriterion#baseline`, in the feature's unit, default 0), added to both sides: `(best + baseline) / (value + baseline)`. For features that start near zero, where a plain ratio misleads. The ride's pickup time has 1,200 s: waits compare as 20 min + wait, so 2 min against 6 min is 22 against 26. With the ride's weights, a taxi 10 minutes further away then wins only if its fare is 30 to 40 % lower.
+- **A round adds up each task's own scores.** `assignRound` scores every offer against the best offer of its own task and takes the plan with the highest total, after the tiers that were there before (most tasks served, fewest fallbacks). Scoring every offer against the round's best would make the offers of a task far from every taxi all look alike.
+- A best value of 0 without a baseline leaves the other values at 0 on that criterion. A batch with a negative value is moved up until its lowest is 0.
+
+### Consequences
+
+- In a simulated run with the same fleet and riders before and after, the assignments that went to a taxi more than twice as far as a free one fell from 21 of 81 to 0 of 87, the mean distance of the assigned taxi from 7.3 km to 4.6 km (nine in ten within 8.8 km, where it was 14.7 km), and the mean pickup time from 700 s to 518 s. The mean fare rose from $20.26 to $21.08: the nearest taxi is not always the cheapest.
+- A candidate's score no longer changes when a worse offer joins or leaves; only the best offer of each criterion sets the scale. Scores of different tasks still cannot be compared.
+- Scores no longer reach 0 for the worst offer; a requester app that drew the score as a bar from 0 will see fuller bars.
+- The baseline is a judgment, not a measurement: with 1,200 s, a minute of waiting weighs about as much as a dollar on a 20 dollar fare (less for long waits). A longer baseline favours the fare, a shorter one the nearest taxi; a feed owner's own criteria (not built yet) could carry another.
+- With the nearest-first pre-filter and this ranking, a first batch of 10 candidates served the simulated rides as well as 20 (mean pickup 505 s against 510 s, mean fare $20.69 against $20.80) with 13 answers per task where there were 24. On a local PDS with 40 taxis and 20 riders that was 273 offer writes where there were 458, and 1,195 calls a minute where there were 1,335. `candidatesPerTask` stays 20; a deployment can set it in its config (`"tasks": { "candidatesPerTask": 10, "minCandidatesPerTask": 5 }`).
+- What the ranking cannot mend: a zone takes only rides that start and end in it (ADR-014, `coversWholeTask` on every public zone of the demo), and a demo taxi serves its own zone alone. About two of three simulated rides out of downtown end outside it and are never offered to the downtown taxis standing next to the rider.
+
+## ADR-022: The coordinator's stores do not slow down with the tasks that have ended
+
+Date: 2026-12-08. Status: proposed (fix/matching-and-performance).
+
+### Context
+
+The coordinator keeps every task it ever ran. `TaskStore.listOpen()` runs at every assignment round (ADR-012) and ran once more for every task that sized a shortlist (ADR-013). In SQLite it read every row and parsed its JSON to find `published`; the in-memory store, which the in-memory demo runs on, walked every record link of every task on each `put`. Both run on the coordinator's event loop (`node:sqlite` is synchronous). Measured with tasks of 20 offers each:
+
+| Ended tasks | SQLite `listOpen` | In-memory `put` |
+| ---: | ---: | ---: |
+| 0 | 4 ms | 0.1 ms |
+| 5,000 | 71 ms | 4.0 ms |
+| 20,000 | 271 ms | 16 ms |
+
+A crowd of 20 riders ends about 10 tasks a minute, 14,000 a day. After two days a round stalled the coordinator for a quarter of a second, several times a minute, and a task of 50 writes cost the in-memory demo 0.8 s.
+
+A second fault had the same effect on the search: Node.js fires a timer up to a millisecond before the time it was set for now and then (about 2 in 100, measured). The round's timer then saw a clock just short of its own time, set the next round for that same time, and ran twice in a row. A task without a taker widened its search by two batches at once (ADR-017) and ended in `noOffers` a round early.
+
+### Decision
+
+- **The open tasks are found through an index.** SQLite: a partial index `tasks_open` over the condition `listOpen` asks for (not in an end phase, or `published` 0), built anew at each start so it always matches the query. In memory: a set kept as tasks are put, and each task's record links kept by task.
+- **Statements are prepared once** per connection and kept.
+- **The database file uses a write-ahead log**, synced at every commit (`synchronous = FULL`): a stored task waits for the disk once, not twice, and what is stored survives a power cut. `NORMAL` would be faster still, but could lose the last moments' writes, and a lost assignment is not read back from its space: after the restart the task would count as collecting and its agent as free. In-memory databases are unchanged.
+- **The tasks that wait for a refinement decision are counted in memory**, kept as tasks are stored and rebuilt at start, instead of listing the store for every shortlist.
+- **A timer never fires before its time.** `systemClock.setTimer` arms again for what is left; and a round schedules the next one after its own time, whatever the clock says.
+
+### Consequences
+
+- At 20,000 ended tasks `listOpen` takes 3 ms in SQLite (was 271 ms), a `put` 0.4 ms (was 1.5 ms), and an in-memory `put` 0.08 ms (was 16 ms); none grows with the tasks that have ended.
+- Next to the database file there are now `coordinator.sqlite-wal` and `-shm` while the coordinator runs. A clean stop folds them into the file. A backup copies the whole data folder with the coordinator stopped, as `deploy/_deploy.md` already does; a copy of the one file from a running coordinator would miss the log.
+- An existing database opens as before: the index is created on first start, which reads the tasks once.
+- The coordinator still keeps every task for good. Deleting or archiving ended tasks is a decision of its own (billing counts by task, and `findByRecord` tells a replayed intake record from a new one).
+
+## ADR-023: The demo can take its routes from an OSRM server of its own
+
+Date: 2026-12-08. Status: proposed (perf/own-route-service).
+
+### Context
+
+The taxis ask a route service for three things: how far and how long a ride is, for an offer (ADR-013); the way of the ride they were assigned; and a round to drive while free. That service was Mapbox's Directions API or FOSSGIS's public OSRM, and both ration their answers:
+
+| Service | Requests | Beyond that |
+| --- | --- | --- |
+| Mapbox Directions | 300 a minute | 10,000 a month on an account without a payment method; billed past the free tier |
+| FOSSGIS OSRM | 1 a second | a shared community server; its policy asks for no more |
+
+The demo was built around that ration. Requests wait in one line, 210 ms or 1 s apart. Offers come in two steps, so only the three best taxis of a ride ask (ADR-013). All free taxis together get 60 rounds per run, so with more than 60 taxis the rest stand until their first ride. What the ration costs was measured in simulated runs: the real coordinator, SDK and taxis in memory, a crowd of riders, and the taxis' requests sent at Mapbox's pace (210 ms apart, 150 ms away) to a local OSRM.
+
+- **The requests come in bursts.** A round's rides ask for their precise offers together, and each has one second for the answer (the refinement's 3 s less `offerReserveMs`). At five requests a second, 96 of 313 precise offers (31 %) at 100 taxis and 40 riders, and 378 of 751 (50 %) at 300 and 120, were not answered in time and went out as the straight-line estimate again. In 9 and 42 rides that estimate was then ranked against other taxis' offers along the roads. At FOSSGIS's pace (one a second, 100 taxis) 138 of 148 were estimates, and the riders' apps, whose check that a place lies on a road waits in the same line, got 50 rides requested in three minutes where 71 were without the limit.
+- **The offers are less true.** The ride's time in the winning offer missed the time then driven by 124 s on average (21 %) at 100 taxis and by 228 s (34 %) at 300; the fare is priced from it.
+- **The quota is someone else's.** The 100-taxi run made 78 requests a minute, which uses up the 10,000 a month of a Mapbox account without a payment method in about two hours.
+
+The route service does not limit how many rides the system carries; the PDS does (`docs/Load_Test.md`). It limits how true the offers are, what the map shows, and how long a demo can run for free.
+
+### Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| Mapbox with a payment method | live traffic, nothing to run | billed per request; 300 a minute stays, so the bursts stay |
+| **OSRM on the server, asked over HTTP** | open source (BSD), OpenStreetMap's roads; the request and answer the demo already speaks, so no new code path and no new package; no limit; a few ms per answer | one more container; the road data must be prepared once; no live traffic |
+| OSRM inside the runner (`@project-osrm/osrm`, its Node binding) | no HTTP between them | a native library in the runner's image (the current release needs a newer C library than that image has), the road data in the runner's memory, and a second way to ask beside the HTTP one |
+| Valhalla or GraphHopper | open source too | another answer format (a new `RoadRouter`), more memory, a JVM for GraphHopper; nothing the demo needs that OSRM lacks |
+| A router of our own in TypeScript | no outside program | one-way streets, turn restrictions, speeds by road class and a fast shortest path over a county's roads are what OSRM already is |
+
+### Decision
+
+- **The deployment may run its own OSRM**, and the demo uses it where `HIVEMIND_OSRM_URL` names it: the first entry of `DemoConfig.roadRouting`, before Mapbox and FOSSGIS. On the server it is the `osrm` service of `deploy/docker-compose.yml`, behind a profile, with San Diego County's roads prepared by `deploy/prepare_osrm.sh`. Without the variable nothing changes.
+- **Such a service is `unmetered`, and nothing is rationed for it.** A taxi asked for an offer asks the service at once and answers with a precise offer; the coordinator ranks offers along the roads and has no second step to take, because it only refines quick offers. If the service has not answered `offerReserveMs` before the dispatch is due, the taxi sends its quick estimate as before, and the two steps follow as before. Free taxis get a round whenever they need one.
+- **An offer asks for the legs' meters and seconds only** (`RoadRouter.estimate`, OSRM's `overview=false`), with every service: about 1 KB where the whole way took 6 KB here. The way is asked for when the ride is assigned.
+- **At most 32 requests are in flight** (`maxConcurrent`); the rest wait their turn, and a request that is no longer needed is never sent. A request whose connection was closed under it is sent once more (`retries`): OSRM's server ends a connection after 512 requests without saying so.
+- Mapbox and FOSSGIS stay as they were, for a demo without Docker or with live traffic.
+
+### Consequences
+
+Measured with OSRM 26.4.0 on a generated road network of the county's size (154,000 junctions; residential streets, arterials and expressways), on two shared cores:
+
+- Preparing the road data took 12 s; the server uses 200 MB of memory. It answers a taxi's offer (taxi, pickup, dropoff) in 2.4 ms, and about 850 of them a second when asked 16 at a time; 350 a second for routes across the whole county. Mapbox's 300 a minute is 5 a second.
+- In the simulated runs above, with the same roads asked without a limit: every offer was priced along the roads (2,012 of 2,012 and 5,474 of 5,474; none fell back, no request failed). The ride's time in the winning offer missed the time driven by 40 s (8 %) at 100 taxis, where it was 124 s, and by 46 s (9 %) at 300, where it was 228 s; the pickup's by 50 s and 43 s, where it was 80 s and 73 s. What is left comes from the coarsened places a dispatch shows and from taxis that move between offer and assignment.
+- A ride takes fewer records, because no taxi is asked twice: 3.3 dispatch writes where there were 4.9, and 20.7 offers where there were 23.7. On a local PDS (40 taxis, 20 riders, `LOAD_OWN_ROUTES=1`) the calls fell from 1,150 a minute to 1,014 (`docs/Load_Test.md`).
+- The taxis ask far more: 460 requests a minute at 100 taxis and 1,270 at 300 (78 and 160 when rationed), each answered in 26 to 28 ms on average while the runner, the coordinator and OSRM shared the two cores.
+- The times are those of OSRM's car profile, without live traffic; rush hour looks like midnight. A demo that should show traffic keeps Mapbox.
+- The road data ages; `prepare_osrm.sh` fetches it anew when run again. A place outside the prepared area is snapped to the nearest road inside it, so the area must hold every zone.
+- Not yet run: the server with San Diego County's own extract, and the `osrm` container itself. The steps of `prepare_osrm.sh` ran with OSRM's tools outside Docker. `deploy/_deploy.md` (Routes of our own) ends with a request that shows whether the service answers.
+
+## ADR-024: An agent that says it is available again has dropped its task
+
+Date: 2026-12-08. Status: proposed (fix/dropped-rides-and-zone-fares).
+
+### Context
+
+An assigned task ends when its agent writes `completed` or `failed`, or when the agent never starts (ADR-010). ADR-010 left one case open: an agent that goes silent after it started still holds its task, and with ADR-008 the coordinator never assigns that agent again, even after a restart, which rebuilds the reservations from the stored tasks.
+
+A restart of the agents is such a case, and the demo's deployment does it at every deploy: the runner's taxis start anew, know nothing of the rides they were on, and never write the end of them. On the demo server, after a reboot and a deploy on one evening, 88 of 99 assigned tasks were rides of taxis that had been restarted. The map showed those taxis as free; the coordinator did not ask them. Rides went to taxis far away while free ones stood next to the rider, and then to no one: a request found no agent to ask in two searches and ended in `noOffers`.
+
+Reproduced on a local PDS (40 taxis, 20 riders, the runner and the coordinator stopped while 20 rides were under way and started again): the 20 taxis stayed reserved, and of the next 75 requests 49 ended in `noOffers`, 34 of them without a single agent asked.
+
+### Decision
+
+- **An agent reports busy while it carries a task out.** The SDK's status reporter already does, whatever the behavior says, and writes a status when the agent starts (ADR-017).
+- **So an assigned agent that had started and now reports `available` no longer carries its task out.** The coordinator gives it `TasksConfig.abandonWindowMs` (60 s) from that status. Progress from the agent, or a busy status, calls the window off. Without either the task ends in `failed` with `taskState.failureReason` `agentAbandoned`, and the agent is free again.
+- The window is needed because statuses and progress travel through different spaces: the status after a task's end can reach the coordinator before the `completed` it follows, and one written just before an assignment can arrive after the agent's first progress.
+- The window counts from the first such status; later ones do not put it off. After a restart of the coordinator it counts from when the task space is followed again, as the start window does (ADR-010).
+- A status from before the agent's first progress does not count: every agent is available when it is assigned. That case stays with the start window.
+
+### Consequences
+
+- In the reproduction above, with this change: the 20 rides ended as `agentAbandoned` about 90 s after the restart (the runner's start, then the window), and every taxi was asked again. The 16 requests made in those 90 s still ended in `noOffers`; none did after.
+- A requester learns within about a minute that the ride will not be finished. As with `agentDidNotStart`, the task is not handed to another agent; the requester asks again. The SDK's task handle closes on it without waiting for an agent report.
+- An agent that never reports a status is not affected: only an `available` status starts the window. An agent that dies and does not come back still holds its task. A deadline for that needs the coordinator to count on the status heartbeat (every 5 min from the SDK), which it does not yet.
+- An agent whose `completed` cannot be written for longer than the window, after its `available` status was, has its task marked failed. The agent is free either way.
+- Tasks stranded before this change are not ended by it until their agents report a status again, which every running agent does within 5 minutes.

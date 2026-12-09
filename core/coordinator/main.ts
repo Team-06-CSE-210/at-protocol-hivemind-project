@@ -413,11 +413,14 @@ export async function startCoordinator(
 		spaces,
 		onError,
 	});
+	// The task runner starts last; until then setTimingScale answers NotReady
+	let runner: TaskRunner | undefined;
 	const api = new CoordinatorApiHandlers({
 		coordinator,
 		stores,
 		gateway,
 		indexer,
+		timing: () => runner,
 		clock,
 		paymentRequired: configs.billing.paymentRequired,
 	});
@@ -429,24 +432,25 @@ export async function startCoordinator(
 
 	// 3. The tasks: open ones resume, then both intakes are followed.
 	//    If that fails, the indexer stops too, so no firehose subscription is left open
-	const runner = new TaskRunner(
+	const tasks = new TaskRunner(
 		{ stores, spaces, router, matching, signer, billing, clock, onError },
 		configs.tasks,
 	);
 	try {
-		await runner.start();
+		await tasks.start();
 	} catch (error) {
 		await indexer.stop();
 		throw error;
 	}
+	runner = tasks;
 
 	return {
 		api,
 		billing,
-		runner,
+		runner: tasks,
 		indexer,
 		stop: async () => {
-			await runner.stop();
+			await tasks.stop();
 			await indexer.stop();
 		},
 	};

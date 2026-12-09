@@ -102,7 +102,7 @@ Every start is a new PDS with a new DID and no accounts. Its data goes to a rand
 npm run coordinator -- --local
 ```
 
-It logs in as `coordinator.test`, checks that its DID document carries both entries (it refuses to start otherwise), follows the request and offer intakes and the PDS's firehose, and listens on port 2590 for `register`, `setFeedMember` and the PDS's `checkAccess` calls. It prints `Coordinator did:plc:... listening on port 2590`. Its data stays in memory, like the local PDS's; there is no payment service, so operators are active as soon as they register. Add `--log protocol.jsonl` to write the protocol log.
+It logs in as `coordinator.test`, checks that its DID document carries both entries (it refuses to start otherwise), follows the request and offer intakes and the PDS's firehose, and listens on port 2590 for `register`, `setFeedMember`, `setTimingScale` (its own account only) and the PDS's `checkAccess` calls. It prints `Coordinator did:plc:... listening on port 2590`. Its data stays in memory, like the local PDS's; there is no payment service, so operators are active as soon as they register. Add `--log protocol.jsonl` to write the protocol log.
 
 ### 7. Run the demo (terminal 3)
 
@@ -161,6 +161,7 @@ The coordinator has two secrets, both read from environment variables only (`cor
 | `HIVEMIND_ATTESTATION_KEY` | private P-256 key (hex) that signs assignments; its public half is published in the coordinator's DID document |
 | `HIVEMIND_DEMO_PASSWORD` | password of the demo's accounts on a PDS (`--network`) |
 | `HIVEMIND_DEMO_INVITE_CODE` | only for a PDS that requires invite codes: one code with enough uses for every demo account (`deploy/_deploy.md`, step 9) |
+| `HIVEMIND_OSRM_URL` | optional: the base URL of an OSRM server of your own (`http://localhost:5000`); the demo's taxis then take their routes from it, without a rate limit, and price every offer along the roads (`demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads; ADR-023). Comes before the token below |
 | `MAPBOX_ACCESS_TOKEN` | optional: a Mapbox account's public token; the demo's taxis then take their routes from Mapbox, with live traffic, instead of the public OSRM service (`demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads) |
 
 Locally:

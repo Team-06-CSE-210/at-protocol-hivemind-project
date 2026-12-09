@@ -65,6 +65,11 @@ export class AgentStatusIndex {
 		return true;
 	}
 
+	// Whether the agent's last status, if it arrived within maxAgeMs, says it is available
+	isAvailable(agent: Did): boolean {
+		return this.current(agent)?.operationalStatus === "available";
+	}
+
 	// The agent's last status if it arrived within maxAgeMs
 	current(agent: Did): AgentStatus | undefined {
 		const entry = this.byAgent.get(agent);

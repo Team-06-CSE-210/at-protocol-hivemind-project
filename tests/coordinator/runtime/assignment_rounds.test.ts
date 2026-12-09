@@ -6,7 +6,10 @@ import {
 	type TasksConfig,
 } from "../../../core/coordinator/config/tasks_config.js";
 import { createMemoryStores } from "../../../core/coordinator/data/memory_stores.js";
-import { ManualClock } from "../../../core/coordinator/library/clock.js";
+import {
+	type Clock,
+	ManualClock,
+} from "../../../core/coordinator/library/clock.js";
 import { BillingRuntime } from "../../../core/coordinator/runtime/billing.js";
 import { TaskRunner } from "../../../core/coordinator/runtime/task_runner.js";
 import type { MatchingEngine } from "../../../core/protocol/interfaces/internal/matching_engine.js";
@@ -56,6 +59,7 @@ async function startHarness(
 	spaces = new FakeSpaceService(),
 	clock = new ManualClock(START),
 	matching: MatchingEngine = new WeightedRanking(),
+	config: TasksConfig = CONFIG,
 ): Promise<Harness> {
 	const errors: unknown[] = [];
 	const runner = new TaskRunner(
@@ -69,7 +73,7 @@ async function startHarness(
 			clock,
 			onError: (error) => errors.push(error),
 		},
-		CONFIG,
+		config,
 	);
 	await runner.start();
 	return { stores, spaces, clock, runner, errors };
@@ -189,7 +193,7 @@ describe("assignment rounds", () => {
 		assert.deepEqual(harness.errors, []);
 	});
 
-	test("a task the round has no free taxi for ends in noOffers", async (context) => {
+	test("a task the rounds have no free taxi for widens one batch a round, then ends in noOffers", async (context) => {
 		const harness = await seededHarness();
 		context.after(() => harness.runner.stop());
 		const { spaces } = harness;
@@ -211,8 +215,149 @@ describe("assignment rounds", () => {
 
 		await advance(harness, 10_000);
 		assert.equal(spaces.assignments.get(first)?.agent, TAXI_ONE);
+		// No taxi left to add: the next batch asks no one new, and waits for the next round all
+		// the same, so a taxi freed meanwhile could still take the task
+		assert.equal(spaces.phaseOf(second), "collecting");
+		assert.equal(spaces.lastState(second)?.search?.batch, 2);
+		await advance(harness, 10_000);
+		assert.equal(spaces.phaseOf(second), "collecting");
+		assert.equal(spaces.lastState(second)?.search?.batch, 3);
+		await advance(harness, 10_000);
 		assert.equal(spaces.phaseOf(second), "noOffers");
+		assert.deepEqual(spaces.lastState(second)?.search, {
+			batch: 3,
+			batches: 3,
+			candidates: 2,
+		});
 		assert.deepEqual(harness.errors, []);
+	});
+
+	test("a round whose timer fires a moment early still runs once, and the search widens by one batch", async (context) => {
+		// Node.js fires a timer up to a millisecond before the time it was set for now and then.
+		// The round then saw a clock just short of its own time, set the next round for that same
+		// time, and ran twice in a row: every search without a taker widened by two batches
+		const manual = new ManualClock(START);
+		const firstRoundAt = START.getTime() + 10_000;
+		let early = true;
+		let behindMs = 0;
+		const clock: Clock = {
+			now: () => new Date(manual.now().getTime() - behindMs),
+			setTimer: (at, callback) =>
+				manual.setTimer(at, () => {
+					// The first round's timer: the clock still reads 1 ms before it
+					behindMs = early && at.getTime() === firstRoundAt ? 1 : 0;
+					early = early && behindMs === 0;
+					try {
+						callback();
+					} finally {
+						behindMs = 0;
+					}
+				}),
+		};
+		const stores = createMemoryStores(COORDINATOR);
+		await seedParticipants(stores);
+		const spaces = new FakeSpaceService();
+		const errors: unknown[] = [];
+		const runner = new TaskRunner(
+			{
+				stores,
+				spaces,
+				router: fakeRouter,
+				matching: new WeightedRanking(),
+				signer: fakeSigner,
+				billing: new BillingRuntime(stores, DEFAULT_BILLING_CONFIG),
+				clock,
+				onError: (error) => errors.push(error),
+			},
+			CONFIG,
+		);
+		await runner.start();
+		context.after(() => runner.stop());
+
+		// Both taxis decline: no one takes the task, so each round widens its search by a batch
+		const taskId = taskIdFor("roundearly");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await runner.settled();
+		spaces.pushOffer(created(TAXI_ONE, "d1", decline(taskId)));
+		spaces.pushOffer(created(TAXI_TWO, "d2", decline(taskId)));
+		await runner.settled();
+
+		manual.advanceBy(10_000);
+		await runner.settled();
+		assert.equal(spaces.lastState(taskId)?.search?.batch, 2);
+		manual.advanceBy(10_000);
+		await runner.settled();
+		assert.equal(spaces.lastState(taskId)?.search?.batch, 3);
+		assert.equal(spaces.phaseOf(taskId), "collecting");
+		assert.deepEqual(errors, []);
+	});
+
+	test("with the network timings stretched, rounds run at the longer interval and answer windows grow with it (ADR-020)", async (context) => {
+		const harness = await seededHarness();
+		context.after(() => harness.runner.stop());
+		const { spaces, runner } = harness;
+		// Ten times as long: rounds every 100 s, at its multiples since 1970 (START is one)
+		assert.deepEqual(runner.setTimingScale(1_000), {
+			percent: 1_000,
+			assignmentIntervalMs: 100_000,
+		});
+		const taskId = taskIdFor("stretched");
+		spaces.pushRequest(created(RIDER, "r1", rideRequest(taskId)));
+		await runner.settled();
+		// The feed's 30 s answer window, ten times as long
+		assert.equal(
+			spaces.lastState(taskId)?.respondBy,
+			new Date(START.getTime() + 300_000).toISOString(),
+		);
+		spaces.pushOffer(created(TAXI_ONE, "o1", rideOffer(taskId, 60)));
+		spaces.pushOffer(created(TAXI_TWO, "o2", rideOffer(taskId, 90)));
+		await runner.settled();
+
+		// No round at 10 s any more
+		await advance(harness, 10_000);
+		assert.equal(spaces.phaseOf(taskId), "collecting");
+		await advance(harness, 90_000);
+		assert.equal(spaces.assignments.get(taskId)?.agent, TAXI_ONE);
+
+		// Back to half the configured: rounds every 5 s from the next multiple of it
+		assert.deepEqual(runner.setTimingScale(50), {
+			percent: 50,
+			assignmentIntervalMs: 5_000,
+		});
+		assert.throws(() => runner.setTimingScale(5), RangeError);
+		assert.deepEqual(harness.errors, []);
+	});
+
+	test("stretched timings keep rounds on, however short, and off where they are configured off", async (context) => {
+		const stores = createMemoryStores(COORDINATOR);
+		await seedParticipants(stores);
+		const short = await startHarness(stores, undefined, undefined, undefined, {
+			...CONFIG,
+			assignmentIntervalMs: 5,
+		});
+		context.after(() => short.runner.stop());
+		// A tenth of 5 ms rounds to 0, which would end the rounds: 1 ms instead
+		assert.deepEqual(short.runner.setTimingScale(10), {
+			percent: 10,
+			assignmentIntervalMs: 1,
+		});
+		assert.deepEqual(short.runner.setTimingScale(100), {
+			percent: 100,
+			assignmentIntervalMs: 5,
+		});
+
+		const none = await startHarness(
+			createMemoryStores(COORDINATOR),
+			undefined,
+			undefined,
+			undefined,
+			{ ...CONFIG, assignmentIntervalMs: 0 },
+		);
+		context.after(() => none.runner.stop());
+		assert.deepEqual(none.runner.setTimingScale(1_000), {
+			percent: 1_000,
+			assignmentIntervalMs: 0,
+		});
 	});
 
 	test("choose mode gets its options after auto mode, without the taxis auto mode took", async (context) => {

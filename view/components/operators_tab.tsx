@@ -6,19 +6,19 @@ import type {
 	Taxi,
 	TaxiStatus,
 } from "../../demo/autonomous_taxi/demo_events";
-import { type DemoState, moneyOf } from "../library/demo_state";
+import { type DemoState, moneyOf, sharedLock } from "../library/demo_state";
 import { coordinatesOf } from "../library/geo_points";
 import { NSID_PREFIX } from "../library/message_types";
+import { type DistanceUnit, perUnitOf } from "../library/units";
 
-// The Operators & billing tab: riders use the network for free; each operator pays a flat monthly
-// fee per enrolled taxi, plus a small fee per assignment above the included ones. Per operator:
-// its status at the coordinator, this month's invoice with the assignments of this run, and,
-// folded away until asked for, its taxis. A click on a taxi (here or on the map) flies the map to
+// The Operators & billing tab: riders use the network for free; each operator pays Hivemind a
+// share of the fare of every ride one of its taxis completes, and nothing else. Per operator:
+// its status at the coordinator, the rides its taxis completed in this run with their fares and
+// Hivemind's share, and, folded away until asked for, its taxis. A click on a taxi (here or on the map) flies the map to
 // it and shows what is known about it: its account, vehicle, fares, what it is doing, the zone it
 // belongs to (its colour on the map), the feeds it follows, and the agent profile it published.
-// An operator's swatches are its taxis' colours: its shade of each zone they belong to. A failed payment can be simulated: the
-// coordinator suspends the operator, and its taxis lose their access to every feed, without
-// touching their data; a payment makes it active again.
+// An operator's swatches are its taxis' colours: its shade of each zone they belong to. An
+// operator the coordinator suspended (its taxis read no feed) can be made active again here.
 // Used by: components/demo_view.tsx
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -42,6 +42,8 @@ const PROFILE = `${NSID_PREFIX}agent.profile`;
 
 interface OperatorsTabProps {
 	state: DemoState;
+	// Kilometers or miles in the fares
+	unit: DistanceUnit;
 	// The taxi whose details are shown, picked here or on the map
 	selectedTaxi?: string;
 	onSelectTaxi(did: string | undefined): void;
@@ -50,6 +52,7 @@ interface OperatorsTabProps {
 
 export default function OperatorsTab({
 	state,
+	unit,
 	selectedTaxi,
 	onSelectTaxi,
 	send,
@@ -70,27 +73,26 @@ export default function OperatorsTab({
 	if (plan === undefined) {
 		return null;
 	}
-	const monthlyTotal = operators
-		.filter(({ status }) => status === "active")
-		.reduce(
-			(sum, { invoice }) => sum + invoice.flatFeeMinor + invoice.usageFeeMinor,
-			0,
-		);
+	const feesSoFar = operators.reduce(
+		(sum, { invoice }) => sum + invoice.feeMinor,
+		0,
+	);
+	const ridesSoFar = operators.reduce(
+		(sum, { invoice }) => sum + invoice.completedRides,
+		0,
+	);
 	return (
 		<>
 			<p className="panel-intro">
-				Riders use Hivemind for free. Operators pay{" "}
-				{moneyOf(plan.monthlyFeePerAgentMinor, plan.currency)} per taxi per
-				month, which includes{" "}
-				{plan.includedAssignmentsPerAgent.toLocaleString("en-US")} assignments.
-				Each further assignment costs {perAssignmentOf(plan)}.
+				Riders use Hivemind for free. Operators pay {plan.rideFeePercent}% of
+				the fare of every ride their taxis complete, and nothing else.
 			</p>
 			<section className="panel-section">
 				<header className="panel-section__header">
 					<h2>Operators</h2>
 					<p className="panel-section__note">
-						This month: {moneyOf(monthlyTotal, plan.currency)} from active
-						operators.
+						So far: {moneyOf(feesSoFar, plan.currency)} to Hivemind from{" "}
+						{ridesSoFar} completed ride{ridesSoFar === 1 ? "" : "s"}.
 					</p>
 				</header>
 				<ul>
@@ -100,6 +102,7 @@ export default function OperatorsTab({
 							state={state}
 							operator={operator}
 							plan={plan}
+							unit={unit}
 							open={open.has(operator.did)}
 							onToggle={(isOpen) =>
 								setOpen((current) => {
@@ -127,6 +130,7 @@ function OperatorRow({
 	state,
 	operator,
 	plan,
+	unit,
 	open,
 	onToggle,
 	selectedTaxi,
@@ -136,6 +140,7 @@ function OperatorRow({
 	state: DemoState;
 	operator: Operator;
 	plan: BillingPlan;
+	unit: DistanceUnit;
 	open: boolean;
 	onToggle(open: boolean): void;
 	selectedTaxi?: string;
@@ -181,22 +186,22 @@ function OperatorRow({
 			</p>
 			<dl className="figures figures--compact">
 				<div>
-					<dt>Flat fee</dt>
-					<dd>{moneyOf(invoice.flatFeeMinor, plan.currency)}</dd>
+					<dt>Rides done</dt>
+					<dd>{invoice.completedRides}</dd>
 				</div>
 				<div>
-					<dt>Assignments</dt>
-					<dd>{invoice.assignments}</dd>
+					<dt>Fares</dt>
+					<dd>{moneyOf(invoice.faresMinor, plan.currency)}</dd>
 				</div>
 				<div>
-					<dt>Usage fee</dt>
-					<dd>{moneyOf(invoice.usageFeeMinor, plan.currency)}</dd>
+					<dt>{plan.rideFeePercent}% fee</dt>
+					<dd>{moneyOf(invoice.feeMinor, plan.currency)}</dd>
 				</div>
 			</dl>
 			{!active && (
 				<p className="operator-row__warning">
-					Payment failed. Its taxis read no feed and get no calls for offers
-					until a payment succeeds.
+					Suspended. Its taxis read no feed and get no calls for offers until it
+					is active again.
 				</p>
 			)}
 			<details
@@ -213,6 +218,7 @@ function OperatorRow({
 							key={taxi.did}
 							state={state}
 							taxi={taxi}
+							unit={unit}
 							feeds={feeds}
 							suspended={!active}
 							selected={taxi.did === selectedTaxi}
@@ -223,21 +229,24 @@ function OperatorRow({
 					))}
 				</ul>
 			</details>
-			<button
-				type="button"
-				className={
-					active ? "text-button text-button--warn" : "secondary-button"
-				}
-				onClick={() =>
-					send({
-						type: "setOperatorSuspended",
-						operatorDid: operator.did,
-						suspended: active,
-					})
-				}
-			>
-				{active ? "Simulate failed payment" : "Reactivate operator"}
-			</button>
+			{!active && (
+				<button
+					type="button"
+					className="secondary-button"
+					// Not while several people use the demo
+					disabled={sharedLock(state) !== undefined}
+					title={sharedLock(state)}
+					onClick={() =>
+						send({
+							type: "setOperatorSuspended",
+							operatorDid: operator.did,
+							suspended: false,
+						})
+					}
+				>
+					Reactivate operator
+				</button>
+			)}
 		</li>
 	);
 }
@@ -246,6 +255,7 @@ function OperatorRow({
 function TaxiRow({
 	state,
 	taxi,
+	unit,
 	feeds,
 	suspended,
 	selected,
@@ -253,6 +263,7 @@ function TaxiRow({
 }: {
 	state: DemoState;
 	taxi: Taxi;
+	unit: DistanceUnit;
 	feeds: string[];
 	suspended: boolean;
 	selected: boolean;
@@ -281,7 +292,7 @@ function TaxiRow({
 			</button>
 			<span className={`status-tag ${status.tag}`}>{status.label}</span>
 			<span className="taxi-row__meta">
-				{taxi.model}, {taxi.seats} seats. {fareOf(taxi)}
+				{taxi.model}, {taxi.seats} seats. {fareOf(taxi, unit)}
 			</span>
 			{selected && <TaxiDetails state={state} taxi={taxi} feeds={feeds} />}
 		</li>
@@ -326,7 +337,13 @@ function TaxiDetails({
 					{zoneNameOf(state, taxi.zone)}
 				</dd>
 				<dt>Follows</dt>
-				<dd>{feeds.length === 0 ? "no feed" : feeds.join(", ")}</dd>
+				<dd>
+					{taxi.zone === undefined
+						? feeds.length === 0
+							? "no feed"
+							: feeds.join(", ")
+						: zoneNameOf(state, taxi.zone)}
+				</dd>
 			</dl>
 			{profile === undefined ? (
 				<p className="empty-note">
@@ -357,21 +374,12 @@ function zoneNameOf(state: DemoState, zone: string | undefined): string {
 		: (state.zones.find(({ uri }) => uri === zone)?.displayName ?? zone);
 }
 
-function fareOf({ pricing }: Taxi): string {
+function fareOf({ pricing }: Taxi, unit: DistanceUnit): string {
 	const free =
 		pricing.baseFareMinor === 0 &&
 		pricing.perKilometerMinor === 0 &&
 		pricing.perMinuteMinor === 0;
 	return free
 		? "Rides free of charge."
-		: `Fare ${moneyOf(pricing.baseFareMinor, pricing.currency)} + ${moneyOf(pricing.perKilometerMinor, pricing.currency)}/km + ${moneyOf(pricing.perMinuteMinor, pricing.currency)}/min.`;
-}
-
-// The fee for one assignment above the included ones: a fraction of a cent, so with more digits
-function perAssignmentOf(plan: BillingPlan): string {
-	return new Intl.NumberFormat(undefined, {
-		style: "currency",
-		currency: plan.currency,
-		maximumFractionDigits: 4,
-	}).format(plan.feePerThousandExtraAssignmentsMinor / 100 / 1000);
+		: `Fare ${moneyOf(pricing.baseFareMinor, pricing.currency)} + ${moneyOf(perUnitOf(pricing.perKilometerMinor, unit), pricing.currency)}/${unit} + ${moneyOf(pricing.perMinuteMinor, pricing.currency)}/min.`;
 }

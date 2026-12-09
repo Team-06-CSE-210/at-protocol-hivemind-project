@@ -1,18 +1,20 @@
 # Deploying the demo
 
-How to run Hivemind on a server with a domain, so the taxi demo runs on a real network: the Hivemind PDS on the Spaces public beta, the coordinator, the demo with its map behind a password, and HTTPS in front of all of them. The demo can also run from any machine with `npm run demo -- --network deploy/hivemind.json`. Once the server is set up, every push to `develop` that passes CI deploys itself (Continuous deployment, below).
+How to run Hivemind on a server with a domain, so the taxi demo runs on a real network: the Hivemind PDS on the Spaces public beta, the coordinator, the demo with its page, where people sign in with a password, and HTTPS in front of all of them. The demo can also run from any machine with `npm run demo -- --network deploy/hivemind.json`. Once the server is set up, every push to `develop` that passes CI deploys itself (Continuous deployment, below).
 
 | File | What it is |
 | --- | --- |
 | `docker-compose.yml` | The five services: `caddy` (HTTPS), `pds`, `coordinator`, `demo` (the demo runner) and `view` (its map), all but Caddy built from this repository. |
-| `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, and the demo behind a password, except the PDS's notifications to the demo runner (ADR-016). |
+| `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, the demo's page (which signs people in itself) and the PDS's notifications to the demo runner (ADR-016). |
 | `Dockerfile.pds`, `pds_server.mjs` | The PDS's image: `@atproto/pds` from the lockfile, so it speaks the same Spaces public beta as the coordinator (`@atproto/pds` 0.6.4, ADR-015). A published atproto image of another version may speak a different Spaces API. `pds_server.mjs` also answers Caddy's `/tls-check`, which this `@atproto/pds` does not serve. |
 | `Dockerfile.coordinator` | The coordinator's image: builds the repository, keeps only what `main.js` needs. The demo runner uses it too. |
 | `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
 | `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
+| `docker-compose.cpus.yml` | Optional: each PDS, the coordinator and the demo runner on a core of their own, on a server with six cores (Pinning the services to cores). |
+| `prepare_osrm.sh` | Optional: downloads the roads of the demo's area and prepares them for a route service of the deployment's own, the `osrm` service (Routes of our own). |
 | `.env.example` | Host names and the certificate contact, for `docker compose`. Not secret. |
 | `coordinator.env.example` | The coordinator's two secrets, empty. |
-| `demo.env.example` | The demo runner's three secrets, and the optional Mapbox token, empty. |
+| `demo.env.example` | The demo runner's three secrets, and the optional route service (the URL of our own, or a Mapbox token), empty. |
 | `hivemind.example.json` | The deployment's config: the coordinator's (`main.js --config`) and the demo's (`demo.handleDomain`). Not secret. |
 
 The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `demo-pds.env`, `coordinator.env`, `demo.env`, `demo-access.txt`, `hivemind.json`), the sites enabled in `sites/`, `data/` and `backup/` stay out of git (`.gitignore`).
@@ -54,6 +56,19 @@ A server set up before ADR-015 runs the alpha. Its PDS data and the coordinator'
 
 The `.env`, `pds.env`, `coordinator.env`, `demo.env` and `hivemind.json` files stay as they are.
 
+## Moving to the sign-in on the page
+
+A server set up before the demo page signed people in itself had Caddy ask for the password (`DEMO_PASSWORD_HASH` in `.env`). Now the demo runner asks, so it needs the password itself, and the PDS's admin password to make invite codes and delete the riders of ended sessions. Before the first deploy with it, in `deploy/` on the server:
+
+```
+echo "DEMO_PASSWORD=$(sed -n 's/^password: //p' demo-access.txt)" >> demo.env
+```
+```
+echo "PDS_ADMIN_PASSWORD=$(sed -n 's/^PDS_ADMIN_PASSWORD=//p' pds.env)" >> demo.env
+```
+
+With a PDS for the demo's accounts (below), take `PDS_ADMIN_PASSWORD` from `demo-pds.env` instead. `DEMO_PASSWORD_HASH` in `.env` is no longer read; remove it or leave it.
+
 ## 1. DNS
 
 Point four names at the server's IP address (A records, and AAAA records if it has IPv6):
@@ -63,7 +78,7 @@ Point four names at the server's IP address (A records, and AAAA records if it h
 | `pds.example.org` | the PDS |
 | `*.pds.example.org` | the handles of its accounts, e.g. `demo-rider.pds.example.org` |
 | `coordinator.example.org` | the coordinator's XRPC server, where the PDS asks who may write to a space |
-| `demo.example.org` | the demo's map and its event stream |
+| `demo.example.org` | the demo's page, where people sign in |
 
 Some DNS providers refuse the wildcard. The demo works without it: the PDS resolves its own accounts' handles. Only apps outside this server cannot verify them.
 
@@ -75,19 +90,16 @@ cp .env.example .env
 
 Edit `.env`: `PDS_HOSTNAME`, `COORDINATOR_HOSTNAME`, `DEMO_HOSTNAME`, and `ACME_EMAIL` (Let's Encrypt writes there about expiring certificates).
 
-The demo sits behind a password. Choose one, keep it in `demo-access.txt` (only root can read it), and put its hash in `.env` in single quotes:
+The demo page asks for a user (`DEMO_USER` in `.env`, `hivemind`) and a password, and a name for the session. Choose the password, keep it in `demo-access.txt` (only root can read it), and put it in `demo.env`, the demo runner's secrets, whose other values come in step 10:
 
 ```
 umask 077; printf "user: hivemind\npassword: %s\n" "$(openssl rand -hex 12)" > demo-access.txt
 ```
 ```
-echo "DEMO_PASSWORD_HASH='$(docker run --rm caddy:2 caddy hash-password --plaintext "$(sed -n 's/^password: //p' demo-access.txt)")'" >> .env
-```
-
-The demo runner's secrets come in step 10; its file has to exist from the start:
-
-```
 cp demo.env.example demo.env
+```
+```
+sed -i "s/^DEMO_PASSWORD=.*/DEMO_PASSWORD=$(sed -n 's/^password: //p' demo-access.txt)/" demo.env
 ```
 
 ## 3. The PDS's secrets
@@ -185,10 +197,12 @@ The log ends with `Coordinator did:plc:... listening on port 2590`. A coordinato
 
 ## 9. An invite code for the demo accounts
 
-The PDS requires invite codes. The demo uses one code for every account it creates, one use each: six for the first scenario (zone owner, operator, three taxis, rider), seventeen for the current one (two zone owners, three operators, eleven vehicles, rider). Twenty-five leave room for a larger fleet. A larger demo (`HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD` in `demo.env`) needs one use per taxi and crowd rider more: about 360 for 200 taxis and 150 riders, so make that code with `"useCount": 400`. A code that runs out stops the demo's setup; make a new one and put it in `demo.env`:
+With `PDS_ADMIN_PASSWORD` in `demo.env` (step 10) the runner makes its own invite codes, fifty uses each, as it needs them, and deletes the rider account of each person who signs in once their session ends; skip this step then. Without it, every person who signs in leaves an account behind, so the code runs out sooner.
+
+The PDS requires invite codes. The demo uses one code for every account it creates, one use each: 24 at the scenario's own size (two zone owners, five operators, sixteen vehicles, the rider), about 43 at `HIVEMIND_DEMO_SIZE=default` (30 taxis and 5 crowd riders, as `demo.env.example` sets it), about 128 at `medium` (100 and 20) and 248 at `large` (200 and 40), or as many as `HIVEMIND_DEMO_TAXIS` and `HIVEMIND_DEMO_CROWD` in `demo.env` make; and one more for every person who signs in, as their accounts stay. So the code below has 100 uses, for the default size and a class's worth of sign-ins; make it with `"useCount": 400` for `large`. A code that runs out stops the demo's setup or refuses the next sign-in; make a new one and put it in `demo.env`:
 
 ```
-curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 25}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
+curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H "content-type: application/json" -d '{"useCount": 100}' https://pds.example.org/xrpc/com.atproto.server.createInviteCode
 ```
 
 Run it in the shell of step 7, which has `PDS_ADMIN_PASSWORD`. Keep the code for step 10. It creates accounts, so treat it like a password.
@@ -201,7 +215,7 @@ The demo runner checks the protocol with the coordinator's account, so it runs h
 docker compose stop demo
 ```
 
-1. Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD`, `HIVEMIND_DEMO_INVITE_CODE` (step 9) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`). The demo password is your choice on a PDS where the demo accounts do not exist yet; once a run created them, every run logs in to them and needs that same password. `MAPBOX_ACCESS_TOKEN` is optional: with a Mapbox account's public token the taxis follow Mapbox's routes with live traffic, without one FOSSGIS's public OSRM. The hosted runner of step 11 uses the same file.
+1. Fill in `demo.env`: `HIVEMIND_DEMO_PASSWORD`, `PDS_ADMIN_PASSWORD` (from `pds.env`, or `HIVEMIND_DEMO_INVITE_CODE` of step 9 instead) and `HIVEMIND_ACCOUNT_PASSWORD` (the coordinator's, from `coordinator.env`; with it the coordinator's rounds follow the demo's speed, ADR-020). `DEMO_PASSWORD` is there since step 2. The demo password is your choice on a PDS where the demo accounts do not exist yet; once a run created them, every run logs in to them and needs that same password. `MAPBOX_ACCESS_TOKEN` is optional: with a Mapbox account's public token the taxis follow Mapbox's routes with live traffic, without one FOSSGIS's public OSRM. The hosted runner of step 11 uses the same file.
 2. One ride, without the map. Exit code 0 means it completed and the protocol log shows no broken rule; 2 means it completed, but the protocol was not checked (the log did not show the ride's end in time); 1 means anything else:
    ```
    docker compose run --rm demo node dist/demo/autonomous_taxi/run_demo.js --network /config/hivemind.json --headless
@@ -223,13 +237,15 @@ The demo can also run from a laptop (`npm run demo -- --network deploy/hivemind.
 docker compose up -d demo view
 ```
 
-Open `https://demo.example.org` with the user and password from `demo-access.txt`. The runner plays one ride, starting when the first map connects, and everyone who opens the map watches the same one. Before showing the demo again, start a new ride:
+Open `https://demo.example.org` and sign in with the user and password from `demo-access.txt` and a name for the session. Each person who signs in gets a rider of their own (a new account, `demo-u-…`) and sees only their own rides and protocol steps, and the others' pickups on the map. A name taken already gets a number (Thomas1). A session ends when its person signs out, or after 15 minutes without a ride request while no ride of theirs runs; the runner then deletes the account (with `PDS_ADMIN_PASSWORD`). With two people or more on the page, the simulated riders stop asking (their rides finish), free taxis wait in their zones, the speed goes to 5x and the settings everyone shares lock; with one, all of that comes back. Sessions live in the runner's memory: a stop, restart or deploy signs everyone out first, cancelling their rides and deleting their accounts, within `stop_grace_period` (20 s, `docker-compose.yml`); their pages say so. Only a runner that is killed (out of memory, the server going down) leaves their accounts behind.
+
+To start the demo afresh:
 
 ```
 docker compose restart demo
 ```
 
-Wait for `Waiting for the map` in `docker compose logs demo` (about 20 seconds) before opening the page.
+Wait for `Ready` in `docker compose logs demo` (about 20 seconds, longer for a larger demo) before signing in; until then the sign-in answers how many taxis are ready.
 
 The hosted runner holds the demo accounts while it runs: stop it before the acceptance check or a run from a laptop (step 10). A deploy (Continuous deployment) starts it again.
 
@@ -268,13 +284,142 @@ One PDS is a single Node process and uses one core, however many the server has;
    curl https://demo-pds.example.org/xrpc/_health
    ```
 6. In `hivemind.json`: `"demo": { "handleDomain": "demo-pds.example.org", "pdsUrl": "https://demo-pds.example.org" }`, and in `"runtime"` `"moreFirehoseUrls": ["ws://demo-pds:2583"]`, so the coordinator indexes the demo's public records (feed declarations, agent profiles) from the second PDS's firehose, inside the server.
-7. An invite code from the second PDS for `demo.env` (`HIVEMIND_DEMO_INVITE_CODE`), as in step 9, with `PDS_ADMIN_PASSWORD` from `demo-pds.env` and its host name, and as many uses as the demo has accounts (`HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD`).
+7. In `demo.env`, `PDS_ADMIN_PASSWORD` from `demo-pds.env` (not `pds.env`): the demo's accounts now live there, so the runner makes its invite codes and deletes ended sessions' riders there. Without it, an invite code from the second PDS in `HIVEMIND_DEMO_INVITE_CODE`, as in step 9, with its host name.
 8. Restart the coordinator and the demo:
    ```
    docker compose up -d coordinator demo
    ```
 
 The demo creates its accounts anew on the second PDS; those on the first stay, unused. To go back, undo step 6 and remove the profile from `.env`.
+
+## Routes of our own (optional)
+
+The demo's taxis ask a route service for every ride and, where they can, for every offer. Mapbox allows 300 requests a minute and bills beyond its free tier; FOSSGIS's public OSRM allows one a second. An OSRM server of the deployment's own (the same open-source engine, BSD licence, on OpenStreetMap's roads) has neither limit and answers in a few milliseconds inside the server, so every offer is priced along the roads (ADR-023; `demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads). Its times are those of OSRM's car profile, without live traffic. Nothing changes until all of the steps below are done; a deploy without them asks Mapbox or FOSSGIS as before.
+
+1. The road data, once (and again whenever the map should be newer). The script downloads San Diego County's roads from `download.openstreetmap.fr` (about 90 MB) and turns them into OSRM's files in `data/osrm` (a few hundred MB, a minute or two):
+   ```
+   ./prepare_osrm.sh
+   ```
+   The script uses the image the service will run (`OSRM_IMAGE` in `.env`, step 2): to pin a release, set it before this step, and run the script again after changing it, since OSRM refuses files another version made. Another area: pass the URL of its `.osm.pbf` extract (`./prepare_osrm.sh https://download.geofabrik.de/north-america/us/california/socal-latest.osm.pbf`); the area must hold every zone the taxis serve. OSRM keeps its files in memory, so a larger area needs more of it.
+2. In `.env`, uncomment `COMPOSE_PROFILES=osrm` (with a second PDS: `COMPOSE_PROFILES=demo-pds,osrm`). The profile makes every `docker compose` command, the deploy's too, include the route service. `OSRM_IMAGE` there pins OSRM's image to a release (`ghcr.io/project-osrm/osrm-backend:<tag>`); without it, the image's latest.
+3. Start it and ask it for a route, from the demo's container (the service has no port outside the server):
+   ```
+   docker compose up -d osrm
+   ```
+   ```
+   docker compose exec demo node -e 'fetch("http://osrm:5000/route/v1/driving/-117.1611,32.7157;-117.2340,32.8801?overview=false").then((r) => r.json()).then((b) => console.log(b.code, Math.round(b.routes[0].distance), "m"))'
+   ```
+   It prints `Ok` and the meters from downtown to the campus by road, about 20,000.
+4. In `demo.env`: `HIVEMIND_OSRM_URL=http://osrm:5000`.
+5. Start the demo runner again, and check which service it names:
+   ```
+   docker compose up -d demo
+   ```
+   ```
+   docker compose logs demo | grep Routes:
+   ```
+   `Routes: Self-hosted OSRM at http://osrm:5000`.
+
+After `prepare_osrm.sh` ran again, the service reads the new files once it is created anew: `docker compose up -d --force-recreate osrm`. If the service is down, the taxis fall back to straight-line estimates and straight rides, and the runner's log says so (`Route service (taxis drive in straight lines; …)`). To go back, empty `HIVEMIND_OSRM_URL`, start the demo again and remove the profile from `.env`. `data/osrm` holds nothing of the deployment's own: on another server, run step 1 there instead of copying it.
+
+## Pinning the services to cores
+
+Each PDS, the coordinator and the demo runner is one Node process and uses one core, however many the server has. On a server with six cores and twelve threads (a Xeon E-2236, say), `docker-compose.cpus.yml` gives each of them a physical core of its own, both of its threads: the PDS, the second PDS (if there is one), the coordinator and the runner one each, Caddy, the map and the route service (if there is one) the last two. Nothing else changes; without the file in `COMPOSE_FILE` the containers run on every core as before.
+
+1. Which CPU numbers are the two threads of one core:
+   ```
+   lscpu -e=CPU,CORE
+   ```
+   Two CPUs with the same `CORE` share it. The defaults assume CPU n and n+6 on core n (0 and 6, 1 and 7, …), as Intel's numbering usually is. Where it differs, set `PDS_CPUS`, `DEMO_PDS_CPUS`, `COORDINATOR_CPUS`, `DEMO_CPUS`, `CADDY_CPUS`, `VIEW_CPUS` and `OSRM_CPUS` in `.env` (`.env.example` lists them).
+2. Use the file, from now on also in every deploy:
+   ```
+   echo "COMPOSE_FILE=docker-compose.yml:docker-compose.cpus.yml" >> .env
+   ```
+3. Start the containers again on their cores:
+   ```
+   docker compose up -d
+   ```
+4. Check where each runs:
+   ```
+   docker inspect -f '{{.Name}} {{.HostConfig.CpusetCpus}}' $(docker compose ps -q)
+   ```
+5. Measure while people use the demo, or during a load test (`docs/Load_Test.md`). CPU % counts threads, so a pinned service tops out at 200 %; one near 100 % has filled its Node process:
+   ```
+   docker stats --no-stream
+   ```
+
+To undo it, remove the `COMPOSE_FILE` line from `.env` and run `docker compose up -d` again.
+
+## Moving to another server
+
+With the same host names, the accounts keep working: their DIDs name the PDS by its host name, not by its address. Copy the data, then point the names at the new server. Plan for an hour without the demo.
+
+On the new server, as root:
+
+1. Docker with the compose plugin, git, and ports 80 and 443 open. On AlmaLinux (and other RHEL-like systems), Docker comes from Docker's own repository:
+   ```
+   dnf -y install dnf-plugins-core git policycoreutils-python-utils
+   ```
+   ```
+   dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
+   ```
+   ```
+   dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+   ```
+   ```
+   systemctl enable --now docker
+   ```
+   ```
+   firewall-cmd --permanent --add-service=http --add-service=https && firewall-cmd --reload
+   ```
+   On Ubuntu or Debian, follow Docker's guide for it instead, and skip step 3.
+2. The repository, where the deploys expect it:
+   ```
+   git clone https://github.com/Team-06-CSE-210/at-protocol-hivemind-project.git /opt/hivemind
+   ```
+3. With SELinux (AlmaLinux): let the containers read and write the deployment's folders, which they mount (`data/pds`, the config files, the demo's config):
+   ```
+   semanage fcontext -a -t container_file_t "/opt/hivemind(/.*)?"
+   ```
+   ```
+   restorecon -R /opt/hivemind
+   ```
+
+On the old server, in `deploy/`:
+
+4. Make a backup as in Stop, update, back up (all six steps), then stop everything for good:
+   ```
+   docker compose down
+   ```
+   With a second PDS, copy `data/demo-pds` into the backup folder too, and `demo-pds.env`.
+
+On the new server, in `/opt/hivemind/deploy`:
+
+5. Fetch the backup folder (replace the address and the folder's name):
+   ```
+   rsync -a root@<old address>:/opt/hivemind/deploy/backup/<folder>/ backup/<folder>/
+   ```
+   ```
+   backup=backup/<folder>
+   ```
+6. The settings and secrets, the PDS's data and the coordinator's database:
+   ```
+   cp "$backup"/.env "$backup"/pds.env "$backup"/coordinator.env "$backup"/demo.env "$backup"/demo-access.txt "$backup"/hivemind.json .
+   ```
+   ```
+   mkdir -p data && cp -a "$backup/pds" data/pds && chown -R 1000:1000 data/pds
+   ```
+   ```
+   docker compose run --rm --no-deps --user root -v "$PWD/$backup:/backup:ro" coordinator sh -c "cp -a /backup/coordinator-data/. /data/"
+   ```
+   With a second PDS, `demo-pds.env` and `data/demo-pds` the same way, and `cp sites/demo-pds.caddy.example sites/demo-pds.caddy`.
+7. Point the DNS records of step 1 (and `demo-pds`, if there is one) at the new server's address. Lower their TTL a day before, so the change spreads quickly.
+8. The deploy script and CI's key, as in Continuous deployment, steps 1 and 3 (copy the key's line from the old server's `/root/.ssh/authorized_keys`), and in GitHub the new `DEPLOY_HOST` and `DEPLOY_KNOWN_HOSTS`.
+9. Deploy the commit the old server ran, or a newer one; it builds, starts and checks everything:
+   ```
+   hivemind-deploy <full commit hash>
+   ```
+   Caddy asks Let's Encrypt for new certificates once the names point here; until then HTTPS fails for a few minutes.
 
 ## Continuous deployment
 
@@ -285,7 +430,7 @@ Every push to `develop` that passes Check, Build and test, Build the view and th
 3. waits up to three minutes for the PDS and the coordinator to answer over HTTPS and for the map and the runner to answer in their containers,
 4. if a step fails or they do not answer, deploys the previous commit again, so the checkout is back on the last good commit, and fails the job.
 
-Each deploy appends to `/var/log/hivemind-deploy.log` on the server. The repository's checkout on the server belongs to the deploys: local changes to tracked files are lost at the next one. Settings and secrets stay, since git ignores them.
+Each deploy appends to `/var/log/hivemind-deploy.log` on the server. A deploy restarts the demo runner, so the rides under way end there: their taxis start anew and report as free, and about a minute and a half later the coordinator marks those rides failed and asks the taxis again (ADR-024). The repository's checkout on the server belongs to the deploys: local changes to tracked files are lost at the next one. Settings and secrets stay, since git ignores them.
 
 Setting it up, once:
 

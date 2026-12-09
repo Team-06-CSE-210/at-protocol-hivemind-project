@@ -30,6 +30,7 @@ import type {
 	Coverage,
 	CrowdRider,
 	GeoPoint,
+	MapRider,
 	Ride,
 	Taxi,
 	TaxiStatus,
@@ -45,15 +46,18 @@ import type { ViewConfig } from "../view_config";
 
 // The Leaflet map: zones (feed coverage) in their colours, the taxis in their zone's colour (each
 // operator of a zone in its own shade of it, as the runner sends them), and the rider's pickup
-// and drop-off. With a crowd, its riders who wait at their pickups are drawn in a colour of their
-// own, and a taxi on one of their rides wears a ring of it; a taxi on the page rider's ride wears
-// magenta. Before a ride both pins can be dragged; a click on the map itself moves
-// nothing. A place off the road gets a roadside point, where the taxi stops and its course begins
-// or ends. A place picked in the Ride tab comes into view.
-// While the coordinator collects offers, a line goes from the pickup to every taxi that got the
-// call: marching dashes until it answers, solid magenta for an offer, grey dots for a decline. A
-// click on a taxi shows it in the Operators tab. Leaflet needs the browser, so
-// demo_view.tsx loads this file on the client only.
+// and drop-off. The other riders who wait at their pickups are small squares in muted colours:
+// the crowd's (simulated) in ochre, the other people's in slate, each with their name; a taxi on
+// one of their rides wears an ochre ring, a taxi on the page rider's ride magenta. Other people's
+// destinations are never shown. Before a ride both pins can be dragged; a click on the map itself
+// moves nothing. Once the rider is on board, the rider's pin rides with the taxi; the next ride
+// starts where the last one ended. A place off the road gets a roadside point, where the taxi
+// stops and its course begins or ends. A place picked in the Ride tab comes into view.
+// While the coordinator collects offers, a line goes from the pickup to every taxi the call names
+// (as far as the search widened; for a call that names none, every taxi of the zones it went
+// to): marching dashes until it answers, solid magenta for an offer, grey dots for a decline. A
+// click on a taxi shows it in the Operators tab. Leaflet needs the browser, so demo_view.tsx
+// loads this file on the client only.
 //
 // The page updates many times a second. A shape that did not move must reach Leaflet with the
 // very same coordinates array as before (toLatLng, lineOf): react-leaflet then leaves it alone.
@@ -61,6 +65,8 @@ import type { ViewConfig } from "../view_config";
 // step with the base map until the zoom ends. A moving taxi, its course and the lines to it do
 // get new coordinates, so from the start to the end of a zoom the map is not updated at all
 // (DemoMap): the taxis stand still for that moment and then show where they are.
+// The map follows the size of its place on the page (FollowSize): hiding, showing or dragging the
+// inspector below changes it without a window resize.
 // Used by: components/demo_view.tsx
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -69,43 +75,60 @@ import type { ViewConfig } from "../view_config";
 
 // Chart colours of the first demo: ink for the destination, magenta for the request and the
 // serving taxi, offer: the dashed halo around a taxi with an offer out; ring: around a free taxi.
-// otherRider: the crowd's riders who wait at their pickups, and the ring of a taxi on one of
-// their rides. By day, and lighter by night, when the base map is dark (globals.css). The zones
-// and their taxis have colours of their own (Zone.color, Taxi.color)
+// crowdRider: the crowd's riders who wait at their pickups, and the ring of a taxi on any other
+// rider's ride; person: the other people's riders. Both muted, so the page's own rider and the
+// taxis stand out. By day, and lighter by night, when the base map is dark (globals.css has the
+// same for the squares, --map-crowd-rider and --map-person). The zones and their taxis have
+// colours of their own (Zone.color, Taxi.color)
 interface MapColors {
 	ink: string;
 	magenta: string;
 	offer: string;
 	ring: string;
-	otherRider: string;
+	crowdRider: string;
+	person: string;
 }
 const DAY_COLORS: MapColors = {
 	ink: "#142630",
 	magenta: "#B0186E",
 	offer: "#142630",
 	ring: "#FFFFFF",
-	otherRider: "#E09A00",
+	crowdRider: "#B08A3E",
+	person: "#6C7A8A",
 };
 const NIGHT_COLORS: MapColors = {
 	ink: "#E3EBEF",
 	magenta: "#F062B0",
 	offer: "#FFFFFF",
 	ring: "#10181D",
-	otherRider: "#F5B82E",
+	crowdRider: "#C9A45C",
+	person: "#A9B4C0",
 };
 
 // Public feeds as dashed lines, private feeds as dotted "restricted area" lines
 const ZONE_DASH = { public: "7 6", private: "1 6" };
 
 // The ring around a taxi: thin for a free taxi, solid magenta on the page rider's ride, solid
-// in the other riders' colour on a ride of the crowd
+// ochre on any other rider's ride
 function ringOf(status: TaxiStatus, colors: MapColors, ourRide: boolean) {
 	return status === "idle" || status === "offered"
 		? { color: colors.ring, weight: 2 }
-		: { color: ourRide ? colors.magenta : colors.otherRider, weight: 3 };
+		: { color: ourRide ? colors.magenta : colors.crowdRider, weight: 3 };
 }
-// A rider of the crowd at the pickup: smaller than a taxi
-const OTHER_RIDER_RADIUS = 6;
+// Another rider at the pickup: a square smaller than a taxi, in its colour (globals.css)
+const RIDER_SQUARE_PIXELS = 11;
+const CROWD_RIDER_ICON = divIcon({
+	className: "",
+	html: '<span class="rider-square rider-square--crowd"></span>',
+	iconSize: [RIDER_SQUARE_PIXELS, RIDER_SQUARE_PIXELS],
+	iconAnchor: [RIDER_SQUARE_PIXELS / 2, RIDER_SQUARE_PIXELS / 2],
+});
+const PERSON_ICON = divIcon({
+	className: "",
+	html: '<span class="rider-square rider-square--person"></span>',
+	iconSize: [RIDER_SQUARE_PIXELS, RIDER_SQUARE_PIXELS],
+	iconAnchor: [RIDER_SQUARE_PIXELS / 2, RIDER_SQUARE_PIXELS / 2],
+});
 // A taxi with an offer out: a thin halo of few dashes, apart from the taxi, so it does not read
 // as the solid ring of a taxi on the ride
 const OFFER_HALO = { radius: 15, weight: 2, dashArray: "4 6" };
@@ -219,7 +242,7 @@ function PlainMap({
 	onDropoff,
 	onZoom,
 }: HeldMapProps) {
-	const { zones, taxis, ride, riderPlaces, crowdRiders } = state;
+	const { zones, taxis, ride, riderPlaces, crowdRiders, riders } = state;
 	// The layer all shapes are drawn on, kept at hand for ShapesInFlight
 	const shapes = useMemo(() => svg(), []);
 	const underWay = rideUnderWay(ride);
@@ -252,22 +275,32 @@ function PlainMap({
 							roadside: riderPlaces.dropoffRoadside,
 						},
 					};
+	// The rider on board (inProgress): the rider's pin rides with the taxi
+	const carrier =
+		underWay && ride?.progress === "inProgress"
+			? taxis.find(({ did }) => did === ride.assignedAgent)
+			: undefined;
 	// Larger zones first, so smaller ones lie on top and stay easy to point at
 	const byArea = useMemo(
 		() => [...zones].sort((a, b) => areaOf(b.coverage) - areaOf(a.coverage)),
 		[zones],
 	);
-	const matched = new Set(task?.dispatchedZones ?? []);
+	// Offers are being collected for the page's request: no taxi is assigned yet
+	const collecting =
+		underWay &&
+		task?.assignedAgent === undefined &&
+		(ride?.phase === undefined ||
+			ride.phase === "collecting" ||
+			ride.phase === "awaitingSelection");
+	// The feeds the request went to stand out only for that long: with a taxi assigned, and after
+	// the ride, every zone is back in its own colour
+	const matched = new Set(collecting ? (task?.dispatchedZones ?? []) : []);
 	// The operators whose taxis got the call for offers: those on a feed the request went to
 	const called = new Set(
 		zones
 			.filter(({ uri }) => matched.has(uri))
 			.flatMap(({ operatorDids }) => operatorDids),
 	);
-	const collecting =
-		ride?.phase === undefined ||
-		ride.phase === "collecting" ||
-		ride.phase === "awaitingSelection";
 
 	return (
 		<>
@@ -310,6 +343,7 @@ function PlainMap({
 					zoom={config.placeFocusZoom}
 				/>
 				<ShapesInFlight shapes={shapes} />
+				<FollowSize />
 				<ZoomWatch onZoom={onZoom} />
 				<FitToScene zones={zones} taxis={taxis} config={config} />
 				<FitToZone
@@ -327,19 +361,21 @@ function PlainMap({
 					/>
 				))}
 
-				{underWay && collecting && places !== undefined && (
+				{collecting && places !== undefined && (
 					<CallsForOffers
 						pickup={places.pickup.roadside ?? places.pickup.pin}
-						taxis={taxis.filter(
-							({ operatorDid }) =>
-								called.has(operatorDid) && !suspended.has(operatorDid),
+						taxis={taxis.filter(({ did, operatorDid }) =>
+							task?.candidates === undefined
+								? called.has(operatorDid) && !suspended.has(operatorDid)
+								: task.candidates.includes(did),
 						)}
 						task={task}
 						colors={colors}
 					/>
 				)}
 
-				<OtherRiders riders={crowdRiders} taxis={taxis} colors={colors} />
+				<CrowdRiders riders={crowdRiders} taxis={taxis} />
+				<PeoplesRiders riders={riders} taxis={taxis} />
 
 				<Course ride={ride} taxis={taxis} color={colors.magenta} />
 				<PointedOut
@@ -397,20 +433,26 @@ function PlainMap({
 
 				{places !== undefined && (
 					<>
-						<Roadside
-							stop={places.pickup}
-							label="Pickup at the roadside"
-							color={colors.magenta}
-						/>
+						{carrier === undefined && (
+							<Roadside
+								stop={places.pickup}
+								label="Pickup at the roadside"
+								color={colors.magenta}
+							/>
+						)}
 						<Roadside
 							stop={places.dropoff}
 							label="Drop-off at the roadside"
 							color={colors.ink}
 						/>
 						<DraggablePin
-							point={places.pickup.pin}
+							point={carrier?.position ?? places.pickup.pin}
 							icon={PICKUP_ICON}
-							label="Rider (pickup)"
+							label={
+								carrier === undefined
+									? "Rider (pickup)"
+									: `Rider, on board ${carrier.displayName}`
+							}
 							draggable={!fixed}
 							onMove={onPickup}
 						/>
@@ -424,49 +466,71 @@ function PlainMap({
 					</>
 				)}
 			</MapContainer>
-			<Legend colors={colors} zones={zones} crowd={state.crowd !== undefined} />
+			<Legend
+				colors={colors}
+				zones={zones}
+				crowd={state.crowd !== undefined}
+				people={riders.length > 0}
+			/>
 		</>
 	);
 }
 
-// The crowd's riders who wait at their pickups, in a colour of their own; the taxi coming for
-// one, once assigned, wears a ring in the same colour
-function OtherRiders({
+// The crowd's riders who wait at their pickups, as ochre squares; the taxi coming for one, once
+// assigned, wears an ochre ring
+function CrowdRiders({
 	riders,
 	taxis,
-	colors,
 }: {
 	riders: CrowdRider[];
 	taxis: Taxi[];
-	colors: MapColors;
 }) {
-	return riders.map(({ taskId, pickup, taxi }) => {
-		const coming = taxis.find(({ did }) => did === taxi)?.displayName;
-		return (
-			<CircleMarker
-				key={taskId}
-				center={toLatLng(pickup)}
-				radius={OTHER_RIDER_RADIUS}
-				pathOptions={{
-					color: colors.ring,
-					weight: 2,
-					fillColor: colors.otherRider,
-					fillOpacity: 1,
-				}}
-			>
-				<Tooltip>
-					Another rider:{" "}
-					{coming === undefined
-						? "waiting for a taxi"
-						: `${coming} is on its way`}
-				</Tooltip>
-			</CircleMarker>
-		);
-	});
+	return riders.map(({ taskId, pickup, taxi }) => (
+		<Marker
+			key={taskId}
+			position={toLatLng(pickup)}
+			icon={CROWD_RIDER_ICON}
+			keyboard={false}
+		>
+			<Tooltip>Simulated rider: {waitText(taxis, taxi)}</Tooltip>
+		</Marker>
+	));
 }
 
-// One zone: its coverage as a circle or polygon in its colour, named in a tooltip. A zone the
-// current request went to is outlined in magenta; the zone the Spaces tab points out is filled
+// The other people signed in, where they wait for a taxi, as slate squares under their names;
+// where they go is theirs alone
+function PeoplesRiders({
+	riders,
+	taxis,
+}: {
+	riders: MapRider[];
+	taxis: Taxi[];
+}) {
+	return riders.map(({ name, pickup, taxi }) => (
+		<Marker
+			key={name}
+			position={toLatLng(pickup)}
+			icon={PERSON_ICON}
+			keyboard={false}
+		>
+			<Tooltip>
+				{name}: {waitText(taxis, taxi)}
+			</Tooltip>
+		</Marker>
+	));
+}
+
+// What another rider waits for: a taxi, or the one on its way
+function waitText(taxis: Taxi[], taxi: string | undefined): string {
+	const coming = taxis.find(({ did }) => did === taxi)?.displayName;
+	return coming === undefined
+		? "waiting for a taxi"
+		: `${coming} is on its way`;
+}
+
+// One zone: its coverage as a circle or polygon in its colour, named in a tooltip. A zone that is
+// asked for offers on the page's request is outlined in magenta, until a taxi is assigned; the
+// zone the Spaces tab points out is filled
 function ZoneShape({
 	zone,
 	colors,
@@ -853,17 +917,36 @@ function FlyTo({
 	return null;
 }
 
+// The map as large as its place on the page. Leaflet measures its container once and again only
+// when the window is resized, so it has to be told when the place itself changes: the inspector
+// below is hidden, shown or dragged. Otherwise the base map and the shapes stop at the old edge.
+// What is on view stays where it is; the new room is filled in
+function FollowSize() {
+	const map = useMap();
+	useEffect(() => {
+		const observer = new ResizeObserver(() => {
+			map.invalidateSize({ pan: false });
+		});
+		observer.observe(map.getContainer());
+		return () => observer.disconnect();
+	}, [map]);
+	return null;
+}
+
 // What the colours, the lines and the taxis' rings mean, one below the other as on the first
 // demo: each zone in its colour with a taxi of it, then each line drawn as the map draws it. The
-// shades of each operator are in the Operators tab. With a crowd, its riders as well
+// shades of each operator are in the Operators tab. With a crowd, its riders as well, and the
+// other people's while there are any
 function Legend({
 	colors,
 	zones,
 	crowd,
+	people,
 }: {
 	colors: MapColors;
 	zones: Zone[];
 	crowd: boolean;
+	people: boolean;
 }) {
 	return (
 		<aside className="map-legend" aria-label="Map legend">
@@ -875,7 +958,7 @@ function Legend({
 			))}
 			<div className="map-legend__row">
 				<LegendLine color={colors.magenta} dashArray={ZONE_DASH.public} />
-				Feed the request was sent to
+				Feed asked for offers right now
 			</div>
 			<div className="map-legend__row">
 				<LegendLine color={colors.magenta} />
@@ -898,16 +981,22 @@ function Legend({
 			<div className="map-legend__row">
 				<LegendTaxi ring={colors.magenta} /> Taxi on the ride
 			</div>
+			{people && (
+				<div className="map-legend__row">
+					<LegendRider fill={colors.person} ring={colors.ring} /> Another
+					person, waiting
+				</div>
+			)}
 			{crowd && (
-				<>
-					<div className="map-legend__row">
-						<LegendRider fill={colors.otherRider} ring={colors.ring} /> Another
-						rider, waiting
-					</div>
-					<div className="map-legend__row">
-						<LegendTaxi ring={colors.otherRider} /> Taxi on another rider's ride
-					</div>
-				</>
+				<div className="map-legend__row">
+					<LegendRider fill={colors.crowdRider} ring={colors.ring} /> Simulated
+					rider, waiting
+				</div>
+			)}
+			{(crowd || people) && (
+				<div className="map-legend__row">
+					<LegendTaxi ring={colors.crowdRider} /> Taxi on another rider's ride
+				</div>
 			)}
 		</aside>
 	);
@@ -976,7 +1065,7 @@ function LegendZone({
 	);
 }
 
-// A rider of the crowd as the map draws one at the pickup
+// Another rider as the map draws one at the pickup: a square
 function LegendRider({ fill, ring }: { fill: string; ring: string }) {
 	return (
 		<svg
@@ -986,10 +1075,11 @@ function LegendRider({ fill, ring }: { fill: string; ring: string }) {
 			height="18"
 			aria-hidden="true"
 		>
-			<circle
-				cx="14"
-				cy="9"
-				r={OTHER_RIDER_RADIUS - 1}
+			<rect
+				x={14 - RIDER_SQUARE_PIXELS / 2}
+				y={9 - RIDER_SQUARE_PIXELS / 2}
+				width={RIDER_SQUARE_PIXELS}
+				height={RIDER_SQUARE_PIXELS}
 				fill={fill}
 				stroke={ring}
 				strokeWidth="2"

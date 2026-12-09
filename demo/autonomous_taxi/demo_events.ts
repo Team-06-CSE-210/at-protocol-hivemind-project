@@ -63,20 +63,20 @@ export interface Operator {
 	invoice: Invoice;
 }
 
-// What operators pay the coordinator (core/coordinator/config/billing_config.ts); riders pay
-// nothing. Amounts in minor units (cents)
+// What operators pay Hivemind in the demo: a share of the fare of every ride one of their taxis
+// completes (ride_fees.ts); riders pay nothing
 export interface BillingPlan {
 	currency: string;
-	monthlyFeePerAgentMinor: number;
-	includedAssignmentsPerAgent: number;
-	feePerThousandExtraAssignmentsMinor: number;
+	// Hivemind's share of a completed ride's fare, in percent
+	rideFeePercent: number;
 }
 
-// What an operator owes for this month under the plan, counting the assignments of this run
+// What an operator owes so far: the rides its taxis completed in this run, their fares, and
+// Hivemind's share of them. Amounts in minor units (cents)
 export interface Invoice {
-	flatFeeMinor: number;
-	assignments: number;
-	usageFeeMinor: number;
+	completedRides: number;
+	faresMinor: number;
+	feeMinor: number;
 }
 
 // The way a taxi drives on a ride, from the start of its current leg to the dropoff
@@ -232,18 +232,6 @@ export interface NextTimeScale {
 	at: string;
 }
 
-// The rider waits for a free taxi: after a request no taxi took (noOffers), the rider's app
-// requests the same ride again until a taxi takes it or offers come to choose from, no zone
-// covers the pickup, or the rider stops waiting (rider_app.ts, waitForTaxi)
-export interface RiderWaiting {
-	// When the rider chose to wait (real time)
-	since: string;
-	// Requests made while waiting
-	tries: number;
-	// When the app requests again (real time); none while a request is out
-	nextTryAt?: string;
-}
-
 // One answer to a call for offers, as the coordinator received it in its offer intake
 export interface TaskOffer {
 	agent: string;
@@ -260,6 +248,9 @@ export interface CoordinatorTask {
 	taskId: string;
 	// AT-URIs of the zones it dispatched into
 	dispatchedZones: string[];
+	// DIDs of the taxis its calls for offers name, as far as the search widened (ADR-017); none
+	// for a call that names no one in particular, which every taxi of the zones may answer
+	candidates?: string[];
 	offers: TaskOffer[];
 	// The taxi the coordinator signed the assignment for
 	assignedAgent?: string;
@@ -361,8 +352,6 @@ export type DemoEvent =
 			ride?: Ride;
 			// Why the rider's app did not request the latest ride, if it did not
 			refusal?: string;
-			// The rider waits for a free taxi
-			waiting?: RiderWaiting;
 			tasks: CoordinatorTask[];
 			steps: ProtocolStep[];
 			// Simulated seconds per real second
@@ -376,11 +365,20 @@ export type DemoEvent =
 			setup?: DemoSetup;
 			// The crowd of riders besides the page's, if there is one
 			crowd?: CrowdStats;
+			// How the network's requests went in the latest assignment rounds
+			monitor?: RequestMonitorView;
 			// Its riders who wait at their pickups
 			crowdRiders?: CrowdRider[];
+			// Who this page is signed in as; the ride, the places, the tasks and the protocol steps
+			// with a task are this person's own
+			you?: { name: string };
+			// How many people use the demo now, and whether they share it
+			presence?: Presence;
+			// The other people's riders, where they wait (no destinations)
+			riders?: MapRider[];
 	  }
 	| { type: "zone"; zone: Zone }
-	// An operator changed: its status after a payment, or its invoice after an assignment
+	// An operator changed: its status after a payment, or its invoice after a completed ride
 	| { type: "operator"; operator: Operator }
 	// Taxis moved since the last such event, each to its latest position (DemoConfig.moveBatchMs)
 	| { type: "taxisMoved"; moves: TaxiMove[] }
@@ -390,8 +388,6 @@ export type DemoEvent =
 	| { type: "riderPlaces"; places: RiderPlaces }
 	// The rider's app did not request the ride, and tells the rider why
 	| { type: "rideRefused"; reason: string }
-	// The rider waits for a free taxi (waiting), or no longer (none)
-	| { type: "riderWaiting"; waiting?: RiderWaiting }
 	| { type: "ride"; ride: Ride }
 	| { type: "coordinatorTask"; task: CoordinatorTask }
 	| { type: "step"; step: ProtocolStep }
@@ -400,9 +396,16 @@ export type DemoEvent =
 	// The runner starts (setup), or now runs (none); a new snapshot with the scene follows
 	| { type: "setup"; setup?: DemoSetup }
 	| { type: "crowd"; crowd: CrowdStats }
+	// A new assignment round began, or requests were decided in the one under way
+	| { type: "monitor"; monitor: RequestMonitorView }
 	// A rider of the crowd started or stopped waiting at the pickup, or learned its taxi: all who
 	// wait now
-	| { type: "crowdRiders"; riders: CrowdRider[] };
+	| { type: "crowdRiders"; riders: CrowdRider[] }
+	| { type: "presence"; presence: Presence }
+	// The people's riders now, every DemoConfig.ridersSyncMs at most; a page leaves out its own
+	| { type: "riders"; riders: MapRider[] }
+	// This page's session ended (signed out, or idle too long); the page signs in again
+	| { type: "signedOut"; reason: string };
 
 // One taxi's new position
 export interface TaxiMove {
@@ -419,6 +422,26 @@ export interface DemoSetup {
 	riders: number;
 }
 
+// The requests decided in one assignment round of the coordinator (ADR-012), everyone's: the
+// crowd's and each person's
+export interface MonitorStep {
+	// Assigned after the first search, after the second, and so on (ADR-017: each later search
+	// asks more taxis); a request that asks for the widest search at once counts under the last
+	assignedBySearch: number[];
+	// Ended with no taxi found (noOffers)
+	unassigned: number;
+}
+
+// The latest assignment rounds for the page's Info tab (request_monitor.ts)
+export interface RequestMonitorView {
+	// A round's length now, in real milliseconds; it changes with the time scale
+	stepMs: number;
+	// Oldest first; the last one is the round under way
+	steps: MonitorStep[];
+	// Every request decided since the demo started
+	totals: MonitorStep;
+}
+
 // The crowd of riders besides the page's (crowd.ts): how many, and how their rides went
 export interface CrowdStats {
 	riders: number;
@@ -427,6 +450,25 @@ export interface CrowdStats {
 	completed: number;
 	noOffers: number;
 	otherEnds: number;
+}
+
+// How many people have the demo page open now, and whether they share it: with
+// DemoConfig.sharedFrom of them or more, there is no crowd, the free taxis park (or keep cruising,
+// with a route service of the deployment's own), the time scale is fixed and the settings everyone
+// shares are locked (lockedReason says why)
+export interface Presence {
+	people: number;
+	shared: boolean;
+	lockedReason?: string;
+}
+
+// A person's rider on the map: their name, and where they wait for a taxi (their pickup, until
+// their taxi has them on board). Never their destination
+export interface MapRider {
+	name: string;
+	pickup: GeoPoint;
+	// DID of the taxi coming for them, once one is assigned
+	taxi?: string;
 }
 
 // A rider of the crowd who waits at the pickup: from the request until the taxi has them on board
@@ -446,13 +488,19 @@ export interface CrowdRider {
 export type DemoCommand =
 	| { type: "setPickup"; point: GeoPoint }
 	| { type: "setDropoff"; point: GeoPoint }
-	// chooseFromBest: choose mode, the rider picks from the ranked options; else auto mode
-	| { type: "requestRide"; passengers: number; chooseFromBest: boolean }
+	// chooseFromBest: choose mode, the rider picks from the ranked options; else auto mode. The
+	// places as the page shows them, which may be newer than the runner's (setPickup, setDropoff)
+	| {
+			type: "requestRide";
+			passengers: number;
+			chooseFromBest: boolean;
+			pickup?: GeoPoint;
+			dropoff?: GeoPoint;
+	  }
 	| { type: "selectOption"; taskId: string; optionId: string }
 	| { type: "cancelRide"; taskId: string }
-	// No taxi took the last request: request it again until one does (RiderWaiting), or stop
-	| { type: "waitForTaxi" }
-	| { type: "stopWaiting" }
+	// No taxi took the last request: request it once more, with a search from the nearest taxis
+	| { type: "searchAgain" }
 	| { type: "setAnswerWindow"; zoneUri: string; answerWindowMs: number }
 	| { type: "setRiderAllowed"; zoneUri: string; allowed: boolean }
 	| { type: "setTimeScale"; timeScale: number }

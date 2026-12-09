@@ -44,6 +44,7 @@ import { StandInRouter } from "./load_scenario.js";
 //
 //   node dist/scripts/load/load_driver.js --taxis 50 --riders 20 --seconds 120
 //     [--network memory|local] [--think 30] [--viewers 1] [--label before] [--out file]
+//     [--own-routes] [--cruise]
 //
 // run_pds.sh runs it on a local PDS with the coordinator as its own process, as on the server,
 // and summarizes where the time goes (profile_summary.py).
@@ -70,6 +71,11 @@ const SAMPLE_MS = 5_000;
 // How long the driver waits for the participants to stop once the results are written
 const STOP_WAIT_MS = 10_000;
 const EVENTS_PORT = Number(argument("--port", "18787"));
+// The taxis treat the stand-in route service as one of their own: every offer priced along the
+// roads at once, no second step (ADR-023)
+const OWN_ROUTES = process.argv.includes("--own-routes");
+// The free taxis drive their rounds, as with the demo's page; else they stand, as headless
+const CRUISE = process.argv.includes("--cruise");
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Measurements
@@ -143,21 +149,14 @@ async function main(): Promise<void> {
 		weightedZones(baseScenario, spawn.taxis),
 		random,
 	);
-	const router = new StandInRouter();
+	const router = new StandInRouter(OWN_ROUTES);
 	const setupStartedAt = performance.now();
 
 	// The runner's per-entry work: words for the terminal and the page, the coordinator view
-	const stream = new EventStream(
-		config,
-		{ pickup: scenario.rider.pickup, dropoff: scenario.rider.dropoff },
-		fleet.timeScale,
-		{
-			currency: "USD",
-			monthlyFeePerAgentMinor: 0,
-			includedAssignmentsPerAgent: 0,
-			feePerThousandExtraAssignmentsMinor: 0,
-		},
-	);
+	const stream = new EventStream(config, fleet.timeScale, {
+		currency: "USD",
+		rideFeePercent: 0,
+	});
 	const send: EventStream["send"] = (event) => {
 		counters.events++;
 		stream.send(event);
@@ -178,7 +177,8 @@ async function main(): Promise<void> {
 				send({ type: "coordinatorTask", task });
 			}
 		},
-		onAssignment: () => {},
+		onRideCompleted: () => {},
+		onOutcome: () => {},
 		onTaxiStatus: (did, status) => {
 			send({ type: "taxiStatus", did, status });
 			crowd?.noteTaxiStatus(did, status);
@@ -252,9 +252,6 @@ async function main(): Promise<void> {
 			},
 			onCourse: (did, points, onRoads, legEnd) => {
 				counters.courses++;
-				if (onRoads) {
-					crowd?.noteRoads(points);
-				}
 				send({
 					type: "taxiCourse",
 					did,
@@ -297,21 +294,31 @@ async function main(): Promise<void> {
 				status: "idle",
 			}),
 		),
-		riderPlaces: {
-			pickup: scenario.rider.pickup,
-			dropoff: scenario.rider.dropoff,
-		},
 		timeScale: fleet.timeScale,
 	});
 
-	// 2. The map: viewers that follow the event stream and count what reaches them
+	// 2. The map: viewers that follow the event stream and count what reaches them, all in one
+	//    session, as a signed-in page follows it (no sign-in here)
+	const viewerSession = "load-viewers";
+	stream.openSession(viewerSession, "Load viewers", {
+		pickup: scenario.rider.pickup,
+		dropoff: scenario.rider.dropoff,
+	});
 	stream.listen(
-		() => {},
+		{
+			has: (session) => session === viewerSession,
+			signIn: async () => {
+				throw new Error("The load test signs no one in");
+			},
+			signOut: async () => {},
+			onPage: () => {},
+		},
 		async () => {},
 	);
 	for (let viewer = 0; viewer < VIEWERS; viewer++) {
 		httpGet(
 			`http://localhost:${EVENTS_PORT}${config.eventsPath}`,
+			{ headers: { cookie: `${config.sessionCookie}=${viewerSession}` } },
 			(response) => {
 				response.on("data", (chunk: Buffer) => {
 					counters.sseBytes += chunk.length;
@@ -389,6 +396,11 @@ async function main(): Promise<void> {
 	}, SAMPLE_MS);
 
 	crowd.start();
+	if (CRUISE) {
+		for (const { behavior } of world.taxis) {
+			behavior.startCruising();
+		}
+	}
 
 	await sleep(SECONDS * 1000);
 	clearInterval(sampler);
@@ -411,6 +423,8 @@ async function main(): Promise<void> {
 		thinkSeconds: THINK_SECONDS,
 		viewers: VIEWERS,
 		setupMs: Math.round(setupMs),
+		ownRoutes: OWN_ROUTES,
+		cruise: CRUISE,
 		routeRequests: router.requests,
 		counters,
 		errorSamples,

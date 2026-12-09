@@ -23,7 +23,7 @@ End phases: `completed`, `failed`, `cancelled`, `noCoverage`, `noOffers`, `expir
 | `expired` | Choose mode, and the requester did not select before `selectBy`. |
 | `cancelled` | The requester deleted its `requester.request` before an end phase. |
 | `completed` | Reported by the assigned agent. |
-| `failed` | Reported by the assigned agent (`failureReason: agentReported`); the assigned agent wrote no progress within the start window (`agentDidNotStart`, ADR-010); or the coordinator could not rank the accepted offers, invalid criteria or feature values (`offersNotRankable`). Only after `agentReported` is an agent report still to come. |
+| `failed` | Reported by the assigned agent (`failureReason: agentReported`); the assigned agent wrote no progress within the start window (`agentDidNotStart`, ADR-010); the assigned agent had started, reported itself available again and wrote no further progress within the abandon window (`agentAbandoned`, ADR-024); or the coordinator could not rank the accepted offers, invalid criteria or feature values (`offersNotRankable`). Only after `agentReported` is an agent report still to come. |
 
 ## Deadlines
 
@@ -38,6 +38,7 @@ The coordinator asks only the agents that fit a task best (ADR-017), and more of
 1. Agents report their state as `agent.status` in the offer intake: available or busy, a position rounded to about 500 m, and their capacity in the task type's terms (a ride: seats). They replace it at a fixed interval and whenever an assignment starts or ends.
 2. For a new task the coordinator ranks the eligible agents that are not assigned elsewhere: those whose status says available by the task type's fit (a ride: distance to the pickup, with seats enough), then those without a known status. The dispatch names the first batch (`candidates`, 20 by default). Only they may answer.
 3. If none of them takes the task, the next batch names twice as many, keeps the earlier ones and their answers, and the dispatch gets a new `respondBy`. After the third batch the task ends in `noOffers`. `taskState#search` shows the batch, the number of batches and how many agents were asked.
+   With assignment rounds, each batch lasts until a round, also one that finds no agent to add (none free yet, or every free one asked already): the search widens only after a round that could not assign the task, so three batches take two to three intervals, and an agent freed meanwhile is asked by the next batch. A batch that names no one new does not write the dispatch again; one that names no one at all writes none.
 4. Under load the batches shrink, to no fewer than 10 agents in the first (a coordinator setting). A request with `widestSearch` starts at the last batch, e.g. when the requester keeps a request the widest search found no agent for.
 
 ## Two-step offers

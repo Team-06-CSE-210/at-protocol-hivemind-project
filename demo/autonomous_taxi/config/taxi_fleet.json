@@ -12,6 +12,26 @@
 		"maxRounds": 60,
 		"homeCheckMs": 30000
 	},
+	"pricingByZone": {
+		"downtown": {
+			"currency": "USD",
+			"baseFareMinor": 150,
+			"perKilometerMinor": 230,
+			"perMinuteMinor": 30
+		},
+		"central-san-diego": {
+			"currency": "USD",
+			"baseFareMinor": 650,
+			"perKilometerMinor": 130,
+			"perMinuteMinor": 30
+		},
+		"san-diego-county": {
+			"currency": "USD",
+			"baseFareMinor": 1550,
+			"perKilometerMinor": 55,
+			"perMinuteMinor": 30
+		}
+	},
 	"vehicles": [
 		{
 			"id": "hivemind-1",
@@ -21,11 +41,11 @@
 			"seats": 4,
 			"start": { "latE7": 327157000, "lonE7": -1171611000 },
 			"speedMetersPerSecond": 11,
-			"maxPickupDistanceMeters": 8000,
+			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 250,
-				"perKilometerMinor": 120,
+				"baseFareMinor": 150,
+				"perKilometerMinor": 230,
 				"perMinuteMinor": 30
 			}
 		},
@@ -37,11 +57,11 @@
 			"seats": 4,
 			"start": { "latE7": 327549000, "lonE7": -1171970000 },
 			"speedMetersPerSecond": 11,
-			"maxPickupDistanceMeters": 8000,
+			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 250,
-				"perKilometerMinor": 110,
+				"baseFareMinor": 150,
+				"perKilometerMinor": 230,
 				"perMinuteMinor": 30
 			}
 		},
@@ -53,11 +73,11 @@
 			"seats": 4,
 			"start": { "latE7": 327300000, "lonE7": -1171500000 },
 			"speedMetersPerSecond": 11,
-			"maxPickupDistanceMeters": 8000,
+			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 250,
-				"perKilometerMinor": 115,
+				"baseFareMinor": 150,
+				"perKilometerMinor": 230,
 				"perMinuteMinor": 30
 			}
 		},
@@ -69,12 +89,12 @@
 			"seats": 4,
 			"start": { "latE7": 327680000, "lonE7": -1171300000 },
 			"speedMetersPerSecond": 12,
-			"maxPickupDistanceMeters": 8000,
+			"maxPickupDistanceMeters": 65000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 300,
-				"perKilometerMinor": 105,
-				"perMinuteMinor": 32
+				"baseFareMinor": 650,
+				"perKilometerMinor": 130,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -85,12 +105,12 @@
 			"seats": 6,
 			"start": { "latE7": 328801000, "lonE7": -1172340000 },
 			"speedMetersPerSecond": 10,
-			"maxPickupDistanceMeters": 10000,
+			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 350,
-				"perKilometerMinor": 140,
-				"perMinuteMinor": 35
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -101,12 +121,12 @@
 			"seats": 6,
 			"start": { "latE7": 328328000, "lonE7": -1172713000 },
 			"speedMetersPerSecond": 10,
-			"maxPickupDistanceMeters": 10000,
+			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 350,
-				"perKilometerMinor": 140,
-				"perMinuteMinor": 35
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -117,12 +137,12 @@
 			"seats": 4,
 			"start": { "latE7": 327714000, "lonE7": -1171569000 },
 			"speedMetersPerSecond": 11,
-			"maxPickupDistanceMeters": 12000,
+			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 200,
-				"perKilometerMinor": 130,
-				"perMinuteMinor": 28
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -133,12 +153,12 @@
 			"seats": 4,
 			"start": { "latE7": 326401000, "lonE7": -1170842000 },
 			"speedMetersPerSecond": 11,
-			"maxPickupDistanceMeters": 12000,
+			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 200,
-				"perKilometerMinor": 130,
-				"perMinuteMinor": 28
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -149,12 +169,92 @@
 			"seats": 4,
 			"start": { "latE7": 327920000, "lonE7": -1172330000 },
 			"speedMetersPerSecond": 11,
-			"maxPickupDistanceMeters": 12000,
+			"maxPickupDistanceMeters": 130000,
 			"pricing": {
 				"currency": "USD",
-				"baseFareMinor": 200,
-				"perKilometerMinor": 125,
-				"perMinuteMinor": 28
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
+				"perMinuteMinor": 30
+			}
+		},
+		{
+			"id": "harbor-1",
+			"displayName": "Harbor Cab 1",
+			"model": "Harbor Cab C2",
+			"plate": "HC-001",
+			"seats": 4,
+			"start": { "latE7": 328016000, "lonE7": -1172210000 },
+			"speedMetersPerSecond": 11,
+			"maxPickupDistanceMeters": 65000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 650,
+				"perKilometerMinor": 130,
+				"perMinuteMinor": 30
+			}
+		},
+		{
+			"id": "harbor-2",
+			"displayName": "Harbor Cab 2",
+			"model": "Harbor Cab C2",
+			"plate": "HC-002",
+			"seats": 4,
+			"start": { "latE7": 328240000, "lonE7": -1171553000 },
+			"speedMetersPerSecond": 11,
+			"maxPickupDistanceMeters": 65000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 650,
+				"perKilometerMinor": 130,
+				"perMinuteMinor": 30
+			}
+		},
+		{
+			"id": "mesa-1",
+			"displayName": "Mesa Shuttle 1",
+			"model": "Mesa Shuttle M3",
+			"plate": "MM-001",
+			"seats": 5,
+			"start": { "latE7": 331192000, "lonE7": -1170864000 },
+			"speedMetersPerSecond": 10,
+			"maxPickupDistanceMeters": 130000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
+				"perMinuteMinor": 30
+			}
+		},
+		{
+			"id": "mesa-2",
+			"displayName": "Mesa Shuttle 2",
+			"model": "Mesa Shuttle M3",
+			"plate": "MM-002",
+			"seats": 5,
+			"start": { "latE7": 330370000, "lonE7": -1172920000 },
+			"speedMetersPerSecond": 10,
+			"maxPickupDistanceMeters": 130000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
+				"perMinuteMinor": 30
+			}
+		},
+		{
+			"id": "mesa-3",
+			"displayName": "Mesa Shuttle 3",
+			"model": "Mesa Shuttle M3",
+			"plate": "MM-003",
+			"seats": 5,
+			"start": { "latE7": 326401000, "lonE7": -1170300000 },
+			"speedMetersPerSecond": 10,
+			"maxPickupDistanceMeters": 130000,
+			"pricing": {
+				"currency": "USD",
+				"baseFareMinor": 1550,
+				"perKilometerMinor": 55,
+				"perMinuteMinor": 30
 			}
 		},
 		{
@@ -165,7 +265,7 @@
 			"seats": 8,
 			"start": { "latE7": 328811000, "lonE7": -1172376000 },
 			"speedMetersPerSecond": 8,
-			"maxPickupDistanceMeters": 6000,
+			"maxPickupDistanceMeters": 8000,
 			"pricing": {
 				"currency": "USD",
 				"baseFareMinor": 0,
@@ -181,7 +281,7 @@
 			"seats": 8,
 			"start": { "latE7": 328690000, "lonE7": -1172200000 },
 			"speedMetersPerSecond": 8,
-			"maxPickupDistanceMeters": 6000,
+			"maxPickupDistanceMeters": 8000,
 			"pricing": {
 				"currency": "USD",
 				"baseFareMinor": 0,

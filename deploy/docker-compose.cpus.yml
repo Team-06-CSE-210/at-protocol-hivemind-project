@@ -1,0 +1,23 @@
+# One physical core, both of its hardware threads, for each process that works hardest, on a
+# server with six cores and twelve threads (Xeon E-2236): each PDS, the coordinator and the demo
+# runner are one Node process and use one core however many they could have (docs/Load_Test.md).
+# Caddy, the map and the route service (if there is one) share the last two cores; the system's own
+# processes may run anywhere.
+# Used only where deploy/.env lists this file in COMPOSE_FILE (deploy/_deploy.md, Pinning the
+# services to cores). The numbers are Linux's CPU numbers: check which two are the threads of one
+# core with `lscpu -e=CPU,CORE`, and set them in .env where they differ from these defaults
+services:
+  pds:
+    cpuset: ${PDS_CPUS:-0,6}
+  demo-pds:
+    cpuset: ${DEMO_PDS_CPUS:-1,7}
+  coordinator:
+    cpuset: ${COORDINATOR_CPUS:-2,8}
+  demo:
+    cpuset: ${DEMO_CPUS:-3,9}
+  caddy:
+    cpuset: ${CADDY_CPUS:-4,5,10,11}
+  view:
+    cpuset: ${VIEW_CPUS:-4,5,10,11}
+  osrm:
+    cpuset: ${OSRM_CPUS:-4,5,10,11}

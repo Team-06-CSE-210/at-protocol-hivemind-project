@@ -6,7 +6,6 @@ import type {
 	Ride,
 	RideOption,
 	RiderPlaces,
-	RiderWaiting,
 	TaskOffer,
 	TaskPhase,
 } from "../../demo/autonomous_taxi/demo_events";
@@ -16,7 +15,12 @@ import {
 	rideUnderWay,
 	taxiNameOf,
 } from "../library/demo_state";
-import { coordinatesOf, metersBetween } from "../library/geo_points";
+import { metersBetween } from "../library/geo_points";
+import {
+	type DistanceUnit,
+	distanceOf,
+	shortDistanceOf,
+} from "../library/units";
 import type { ViewConfig } from "../view_config";
 
 // The Ride tab, split by who can see what:
@@ -87,6 +91,18 @@ const PHASE: Record<TaskPhase, { label: string; mark: string }> = {
 
 const SECONDS_PER_MINUTE = 60;
 
+// Why a task shows no zone it was sent to. Only noCoverage means that no feed matched: a task
+// whose zones had no free taxi is sent to no one either, and ends in noOffers
+function notRoutedNote(phase: TaskPhase | undefined): string {
+	if (phase === "noCoverage") {
+		return "No feed matched this request.";
+	}
+	if (phase === "noOffers") {
+		return "No taxi was asked: none was free in the zones that cover this request.";
+	}
+	return "No call for offers yet.";
+}
+
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Tab
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -95,6 +111,8 @@ interface RideTabProps {
 	state: DemoState;
 	task?: CoordinatorTask;
 	config: ViewConfig;
+	// Kilometers or miles, the viewer's choice (library/units.ts)
+	unit: DistanceUnit;
 	focusedZone?: string;
 	onFocusZone(uri: string): void;
 	// A click on the pickup or the destination: show it on the map
@@ -106,6 +124,7 @@ export default function RideTab({
 	state,
 	task,
 	config,
+	unit,
 	focusedZone,
 	onFocusZone,
 	onShowPlace,
@@ -129,17 +148,10 @@ export default function RideTab({
 					<ActiveRide
 						ride={ride}
 						places={state.riderPlaces}
+						unit={unit}
 						shownOptions={config.shownOptions}
 						timeScale={state.timeScale}
-						waiting={state.waiting}
 						nameOf={nameOf}
-						onShowPlace={onShowPlace}
-						send={send}
-					/>
-				) : state.waiting !== undefined ? (
-					<WaitingForTaxi
-						waiting={state.waiting}
-						places={state.riderPlaces}
 						onShowPlace={onShowPlace}
 						send={send}
 					/>
@@ -147,6 +159,7 @@ export default function RideTab({
 					<RequestForm
 						state={state}
 						config={config}
+						unit={unit}
 						onShowPlace={onShowPlace}
 						send={send}
 					/>
@@ -203,9 +216,10 @@ export default function RideTab({
 function RequestForm({
 	state,
 	config,
+	unit,
 	onShowPlace,
 	send,
-}: Pick<RideTabProps, "state" | "config" | "onShowPlace" | "send">) {
+}: Pick<RideTabProps, "state" | "config" | "unit" | "onShowPlace" | "send">) {
 	const { ride, refusal, riderPlaces } = state;
 	const [passengers, setPassengers] = useState(2);
 	// What the runner takes; before its first snapshot, only the number shown
@@ -213,16 +227,32 @@ function RequestForm({
 		min: passengers,
 		max: passengers,
 	};
-	const [chooseFromBest, setChooseFromBest] = useState(true);
+	// Auto mode first: the coordinator assigns the best taxi
+	const [chooseFromBest, setChooseFromBest] = useState(false);
 	const [sending, setSending] = useState(false);
 	// The ride whose prompt the rider answered; the prompt stays until then
 	const [answered, setAnswered] = useState<string>();
-	const outcome = ride?.phase === undefined ? undefined : OUTCOME[ride.phase];
+	// A ride cancelled with the rider on board: they got out on the way
+	const outcome =
+		ride?.phase === "cancelled" && ride.progress === "inProgress"
+			? "You got out before the destination; the next ride starts there."
+			: ride?.phase === undefined
+				? undefined
+				: OUTCOME[ride.phase];
 	const wait = riderPlaces?.waitSeconds;
 
+	// From the places as the page shows them: a pin moved a moment ago counts, even if the
+	// runner has not confirmed it yet
 	const submit = async () => {
 		setSending(true);
-		await send({ type: "requestRide", passengers, chooseFromBest });
+		await send({
+			type: "requestRide",
+			passengers,
+			chooseFromBest,
+			...(riderPlaces === undefined
+				? {}
+				: { pickup: riderPlaces.pickup, dropoff: riderPlaces.dropoff }),
+		});
 		setSending(false);
 	};
 
@@ -239,7 +269,7 @@ function RequestForm({
 				search={ride.search}
 				onWait={async () => {
 					answer();
-					await send({ type: "waitForTaxi" });
+					await send({ type: "searchAgain" });
 				}}
 				onCancel={answer}
 			/>
@@ -266,36 +296,31 @@ function RequestForm({
 				</p>
 			)}
 			{riderPlaces !== undefined && (
-				<Places places={riderPlaces} onShow={onShowPlace} />
+				<Places places={riderPlaces} unit={unit} onShow={onShowPlace} />
 			)}
+			<p className="ride-form__hint">
+				Drag the pins on the map to set your pickup and destination.
+			</p>
 			{/* Before any taxi has offered: the drive between the places and the nearest free taxi's
 			    way to the pickup, both along the roads, from the runner's one look at them */}
 			{riderPlaces?.tripSeconds !== undefined &&
 				riderPlaces.tripMeters !== undefined && (
-					<p className="trip-estimate">
+					<p
+						className="trip-estimate"
+						title={`${distanceOf(riderPlaces.tripMeters, unit)} by road, as of when the places were set. Each taxi's own times come with its offer.`}
+					>
+						Estimated trip duration:{" "}
+						<strong>{minutesOf(riderPlaces.tripSeconds)} ride</strong>
 						{wait === undefined ? (
-							<>
-								No free taxi is near enough right now. The drive itself takes{" "}
-								<strong>about {minutesOf(riderPlaces.tripSeconds)}</strong>
-							</>
+							". No free taxi is near right now."
 						) : (
 							<>
-								<strong>
-									About {minutesOf(wait + riderPlaces.tripSeconds)}
-								</strong>{" "}
-								to the destination with the nearest free taxi: {minutesOf(wait)}{" "}
-								until it is at the pickup, {minutesOf(riderPlaces.tripSeconds)}{" "}
-								for the drive
+								{" "}
+								+ <strong>{minutesOf(wait)} until pickup</strong>
 							</>
-						)}{" "}
-						({(riderPlaces.tripMeters / 1000).toFixed(1)} km). By road, as of
-						when the places were set; each taxi's own times come with its offer.
+						)}
 					</p>
 				)}
-			<p className="ride-form__hint">
-				On the map: drag the rider to move the pickup, drag the cross-hair to
-				move the destination. Click a place above to see it on the map.
-			</p>
 
 			<div className="field-row">
 				<span id="passengers-label">Passengers</span>
@@ -394,8 +419,8 @@ function NoTaxiPrompt({
 				{search === undefined || search.candidates === 0
 					? "No free taxi could take this ride right now."
 					: `The coordinator asked the ${search.candidates} free taxi${search.candidates === 1 ? "" : "s"} nearest the pickup, in ${search.batches} widening searches, and none could take this ride right now.`}{" "}
-				Keep the request, and the rider's app keeps searching as widely until a
-				taxi takes it, or cancel the request.
+				Keep searching, and the rider's app requests the ride once more, from
+				the nearest taxis again; or cancel the request.
 			</p>
 			<div className="prompt__actions">
 				<button
@@ -460,51 +485,15 @@ function NotInZonePrompt({ onConfirm }: { onConfirm(): void }) {
 	);
 }
 
-// The rider waits for a free taxi between two requests: how many were made, when the next
-// goes out, and a way to stop
-function WaitingForTaxi({
-	waiting,
-	places,
-	onShowPlace,
-	send,
-}: {
-	waiting: RiderWaiting;
-	places?: RiderPlaces;
-	onShowPlace(point: GeoPoint): void;
-	send(command: DemoCommand): Promise<void>;
-}) {
-	useSecondTicker();
-	const { tries, nextTryAt } = waiting;
-	return (
-		<div className="waiting">
-			<p className="waiting__title">Waiting for a free taxi</p>
-			<p>
-				{tries === 0
-					? "No taxi took the request."
-					: `No taxi took the ${tries + 1} requests so far.`}{" "}
-				{nextTryAt === undefined
-					? "Requesting again…"
-					: `The app requests the ride again in ${secondsUntil(nextTryAt)} s.`}
-			</p>
-			{places !== undefined && <Places places={places} onShow={onShowPlace} />}
-			<button
-				type="button"
-				className="secondary-button"
-				onClick={() => send({ type: "stopWaiting" })}
-			>
-				Stop waiting
-			</button>
-		</div>
-	);
-}
-
-// Where the ride starts and ends: the address near each, for the viewer to recognise the place,
-// and the coordinates, which are what the request carries
+// Where the ride starts and ends: the address near each, for the viewer to recognise the place.
+// The request carries the coordinates, which the inspector shows with its record
 function Places({
 	places,
+	unit,
 	onShow,
 }: {
 	places: RiderPlaces;
+	unit: DistanceUnit;
 	onShow(point: GeoPoint): void;
 }) {
 	return (
@@ -515,6 +504,7 @@ function Places({
 				point={places.pickup}
 				address={places.pickupAddress}
 				roadside={places.pickupRoadside}
+				unit={unit}
 				onShow={onShow}
 			/>
 			<Place
@@ -523,6 +513,7 @@ function Places({
 				point={places.dropoff}
 				address={places.dropoffAddress}
 				roadside={places.dropoffRoadside}
+				unit={unit}
 				onShow={onShow}
 			/>
 		</dl>
@@ -530,14 +521,15 @@ function Places({
 }
 
 // One place, on a line of its own: the street on the first line (cut short with an ellipsis, the
-// whole address in its tooltip; a click shows the place on the map), the area and the
-// coordinates below; and, for a place off the road, how far away at the roadside the taxi stops
+// whole address in its tooltip; a click shows the place on the map), the area below; and, for a
+// place off the road, how far away at the roadside the taxi stops
 function Place({
 	kind,
 	label,
 	point,
 	address,
 	roadside,
+	unit,
 	onShow,
 }: {
 	kind: "pickup" | "dropoff";
@@ -545,6 +537,7 @@ function Place({
 	point: GeoPoint;
 	address?: string;
 	roadside?: GeoPoint;
+	unit: DistanceUnit;
 	onShow(point: GeoPoint): void;
 }) {
 	// "3852 First Avenue, San Diego": the street, then the area
@@ -561,14 +554,13 @@ function Place({
 				>
 					{street}
 				</button>
-				<span className="place__where">
-					{area.length > 0 && <span>{area.join(", ")}</span>}
-					<code>{coordinatesOf(point)}</code>
-				</span>
+				{area.length > 0 && (
+					<span className="place__where">{area.join(", ")}</span>
+				)}
 				{roadside !== undefined && (
 					<span className="place__roadside">
 						Off the road: the taxi stops at the roadside,{" "}
-						{Math.round(metersBetween(point, roadside))} m away
+						{shortDistanceOf(metersBetween(point, roadside), unit)} away
 					</span>
 				)}
 			</dd>
@@ -580,20 +572,19 @@ function Place({
 function ActiveRide({
 	ride,
 	places,
+	unit,
 	shownOptions,
 	timeScale,
-	waiting,
 	nameOf,
 	onShowPlace,
 	send,
 }: {
 	ride: Ride;
 	places?: RiderPlaces;
+	unit: DistanceUnit;
 	shownOptions: number;
 	// Simulated seconds per real second
 	timeScale: number;
-	// The rider waits for a free taxi and this is one of the requests made meanwhile
-	waiting?: RiderWaiting;
 	nameOf(did: string): string;
 	onShowPlace(point: GeoPoint): void;
 	send(command: DemoCommand): Promise<void>;
@@ -629,15 +620,16 @@ function ActiveRide({
 				))}
 			</ol>
 
-			{places !== undefined && <Places places={places} onShow={onShowPlace} />}
+			{places !== undefined && (
+				<Places places={places} unit={unit} onShow={onShowPlace} />
+			)}
 
 			{(ride.phase === undefined || ride.phase === "collecting") && (
-				<p>
+				<p className="waiting-note">
+					<span className="waiting-dots" aria-hidden="true" />
 					The request for {ride.passengers} passenger
 					{ride.passengers === 1 ? "" : "s"} is with the coordinator.{" "}
 					{searchText(ride.search)}
-					{waiting !== undefined &&
-						` Waiting for a free taxi: request ${waiting.tries + 1}.`}
 				</p>
 			)}
 
@@ -713,7 +705,7 @@ function ActiveRide({
 							</div>
 							<div>
 								<dt>Trip</dt>
-								<dd>{(terms.tripDistanceMeters / 1000).toFixed(1)} km</dd>
+								<dd>{distanceOf(terms.tripDistanceMeters, unit)}</dd>
 							</div>
 							<div>
 								<dt>{onBoard ? "Trip time" : "Pickup in"}</dt>
@@ -740,15 +732,20 @@ function ActiveRide({
 				</div>
 			)}
 
-			{!onBoard && (
-				<button
-					type="button"
-					className="text-button"
-					onClick={() => send({ type: "cancelRide", taskId: ride.taskId })}
-				>
-					Cancel request
-				</button>
-			)}
+			{/* Picked up (or the taxi waits at the pickup): getting out ends the ride where the taxi
+			    is now, which cancels the task; the taxi stops and is free again */}
+			<button
+				type="button"
+				className="text-button"
+				title={
+					onBoard
+						? "Get out where the taxi is now; it is free again"
+						: undefined
+				}
+				onClick={() => send({ type: "cancelRide", taskId: ride.taskId })}
+			>
+				{onBoard ? "Exit ride" : "Cancel request"}
+			</button>
 		</div>
 	);
 }
@@ -788,10 +785,13 @@ function CoordinatorView({
 	return (
 		<div className="coordinator-task">
 			<p className="coordinator-task__phase">
-				<span
-					className={`phase-mark ${phase?.mark ?? "is-open"}`}
-					aria-hidden="true"
-				/>
+				{/* Still open (collecting, or waiting for the rider's choice): dots that turn, so the
+				    wait shows; decided: a dot in the outcome's colour */}
+				{(phase?.mark ?? "is-open") === "is-open" ? (
+					<span className="waiting-dots" aria-hidden="true" />
+				) : (
+					<span className={`phase-mark ${phase?.mark}`} aria-hidden="true" />
+				)}
 				{phase?.label ?? "Request received"}
 				<span className="coordinator-task__counts">
 					{task.offers.length} of {eligible} taxis answered
@@ -800,7 +800,7 @@ function CoordinatorView({
 
 			<h3 className="subheading">Routed to</h3>
 			{zones.length === 0 ? (
-				<p className="empty-note">No feed matched this request.</p>
+				<p className="empty-note">{notRoutedNote(task.phase)}</p>
 			) : (
 				<ul className="feed-chips">
 					{zones.map((zone) => (

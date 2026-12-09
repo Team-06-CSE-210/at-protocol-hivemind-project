@@ -15,6 +15,7 @@ import type {
 	CoordinatorTask,
 	TaxiStatus,
 } from "../../../demo/autonomous_taxi/demo_events.js";
+import type { RequestOutcome } from "../../../demo/autonomous_taxi/request_monitor.js";
 import {
 	BALBOA_PARK,
 	COORDINATOR,
@@ -66,11 +67,15 @@ function seen(
 	};
 }
 
-function taskState(phase: string): ObservedRecord {
+// The task's state; with the search batch under way, as the coordinator publishes it (ADR-017)
+function taskState(phase: string, searchBatch?: number): ObservedRecord {
 	return seen(COORDINATOR, TASK_STATE, {
 		$type: TASK_STATE,
 		phase,
 		updatedAt: AT,
+		...(searchBatch === undefined
+			? {}
+			: { search: { batch: searchBatch, batches: 3, candidates: 20 } }),
 	});
 }
 
@@ -106,7 +111,8 @@ function watch() {
 	const seenBy = {
 		task: undefined as CoordinatorTask | undefined,
 		statuses: [] as [string, TaxiStatus][],
-		assigned: [] as string[],
+		completed: [] as [string, number][],
+		outcomes: [] as RequestOutcome[],
 		over: [] as [string, string][],
 	};
 	const view = new CoordinatorView({
@@ -114,7 +120,9 @@ function watch() {
 		onTask: (task) => {
 			seenBy.task = task;
 		},
-		onAssignment: (agent) => seenBy.assigned.push(agent),
+		onRideCompleted: (agent, fareMinor) =>
+			seenBy.completed.push([agent, fareMinor]),
+		onOutcome: (outcome) => seenBy.outcomes.push(outcome),
 		onTaxiStatus: (did, status) => seenBy.statuses.push([did, status]),
 		onRideOver: (taskId, agent) => seenBy.over.push([taskId, agent]),
 	});
@@ -150,6 +158,29 @@ test("a call for offers adds the zone of its feed space, once", () => {
 		}),
 	);
 
+	assert.deepEqual(seenBy.task?.dispatchedZones, [DOWNTOWN_FEED]);
+	// A call that names no one in particular: every taxi of the zone may answer
+	assert.equal(seenBy.task?.candidates, undefined);
+});
+
+test("the taxis a call names grow with each wider batch", () => {
+	const { seenBy, observe } = watch();
+	const feed = { place: "feed", space: FEED_SPACE } as const;
+	observe(
+		seen(
+			COORDINATOR,
+			DISPATCH,
+			{ $type: DISPATCH, candidates: [TAXI_ONE] },
+			feed,
+		),
+		seen(
+			COORDINATOR,
+			DISPATCH,
+			{ $type: DISPATCH, candidates: [TAXI_ONE, TAXI_TWO] },
+			{ ...feed, action: "update" },
+		),
+	);
+	assert.deepEqual(seenBy.task?.candidates, [TAXI_ONE, TAXI_TWO]);
 	assert.deepEqual(seenBy.task?.dispatchedZones, [DOWNTOWN_FEED]);
 });
 
@@ -201,7 +232,8 @@ test("the assignment makes one taxi assigned and frees the others that offered",
 		taskState("assigned"),
 	);
 
-	assert.deepEqual(seenBy.assigned, [TAXI_ONE]);
+	// Assigned is not completed: nothing to pay for yet
+	assert.deepEqual(seenBy.completed, []);
 	assert.equal(seenBy.task?.assignedAgent, TAXI_ONE);
 	assert.equal(seenBy.task?.phase, "assigned");
 	assert.deepEqual(seenBy.statuses, [
@@ -270,6 +302,78 @@ test("the assigned taxi's reports say what it does, and its last one frees it", 
 	assert.deepEqual(seenBy.over, []);
 });
 
+test("a completed ride is reported once, at the fare of its assignment's terms", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		assignment(TAXI_ONE),
+		taskState("assigned"),
+		progress(TAXI_ONE, "completed"),
+	);
+	assert.deepEqual(seenBy.completed, []);
+
+	// The task's end counts, and a repeated end record does not count again
+	observe(taskState("completed"), taskState("completed"));
+	assert.deepEqual(seenBy.completed, [[TAXI_ONE, 1_450]]);
+});
+
+test("an assigned request is an outcome once, after the search its latest state named", () => {
+	const { seenBy, observe } = watch();
+	observe(taskState("collecting", 1), taskState("collecting", 2));
+	assert.deepEqual(seenBy.outcomes, []);
+
+	// The coordinator's assigned state names no search: the one collected in counts. A later
+	// state that names one again changes nothing
+	observe(
+		assignment(TAXI_ONE),
+		taskState("assigned"),
+		taskState("assigned"),
+		taskState("completed", 1),
+	);
+	assert.deepEqual(seenBy.outcomes, [{ assigned: true, search: 2 }]);
+});
+
+test("a request assigned after its first search, or with no search named at all, counts as the first", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		taskState("collecting", 1),
+		assignment(TAXI_ONE),
+		taskState("assigned"),
+	);
+	assert.deepEqual(seenBy.outcomes, [{ assigned: true, search: 1 }]);
+
+	const other = watch();
+	other.observe(assignment(TAXI_ONE), taskState("assigned"));
+	assert.deepEqual(other.seenBy.outcomes, [{ assigned: true, search: 1 }]);
+});
+
+test("an assignment whose assigned state was not seen still counts, at its end", () => {
+	const { seenBy, observe } = watch();
+	observe(assignment(TAXI_ONE), taskState("completed", 3));
+
+	assert.deepEqual(seenBy.outcomes, [{ assigned: true, search: 3 }]);
+});
+
+test("a request no taxi took is an outcome once; a cancelled one is none", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		taskState("collecting", 3),
+		taskState("noOffers", 3),
+		taskState("noOffers", 3),
+	);
+	assert.deepEqual(seenBy.outcomes, [{ assigned: false }]);
+
+	const other = watch();
+	other.observe(taskState("collecting", 1), taskState("cancelled", 1));
+	assert.deepEqual(other.seenBy.outcomes, []);
+});
+
+test("a ride that did not complete is not reported", () => {
+	const { seenBy, observe } = watch();
+	observe(assignment(TAXI_ONE), taskState("assigned"), taskState("cancelled"));
+
+	assert.deepEqual(seenBy.completed, []);
+});
+
 test("a ride cancelled after the assignment frees its taxi, and a late report does not hold it again", () => {
 	const { seenBy, observe } = watch();
 	observe(
@@ -305,4 +409,40 @@ test("entries that are no record of a task change nothing", () => {
 	assert.equal(seenBy.task, undefined);
 	assert.deepEqual(seenBy.statuses, []);
 	assert.deepEqual(view.allTasks, []);
+});
+
+test("the view keeps the newest thousand tasks, however many it has seen", () => {
+	const { view } = watch();
+	// 1,005 tasks that have ended, each seen through one task state: the five oldest are forgotten
+	const ids = Array.from({ length: 1_005 }, (_, index) =>
+		taskIdFor(`ride${String(index).padStart(4, "0")}`),
+	);
+	for (const taskId of ids) {
+		view.observe({ ...taskState("noOffers"), taskId });
+	}
+
+	assert.deepEqual(
+		view.allTasks.map(({ taskId }) => taskId),
+		ids.slice(5),
+	);
+});
+
+test("a ride still under way is kept past the cap, so its end still frees its taxi", () => {
+	const { view, seenBy, observe } = watch();
+	// The oldest task of all: a ride that lasts while more than a thousand others come and go
+	observe(assignment(TAXI_ONE), progress(TAXI_ONE, "enRoute"));
+	const ids = Array.from({ length: 1_005 }, (_, index) =>
+		taskIdFor(`ride${String(index).padStart(4, "0")}`),
+	);
+	for (const taskId of ids) {
+		view.observe({ ...taskState("noOffers"), taskId });
+	}
+	// The cap holds, at the cost of the oldest ended tasks; the ride is still there
+	assert.equal(view.allTasks.length, 1_000);
+	assert.equal(view.allTasks[0].taskId, TASK);
+	assert.equal(view.allTasks[0].assignedAgent, TAXI_ONE);
+
+	observe(taskState("cancelled"));
+	assert.deepEqual(seenBy.over, [[TASK, TAXI_ONE]]);
+	assert.equal(seenBy.statuses.at(-1)?.[1], "idle");
 });

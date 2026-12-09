@@ -14,6 +14,7 @@ import {
 import {
 	type RecordChange,
 	SpaceAccessDeniedError,
+	WriterGoneError,
 } from "../../core/protocol/interfaces/internal/atproto_gateway.js";
 import type {
 	Did,
@@ -44,6 +45,8 @@ class StandInHost {
 	// Every read: writer list or repo/ops
 	readonly reads: string[] = [];
 	registered?: NotifyTarget;
+	// The writer's account was deleted: the host still lists it, but its repo is gone
+	gone = false;
 	private revision = 0;
 	private spaceRevision = 0;
 	private readonly log: Array<{ rev: string; change: RecordChange }> = [];
@@ -88,10 +91,12 @@ class StandInHost {
 			},
 			readSpaceRepo: async () => {
 				this.reads.push("getRepo");
+				this.failIfGone();
 				return this.since(undefined);
 			},
 			readSpaceOps: async (_space, _writer, since) => {
 				this.reads.push("listRepoOps");
+				this.failIfGone();
 				return this.since(since);
 			},
 		};
@@ -125,6 +130,12 @@ class StandInHost {
 	// Send a notification to the registered endpoint, as the host does
 	notify(update: SpaceUpdate, token = this.registered?.token): void {
 		this.receiver.notifySpaceUpdate({ space: SPACE, token, update });
+	}
+
+	private failIfGone(): void {
+		if (this.gone) {
+			throw new WriterGoneError(`RepoNotFound ${WRITER}`);
+		}
 	}
 
 	private writerRev(): string {
@@ -329,6 +340,40 @@ test("a deleted space ends every watch", async (t) => {
 	assert.equal(sync.followedSpaces, 0);
 	assert.equal(errors.length, 1);
 	assert.ok(errors[0] instanceof SpaceAccessDeniedError);
+});
+
+test("a writer whose account was deleted is skipped, and its records are handed on as deleted", async (t) => {
+	// Gone before the space is first read: following it still works
+	{
+		const { host, sync, errors } = world();
+		t.after(() => sync.stop());
+		host.members.add(RIDER);
+		host.write("r1");
+		host.gone = true;
+		const { seen } = await follow(sync, host, RIDER);
+		assert.deepEqual(seen, []);
+		assert.deepEqual(errors, []);
+	}
+
+	// Gone while followed: its records go, as deletes, and it is not read again at that revision
+	const { host, sync, errors } = world();
+	t.after(() => sync.stop());
+	host.members.add(RIDER);
+	host.write("r1");
+	const changes: string[] = [];
+	await sync.follow(host.reader(RIDER), SPACE, (change) =>
+		changes.push(`${change.action} ${change.rkey}`),
+	);
+	const update = host.write("r2");
+	host.gone = true;
+	host.notify(update);
+	await settle();
+	assert.deepEqual(changes, ["create r1", "delete r1"]);
+	const reads = host.reads.length;
+	host.notify(update);
+	await settle();
+	assert.equal(host.reads.length, reads);
+	assert.deepEqual(errors, []);
 });
 
 test("the receiver confirms only registrations it issued, and ignores notifications it does not know", () => {

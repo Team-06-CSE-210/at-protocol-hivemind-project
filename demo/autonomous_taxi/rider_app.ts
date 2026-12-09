@@ -3,17 +3,16 @@ import * as hivemind from "../../core/protocol/generated/com/hivemind-network.js
 import type { TaskHandle } from "../../core/protocol/interfaces/internal/client_lib.js";
 import { isEndPhase } from "../../core/protocol/interfaces/internal/task_phases.js";
 import type { TaskState } from "../../core/protocol/interfaces/internal/types.js";
+import type { HivemindRequester } from "../../hivemind_sdk/hivemind_requester.js";
 import type { DemoConfig } from "./config/demo_config.js";
 import type {
 	GeoPoint,
 	Ride,
 	RideOption,
 	RiderPlaces,
-	RiderWaiting,
 	RideTerms,
 	TaskPhase,
 } from "./demo_events.js";
-import type { DemoNetwork } from "./demo_network.js";
 import {
 	durationOf,
 	lengthOf,
@@ -28,10 +27,10 @@ import {
 // The rider's app: requests a ride and follows it through the requester's task handle, as a real
 // app would. One ride at a time. Like a rider's app, it first checks that the pickup and the
 // dropoff lie near a road, and moves a place inside a block to the roadside. When no taxi took a
-// request, the rider may wait: the app then requests the same ride again until a taxi takes it.
-// The places stay fixed from the request until the ride ends or the rider stops waiting. The
-// demo page drives it with commands (demo_commands.ts); headless, run_demo.ts requests the
-// scenario's ride.
+// request, the rider may search again: the app requests the same ride once more, with a search
+// that widens from the nearest taxis again, and the rider is asked again if none takes it. The
+// places stay fixed from the request until the ride ends. The demo page drives it with commands
+// (demo_commands.ts); headless, run_demo.ts requests the scenario's ride.
 // Used by: run_demo.ts, demo_commands.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -89,27 +88,17 @@ export interface RiderAppHooks {
 	onRefused(reason: string): void;
 	// The app is about to write a request, past the road check
 	onRequesting(): void;
-	// The rider waits for a free taxi (waitForTaxi), or no longer (undefined)
-	onWaiting?(waiting: RiderWaiting | undefined): void;
-	// A request made while waiting, with the promise of its ride's end, as request() returns it
-	onRetry?(ended: Promise<Ride>): void;
-	// A request made while waiting failed; the rider no longer waits
-	onError?(error: unknown): void;
 }
 
 export class RiderApp {
 	private current?: { task: TaskHandle; ride: Ride };
 	// A request on its way: checking the roads or writing the request
 	private requesting = false;
-	// The ride the rider asked for last, which waiting requests again
+	// The rider left (signed out): nothing more is requested, and a request already on its way is
+	// taken back once written
+	private left = false;
+	// The ride the rider asked for last, which searchAgain requests again
 	private lastRequest?: RideRequest;
-	// While the rider waits for a free taxi: since when, the requests made, and the timer of
-	// the next one
-	private waiting?: {
-		since: string;
-		tries: number;
-		timer?: ReturnType<typeof setTimeout>;
-	};
 	// The latest road check the route service answered, kept while the places stay the same:
 	// the page asks where the roadside is when a place moves, and the request that follows
 	// would ask the service the same again
@@ -120,24 +109,17 @@ export class RiderApp {
 	};
 
 	constructor(
-		private readonly world: DemoNetwork,
+		// The rider's own requester client, registered with the coordinator
+		private readonly client: HivemindRequester,
 		private readonly config: DemoConfig,
 		private readonly router: RoadRouter | undefined,
 		private readonly hooks: RiderAppHooks,
-		// A wait of the config at the simulation's speed now (simulation/time_scale.ts); none: as
-		// configured
-		private readonly scaled: (intervalMs: number) => number = (intervalMs) =>
-			intervalMs,
 	) {}
 
-	// Whether the rider's places are fixed: while a request is checked or written, while its ride
-	// is under way, and while the rider waits for a free taxi
+	// Whether the rider's places are fixed: while a request is checked or written, and while its
+	// ride is under way
 	get placesLocked(): boolean {
-		return (
-			this.current !== undefined ||
-			this.requesting ||
-			this.waiting !== undefined
-		);
+		return this.current !== undefined || this.requesting;
 	}
 
 	// Request a ride; resolves once the request is written, with a promise of the ride's end.
@@ -145,6 +127,9 @@ export class RiderApp {
 	async request(
 		request: RideRequest,
 	): Promise<{ ended: Promise<Ride> } | undefined> {
+		if (this.left) {
+			throw new Error("The rider has left");
+		}
 		if (this.current !== undefined || this.requesting) {
 			throw new Error(
 				"A ride is under way: cancel it or wait for it to end first",
@@ -167,6 +152,10 @@ export class RiderApp {
 			this.hooks.onRefused(roads.refusal);
 			return undefined;
 		}
+		// The rider left during the road check: no request
+		if (this.left) {
+			return undefined;
+		}
 		// The ride goes from roadside to roadside where the rider's places lie off the road
 		const pickup = roads.roadside?.pickup ?? request.pickup;
 		const dropoff = roads.roadside?.dropoff ?? request.dropoff;
@@ -179,15 +168,15 @@ export class RiderApp {
 		});
 		this.hooks.onRequesting();
 		this.lastRequest = request;
-		// A request made while the rider waits for a taxi keeps searching as widely as the last
-		// search got (ADR-017)
-		const task = await this.world.rider.client.request(
+		const task = await this.client.request(
 			l.asUnknown$TypedObject({ ...payload, $type: RIDE_REQUEST_TYPE }),
-			{
-				selectionMode,
-				...(this.waiting === undefined ? {} : { widestSearch: true }),
-			},
+			{ selectionMode },
 		);
+		// The rider left while the request was written: it is taken back at once
+		if (this.left) {
+			await closeAfter(task, () => task.cancel());
+			return undefined;
+		}
 		const ride: Ride = {
 			taskId: task.taskId,
 			selectionMode,
@@ -200,7 +189,11 @@ export class RiderApp {
 		};
 		this.current = { task, ride };
 		this.hooks.onRide(ride);
+		// Once the ride is over the handle is closed: the SDK leaves one open whose task was
+		// cancelled after the assignment, for a report the agent may still send, which the app
+		// does not show (hivemind_sdk/_hivemind_sdk.md, The handle closes itself)
 		const ended = this.follow(task, request.autoSelect).finally(() => {
+			task.close();
 			if (this.current?.task === task) {
 				this.current = undefined;
 			}
@@ -266,109 +259,40 @@ export class RiderApp {
 		await this.taskOf(taskId).select(optionId);
 	}
 
-	// Delete the request, which cancels the task; a rider who waited for a taxi waits no longer
+	// Delete the request, which cancels the task
 	async cancel(taskId: string): Promise<void> {
-		const task = this.taskOf(taskId);
-		this.endWaiting();
-		await task.cancel();
+		await this.taskOf(taskId).cancel();
 	}
 
 	// * * * * * * * * * * * * * * * * * *
-	// Waiting for a free taxi
+	// Searching again
 	// * * * * * * * * * * * * * * * * * *
 
-	// No taxi took the last request: request the same ride, at the places given, again
-	// config.waitRetryMs after each request no taxi took, until a taxi is assigned or offers come
-	// to choose from. Waiting also ends when a request ends otherwise (no zone covers the pickup,
-	// the ride was cancelled), is refused by the road check, or fails
-	waitForTaxi(places: RiderPlaces): void {
-		if (this.current !== undefined || this.requesting) {
-			throw new Error("A ride is under way: there is no taxi to wait for");
-		}
-		if (this.waiting !== undefined) {
-			return;
-		}
+	// No taxi took the last request: request the same ride once more, at the places given. The
+	// coordinator's search widens from the nearest taxis again, one batch per assignment round
+	// (ADR-017); if none takes it either, the rider is asked again. As request() resolves
+	async searchAgain(
+		places: RiderPlaces,
+	): Promise<{ ended: Promise<Ride> } | undefined> {
 		if (this.lastRequest === undefined) {
 			throw new Error("No ride was requested yet");
 		}
-		this.lastRequest = { ...this.lastRequest, ...places };
-		this.waiting = { since: new Date().toISOString(), tries: 0 };
-		this.scheduleTry();
+		return this.request({ ...this.lastRequest, ...places });
 	}
 
-	// The rider stops waiting: no more requests, and a request still collecting offers is
-	// cancelled. Nothing to do if the rider does not wait
-	async stopWaiting(): Promise<void> {
-		if (this.waiting === undefined) {
-			return;
-		}
-		this.endWaiting();
-		const current = this.current;
-		if (
-			current !== undefined &&
-			(current.ride.phase === undefined || current.ride.phase === "collecting")
-		) {
-			await current.task.cancel();
-		}
+	// The ride under way, if any: from the request until it ends
+	get currentRide(): Ride | undefined {
+		return this.current?.ride;
 	}
 
-	// The next request while waiting, after config.waitRetryMs at the simulation's speed
-	private scheduleTry(): void {
-		const waiting = this.waiting;
-		if (waiting === undefined) {
-			return;
+	// The rider leaves (signs out): a ride under way is cancelled and no longer followed, and a
+	// request still on its way is taken back once written
+	async leave(): Promise<void> {
+		this.left = true;
+		const task = this.current?.task;
+		if (task !== undefined) {
+			await closeAfter(task, () => task.cancel());
 		}
-		const waitMs = this.scaled(this.config.waitRetryMs);
-		const nextTryAt = new Date(Date.now() + waitMs);
-		waiting.timer = setTimeout(() => {
-			this.tryAgain().catch((error) => {
-				this.endWaiting();
-				this.hooks.onError?.(error);
-			});
-		}, waitMs);
-		this.hooks.onWaiting?.({
-			since: waiting.since,
-			tries: waiting.tries,
-			nextTryAt: nextTryAt.toISOString(),
-		});
-	}
-
-	// Request the ride again; wait on if no taxi takes it either
-	private async tryAgain(): Promise<void> {
-		const waiting = this.waiting;
-		const request = this.lastRequest;
-		if (waiting === undefined || request === undefined) {
-			return;
-		}
-		waiting.timer = undefined;
-		waiting.tries++;
-		this.hooks.onWaiting?.({ since: waiting.since, tries: waiting.tries });
-		const started = await this.request(request);
-		// Refused by the road check, which says why
-		if (started === undefined) {
-			this.endWaiting();
-			return;
-		}
-		this.hooks.onRetry?.(started.ended);
-		const ended = await started.ended;
-		// Ended meanwhile: a taxi was found, or the rider stopped waiting
-		if (this.waiting !== waiting) {
-			return;
-		}
-		if (ended.phase === "noOffers") {
-			this.scheduleTry();
-		} else {
-			this.endWaiting();
-		}
-	}
-
-	private endWaiting(): void {
-		if (this.waiting === undefined) {
-			return;
-		}
-		clearTimeout(this.waiting.timer);
-		this.waiting = undefined;
-		this.hooks.onWaiting?.(undefined);
 	}
 
 	private taskOf(taskId: string): TaskHandle {
@@ -393,13 +317,6 @@ export class RiderApp {
 				}
 				current.ride = { ...current.ride, ...change };
 				this.hooks.onRide(current.ride);
-				// A taxi was found: a rider who waited for one waits no longer
-				if (
-					current.ride.phase === "assigned" ||
-					current.ride.phase === "awaitingSelection"
-				) {
-					this.endWaiting();
-				}
 				if (hasEnded(current.ride)) {
 					resolve(current.ride);
 				}
@@ -450,6 +367,18 @@ export class RiderApp {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Helpers
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+// Run a last step on a task, then stop following it, even if the step fails
+async function closeAfter(
+	task: TaskHandle,
+	step: () => Promise<void>,
+): Promise<void> {
+	try {
+		await step();
+	} finally {
+		task.close();
+	}
+}
 
 // The ranked options, with each ride offer's pickup time and price
 function optionsOf(state: TaskState): RideOption[] {

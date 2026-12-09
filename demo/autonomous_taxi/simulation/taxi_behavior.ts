@@ -15,8 +15,8 @@ import type {
 import { type HomeArea, pointAt } from "./home_area.js";
 import {
 	durationOf,
+	estimateLegs,
 	joinRoads,
-	lengthOf,
 	NO_ROAD,
 	positionAt,
 	type RoadRoute,
@@ -34,7 +34,9 @@ import { scaledIntervalMs } from "./time_scale.js";
 // without a router, or when it cannot answer, the taxi drives in straight lines at its speed.
 // Offers come in two steps (ADR-013): a quick estimate in straight lines times roadDistanceFactor,
 // asking the router nothing; then, when the coordinator asks the taxis of the best few, a precise
-// one along the roads, if the router answers well before it is due (offerReserveMs).
+// one along the roads, if the router answers well before it is due (offerReserveMs). With a
+// route service of one's own (RoadRouter.unmetered, ADR-023) every offer is precise at once: the
+// roads cost nothing to ask, so there is nothing to ration.
 //
 // Payloads are checked with the ride lexicon only. The ride task type module
 // (core/protocol/type_definition/task_types/taxi_ride.ts) is the coordinator's half; its extra
@@ -71,7 +73,7 @@ export interface TaxiFleetConfig {
 	// Simulated seconds per real second: 10 means a 10-minute ride takes 1 minute in the demo
 	timeScale: number;
 	// Real milliseconds between two status reports of a taxi at timeScale (agent.status, ADR-017),
-	// longer in proportion at a faster time scale (time_scale.ts); none: the SDK's 30 s
+	// the same simulated time at any other speed (time_scale.ts); none: the SDK's 30 s
 	statusIntervalMs?: number;
 	// Real milliseconds between two position updates while driving
 	tickMs: number;
@@ -89,6 +91,12 @@ export interface TaxiFleetConfig {
 	alightingSeconds: number;
 	// How free taxis drive around while they wait for a ride; none: they stand still
 	cruise?: CruiseConfig;
+	// The fares of the taxis of each zone (a feed's rkey), so a ride's length decides which is
+	// cheapest: downtown a low flat fare and a high rate per km, the county the other way round,
+	// central San Diego between them (_autonomous_taxi.md, Fares).
+	// The added taxis of the demo at scale take their zone's (scaled_fleet.ts); the configured
+	// vehicles carry the same in their own pricing
+	pricingByZone?: Readonly<Record<string, TaxiConfig["pricing"]>>;
 	vehicles: TaxiConfig[];
 }
 
@@ -104,8 +112,8 @@ export interface CruiseConfig {
 	tickMs: number;
 	// Share of the roads' own speed the taxi cruises at
 	speedFactor: number;
-	// Rounds all taxis together may ask the route service for in one run; after that a taxi
-	// stands where its ride ended
+	// Rounds all taxis together may ask a metered route service for in one run; after that a taxi
+	// stands where its ride ended. A service of one's own has no such limit (ADR-023)
 	maxRounds: number;
 	// Real milliseconds between two looks at whether a cruising taxi is still in its zones, at the
 	// fleet's time scale (longer in proportion at a faster one, time_scale.ts); one that left them
@@ -157,10 +165,20 @@ export class TaxiBehavior implements AgentBehavior {
 	// Whether the taxi cruises while free, and the number of its current round: a round ends
 	// when another begins, a ride starts or the taxi stops
 	private cruises = false;
+	// Whether the taxi parks while free (park): back into its zones, then standing
+	private parks = false;
 	private round = 0;
 	// The roads the taxi last drove, joined: its ride's last leg or its round. Once the rounds'
 	// budget is spent, a free taxi drives them to and fro again, without asking the route service
 	private lastRoads?: RoadRoute;
+	// Where on those roads it was when it last drove them to and fro, and which way it went: a
+	// taxi that parked there and cruises again goes on from there, as long as it has not moved
+	private cruiseCursor?: {
+		way: RoadRoute;
+		at: number;
+		forward: boolean;
+		position: GeoPoint;
+	};
 	private stopped = false;
 	private readonly sleep: (milliseconds: number) => Promise<void>;
 	private readonly now: () => Date;
@@ -209,7 +227,18 @@ export class TaxiBehavior implements AgentBehavior {
 	// router, the taxi stands still as before
 	startCruising(): void {
 		this.cruises = true;
+		this.parks = false;
 		this.cruise();
+	}
+
+	// Park whenever free, from now on: the round under way ends, a taxi outside its zones drives
+	// back in (now, or once its ride is over), then it stands until a ride comes. startCruising()
+	// lets it drive rounds again
+	park(): void {
+		this.cruises = false;
+		this.parks = true;
+		this.round++;
+		this.parkInside();
 	}
 
 	// Stop for good: no more rounds, e.g. when the demo ends
@@ -234,14 +263,21 @@ export class TaxiBehavior implements AgentBehavior {
 	// The first answer (two-step offers, ADR-013): a quick estimate in straight lines times
 	// roadDistanceFactor, asking the router nothing. The coordinator asks the taxis of the best few
 	// estimates for a precise offer (onRefine). Without a router, straight lines are all the taxi
-	// can do, so its estimate is its precise offer. The dispatch shows a coarsened pickup (about
-	// ±400 m); good enough for an estimate
+	// can do, so its estimate is its precise offer. With an unmetered router (ADR-023) the taxi
+	// asks it now and answers precisely at once, so the coordinator ranks roads, not straight
+	// lines, and has no one to ask again; if the router does not answer in time, the quick
+	// estimate goes out as before. The dispatch shows a coarsened pickup (about ±400 m); good
+	// enough for an estimate
 	async onDispatch(dispatch: Dispatch): Promise<OfferAnswer> {
 		const checked = this.check(dispatch);
 		if ("decision" in checked) {
 			return checked;
 		}
-		const { request, snapshot } = checked;
+		const { request } = checked;
+		const { router } = this.simulation;
+		if (router?.unmetered === true) {
+			return this.preciseOffer(request, dispatch.respondBy, "quick");
+		}
 		const estimate = this.straightEstimate(
 			this.currentPosition,
 			request.pickup,
@@ -249,8 +285,8 @@ export class TaxiBehavior implements AgentBehavior {
 		);
 		return this.offerFor(
 			estimate,
-			snapshot,
-			this.simulation.router === undefined ? "precise" : "quick",
+			checked.snapshot,
+			router === undefined ? "precise" : "quick",
 		);
 	}
 
@@ -261,14 +297,29 @@ export class TaxiBehavior implements AgentBehavior {
 		if ("decision" in checked) {
 			return checked;
 		}
-		const { request } = checked;
-		const respondBy = dispatch.refine?.respondBy ?? dispatch.respondBy;
+		return this.preciseOffer(
+			checked.request,
+			dispatch.refine?.respondBy ?? dispatch.respondBy,
+			"precise",
+		);
+	}
+
+	// An offer along the roads: the router's meters and seconds from the taxi to the pickup and on
+	// to the dropoff, asked for until respondBy less offerReserveMs. Without an answer by then,
+	// the straight estimate, as an offer of the precision given
+	private async preciseOffer(
+		request: hivemind.mobility.ride.Request,
+		respondBy: string,
+		withoutAnswer: "quick" | "precise",
+	): Promise<OfferAnswer> {
 		const deadline = new Date(
 			Date.parse(respondBy) - this.simulation.offerReserveMs,
 		);
 		const origin = this.currentPosition;
 		const legs = await this.askRouter(
-			[origin, request.pickup, request.dropoff],
+			(router, signal) =>
+				estimateLegs(router, [origin, request.pickup, request.dropoff], signal),
+			2,
 			deadline,
 		);
 		// The router took time: the answer reports the taxi as it is now, and the taxi may have
@@ -281,16 +332,23 @@ export class TaxiBehavior implements AgentBehavior {
 		if (legs === NO_ROAD) {
 			return { decision: "decline", declineReason: "outOfArea", snapshot };
 		}
-		const estimate =
-			legs === undefined
-				? this.straightEstimate(origin, request.pickup, request.dropoff)
-				: {
-						pickupDistanceMeters: lengthOf(legs[0]),
-						pickupSeconds: durationOf(legs[0]),
-						tripDistanceMeters: lengthOf(legs[1]),
-						tripSeconds: durationOf(legs[1]),
-					};
-		return this.offerFor(estimate, snapshot, "precise");
+		if (legs === undefined) {
+			return this.offerFor(
+				this.straightEstimate(origin, request.pickup, request.dropoff),
+				snapshot,
+				withoutAnswer,
+			);
+		}
+		return this.offerFor(
+			{
+				pickupDistanceMeters: legs[0].meters,
+				pickupSeconds: legs[0].seconds,
+				tripDistanceMeters: legs[1].meters,
+				tripSeconds: legs[1].seconds,
+			},
+			snapshot,
+			"precise",
+		);
 	}
 
 	// What both answers check first: only rides, only when free, enough seats, and the pickup in
@@ -432,7 +490,11 @@ export class TaxiBehavior implements AgentBehavior {
 			this.showCourse([]);
 			this.riding = undefined;
 			this.busy = false;
-			this.cruise();
+			if (this.parks) {
+				this.parkInside();
+			} else {
+				this.cruise();
+			}
 		}
 	}
 
@@ -466,14 +528,25 @@ export class TaxiBehavior implements AgentBehavior {
 			}
 
 			// 2. A round through two turning points and back; without budget, the roads it last
-			//    drove, from their end, where the taxi stands
+			//    drove: from where it stopped on them if it still stands there (it parked), else
+			//    from their end, where a ride or a round left it
 			if (cruise.budget.roundsLeft <= 0) {
 				const roads = this.lastRoads;
 				if (
 					roads !== undefined &&
 					(home === undefined || inside(home, roads))
 				) {
-					await this.toAndFro(roads, durationOf(roads), false, live);
+					const cursor = this.cruiseCursor;
+					const resume =
+						cursor !== undefined &&
+						cursor.way === roads &&
+						cursor.position === this.position;
+					await this.toAndFro(
+						roads,
+						resume ? cursor.at : durationOf(roads),
+						resume ? cursor.forward : false,
+						live,
+					);
 				}
 				return;
 			}
@@ -486,12 +559,11 @@ export class TaxiBehavior implements AgentBehavior {
 				pointAt(this.position, radiusMeters, bearing),
 				pointAt(this.position, radiusMeters, bearing + (2 * Math.PI) / 3),
 			];
-			const legs = await this.askRouter([
-				this.position,
-				first,
-				second,
-				this.position,
-			]);
+			const from = this.position;
+			const legs = await this.askRouter(
+				(router, signal) => router.route([from, first, second, from], signal),
+				3,
+			);
 			const way = Array.isArray(legs) ? joinRoads(legs) : undefined;
 			if (way === undefined) {
 				return;
@@ -501,6 +573,27 @@ export class TaxiBehavior implements AgentBehavior {
 		};
 		// The router never rejects; a round that fails otherwise only leaves the taxi standing
 		drive().catch(() => {});
+	}
+
+	// A parked taxi outside its zones drives back in, at the roads' own speed; inside, or without
+	// zones, it stays where it is
+	private parkInside(): void {
+		const { home } = this.simulation;
+		if (
+			!this.parks ||
+			home === undefined ||
+			this.busy ||
+			this.stopped ||
+			home.contains(this.position)
+		) {
+			return;
+		}
+		const round = ++this.round;
+		const live = () => round === this.round && !this.busy && !this.stopped;
+		const tickMs =
+			this.simulation.cruise?.config.tickMs ?? this.simulation.tickMs;
+		// The router never rejects; a way back that fails otherwise only leaves the taxi standing
+		this.driveBack(home, tickMs, live).catch(() => {});
 	}
 
 	// Drive a way to and fro at the cruise's speed, from `at` seconds along it, until a ride or
@@ -534,6 +627,7 @@ export class TaxiBehavior implements AgentBehavior {
 				forward = !forward;
 			}
 			this.position = positionAt(way, at);
+			this.cruiseCursor = { way, at, forward, position: this.position };
 			this.simulation.onMove?.(this.currentPosition);
 			// The roads of a round can bend out of the zones: every homeCheckMs, a taxi that left
 			// them starts a new round, which drives it back in first
@@ -585,7 +679,10 @@ export class TaxiBehavior implements AgentBehavior {
 	// The legs between the stops: along the roads if the router answers, else straight lines
 	// at the taxi's speed. A router that fails never fails the ride.
 	private async plan(stops: GeoPoint[]): Promise<RoadRoute[]> {
-		const legs = await this.askRouter(stops);
+		const legs = await this.askRouter(
+			(router, signal) => router.route(stops, signal),
+			stops.length - 1,
+		);
 		return Array.isArray(legs)
 			? legs
 			: stops
@@ -595,15 +692,20 @@ export class TaxiBehavior implements AgentBehavior {
 					);
 	}
 
-	// The legs between the stops from the router, if it answers with them, and before the
-	// deadline (real time) if there is one; NO_ROAD when it answers that no road joins the stops;
-	// undefined without a router, after the deadline, or when it fails. At the deadline the
-	// request is called off, so it no longer holds up the requests after it on a shared router.
-	// The one place that checks the router's answer, whichever router it is.
-	private async askRouter(
-		stops: GeoPoint[],
+	// What the router answers to `ask` (its routes, or its estimates), if it answers with as many
+	// legs as asked for, and before the deadline (real time) if there is one; NO_ROAD when it
+	// answers that no road joins the stops; undefined without a router, after the deadline, or
+	// when it fails. At the deadline the request is called off, so it no longer holds up the
+	// requests after it on a shared router. The one place that checks the router's answer,
+	// whichever router it is.
+	private async askRouter<Leg>(
+		ask: (
+			router: RoadRouter,
+			signal: AbortSignal,
+		) => Promise<Leg[] | typeof NO_ROAD | undefined>,
+		legCount: number,
 		deadline?: Date,
-	): Promise<RoadRoute[] | typeof NO_ROAD | undefined> {
+	): Promise<Leg[] | typeof NO_ROAD | undefined> {
 		const { router } = this.simulation;
 		const waitMs =
 			deadline === undefined
@@ -613,7 +715,7 @@ export class TaxiBehavior implements AgentBehavior {
 			return undefined;
 		}
 		const callOff = new AbortController();
-		const answer = router.route(stops, callOff.signal).catch(() => undefined);
+		const answer = ask(router, callOff.signal).catch(() => undefined);
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const late =
 			waitMs === undefined
@@ -628,9 +730,7 @@ export class TaxiBehavior implements AgentBehavior {
 			if (legs === NO_ROAD) {
 				return NO_ROAD;
 			}
-			return Array.isArray(legs) && legs.length === stops.length - 1
-				? legs
-				: undefined;
+			return Array.isArray(legs) && legs.length === legCount ? legs : undefined;
 		} finally {
 			clearTimeout(timer);
 			callOff.abort();

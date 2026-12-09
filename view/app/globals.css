@@ -30,6 +30,15 @@
 	--ok-line: #bbf7d0;
 	--map-ground: #e9eced;
 	--legend-ground: rgb(255 255 255 / 0.95);
+	/* Other riders on the map, muted (components/demo_map.tsx, MapColors) */
+	--map-crowd-rider: #b08a3e;
+	--map-person: #6c7a8a;
+	--map-ring: #ffffff;
+	/* The monitor's lines for the first, second and third search: told apart also with a
+	   colour vision deficiency (checked for each mode against its surface) */
+	--series-1: #257de0;
+	--series-2: #f47230;
+	--series-3: #00b894;
 	--sans:
 		var(--font-sans), system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 	--mono:
@@ -65,6 +74,12 @@
 	--ok-line: #1f4a30;
 	--map-ground: #1a2227;
 	--legend-ground: rgb(21 28 33 / 0.94);
+	--map-crowd-rider: #c9a45c;
+	--map-person: #a9b4c0;
+	--map-ring: #10181d;
+	--series-1: #338ced;
+	--series-2: #e76624;
+	--series-3: #00a888;
 	color-scheme: dark;
 }
 
@@ -223,6 +238,29 @@ pre {
 	color: var(--danger);
 	background: var(--danger-wash);
 	border-color: var(--danger-line);
+}
+
+.header-fact.is-shared {
+	color: var(--ink);
+	background: var(--coordinator-tint);
+	border-color: var(--coordinator-line);
+}
+
+/* Who is signed in on this page, and the way out */
+.header-user {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 12.5px;
+	white-space: nowrap;
+}
+
+.header-user__name {
+	max-width: 14ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-weight: 600;
+	color: var(--ink);
 }
 
 .header-fact__dot {
@@ -454,6 +492,23 @@ pre {
 	background: var(--magenta);
 }
 
+/* Another rider waiting at the pickup: a small square, the crowd's ochre, the people's slate */
+.rider-square {
+	display: block;
+	width: 11px;
+	height: 11px;
+	border: 2px solid var(--map-ring);
+	box-shadow: 0 0 0 1px rgb(0 0 0 / 0.18);
+}
+
+.rider-square--crowd {
+	background: var(--map-crowd-rider);
+}
+
+.rider-square--person {
+	background: var(--map-person);
+}
+
 .destination-marker {
 	display: block;
 	position: relative;
@@ -490,10 +545,6 @@ pre {
 @media (prefers-reduced-motion: no-preference) {
 	.fanout-pending {
 		animation: dispatch-march 900ms linear infinite;
-	}
-
-	.phase-mark.is-open {
-		animation: phase-breathe 1.4s ease-in-out infinite;
 	}
 }
 
@@ -627,6 +678,134 @@ pre {
 	font-size: 12.5px;
 	font-weight: 600;
 	color: var(--ink-soft);
+}
+
+/* ~~~ Info tab: the protocol monitor ~~~ */
+
+/* The two parts of the Info tab, named above their cards */
+.info-heading {
+	padding: 2px 4px 0;
+	font-size: 12.5px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	color: var(--ink-soft);
+}
+
+/* Both charts in one card, one below the other, a hairline between them */
+.monitor {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 10px 16px 8px;
+}
+
+/* A figure comes with margins of the browser's own. Positioned, so the table hidden inside it
+   for screen readers stays with its chart when the tab is scrolled */
+.share-chart {
+	position: relative;
+	margin: 0;
+}
+
+.share-chart + .share-chart {
+	padding-top: 10px;
+	border-top: 1px solid var(--hairline-light);
+}
+
+.share-chart__caption {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.share-chart__caption h3 {
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--ink);
+	white-space: nowrap;
+}
+
+.share-chart__context {
+	font-size: 12px;
+	color: var(--ink-soft);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* Each line's name with a piece of the line and its share: the text in ink, never in the
+   line's colour */
+.share-chart__legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 12px;
+	margin: 3px 0 2px;
+	font-size: 12px;
+	color: var(--ink-soft);
+}
+
+.share-chart__legend li {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	white-space: nowrap;
+}
+
+.share-chart__legend svg {
+	width: 16px;
+	height: 8px;
+	stroke-width: 2.5;
+	stroke-linecap: round;
+}
+
+.share-chart__legend strong {
+	font-weight: 600;
+	color: var(--ink);
+	font-variant-numeric: tabular-nums;
+}
+
+.share-chart__plot {
+	display: block;
+	width: 100%;
+	height: auto;
+	overflow: visible;
+	touch-action: pan-y;
+}
+
+.share-chart__grid {
+	stroke: var(--hairline);
+	stroke-width: 1;
+}
+
+.share-chart__cursor {
+	stroke: var(--ink-soft);
+	stroke-width: 1;
+}
+
+.share-chart__tick,
+.share-chart__empty {
+	font-size: 10.5px;
+	fill: var(--ink-soft);
+	font-variant-numeric: tabular-nums;
+}
+
+.share-chart__empty {
+	font-size: 12px;
+}
+
+.share-chart__line {
+	fill: none;
+	stroke-width: 2;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+
+/* A ring in the card's colour keeps a dot apart from the lines it sits on */
+.share-chart__dot {
+	stroke: var(--background);
+	stroke-width: 1.5;
 }
 
 /* ~~~ Controls ~~~ */
@@ -912,15 +1091,9 @@ pre {
 }
 
 .place__where {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0 10px;
+	display: block;
 	font-size: 12.5px;
 	color: var(--ink-soft);
-}
-
-.place__where code {
-	white-space: nowrap;
 }
 
 .place__roadside {
@@ -942,8 +1115,60 @@ pre {
 }
 
 .ride-form__hint {
+	margin-bottom: 6px;
 	font-size: 12px;
 	color: var(--ink-soft);
+}
+
+/* Waiting for an answer (a request that collects offers): eight dots in a ring, each fainter than
+   the one before, turning a step at a time. Larger than the dot of a decided phase, so the wait
+   is seen; still when the viewer asked for less motion */
+.waiting-dots {
+	position: relative;
+	flex: none;
+	display: inline-block;
+	width: 22px;
+	height: 22px;
+}
+
+.waiting-dots::before {
+	content: "";
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 4px;
+	height: 4px;
+	margin: -2px 0 0 -2px;
+	border-radius: 50%;
+	color: var(--magenta);
+	box-shadow:
+		0 -8px 0 0 currentcolor,
+		5.7px -5.7px 0 0 color-mix(in srgb, currentcolor 86%, transparent),
+		8px 0 0 0 color-mix(in srgb, currentcolor 72%, transparent),
+		5.7px 5.7px 0 0 color-mix(in srgb, currentcolor 58%, transparent),
+		0 8px 0 0 color-mix(in srgb, currentcolor 44%, transparent),
+		-5.7px 5.7px 0 0 color-mix(in srgb, currentcolor 32%, transparent),
+		-8px 0 0 0 color-mix(in srgb, currentcolor 22%, transparent),
+		-5.7px -5.7px 0 0 color-mix(in srgb, currentcolor 14%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.waiting-dots::before {
+		animation: waiting-turn 0.9s steps(8) infinite;
+	}
+}
+
+@keyframes waiting-turn {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+/* The rider's own wait: the dots before the sentence that says who is asked */
+.waiting-note {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
 }
 
 .figures dt {
@@ -1196,7 +1421,7 @@ pre {
 .coordinator-task__phase {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: 10px;
 	font-size: 15px;
 	font-weight: 600;
 }
@@ -1214,10 +1439,6 @@ pre {
 	height: 10px;
 	border-radius: 50%;
 	background: #8a979c;
-}
-
-.phase-mark.is-open {
-	background: var(--magenta);
 }
 
 .phase-mark.is-ok {
@@ -1729,6 +1950,15 @@ pre {
 	grid-template-columns: minmax(0, 1fr) 400px;
 }
 
+/* Hidden: the bar alone, as high as it is */
+.inspector.is-collapsed .inspector__body {
+	display: none;
+}
+
+.inspector.is-collapsed .inspector__bar {
+	border-bottom: 0;
+}
+
 .trace-list {
 	overflow-y: auto;
 }
@@ -1842,10 +2072,9 @@ pre {
 	margin: 10px 0 5px;
 }
 
-/* ~~~ Rider prompts: no taxi available, not in a service zone, waiting for a taxi ~~~ */
+/* ~~~ Rider prompts: no taxi available, not in a service zone ~~~ */
 
-.prompt,
-.waiting {
+.prompt {
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
@@ -1856,13 +2085,7 @@ pre {
 	background: var(--danger-wash);
 }
 
-.waiting {
-	border-color: var(--hairline);
-	background: var(--panel-tint);
-}
-
-.prompt__title,
-.waiting__title {
+.prompt__title {
 	font-size: 15px;
 	font-weight: 600;
 	color: var(--ink);
@@ -1877,8 +2100,89 @@ pre {
 	gap: 8px;
 }
 
-.waiting .secondary-button {
-	align-self: flex-start;
+/* ~~~ Sign-in: before the demo, one card in the middle ~~~ */
+
+.sign-in {
+	display: grid;
+	place-items: center;
+	min-height: 100vh;
+	padding: 24px;
+	background: var(--panel-tint);
+}
+
+.sign-in__card {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	width: min(100%, 380px);
+	padding: 28px 28px 24px;
+	background: var(--background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-surface);
+	box-shadow: 0 10px 30px rgb(20 38 48 / 0.08);
+}
+
+.sign-in__card .wordmark {
+	margin: 0;
+}
+
+.sign-in__lead {
+	margin: -8px 0 4px;
+	font-size: 13px;
+	color: var(--ink-soft);
+}
+
+.sign-in__field {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--ink);
+}
+
+.sign-in__field input {
+	padding: 9px 11px;
+	font: inherit;
+	font-weight: 400;
+	font-size: 14.5px;
+	color: var(--foreground);
+	background: var(--background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-control);
+}
+
+.sign-in__field input:focus {
+	outline: 2px solid var(--magenta);
+	outline-offset: 1px;
+	border-color: transparent;
+}
+
+.sign-in__hint {
+	margin: 0;
+	font-size: 12.5px;
+	line-height: 1.45;
+	color: var(--ink-soft);
+}
+
+.sign-in__notice,
+.sign-in__refusal {
+	margin: 0;
+	padding: 9px 11px;
+	font-size: 13px;
+	border-radius: var(--radius-control);
+}
+
+.sign-in__notice {
+	color: var(--ink);
+	background: var(--coordinator-tint);
+	border: 1px solid var(--coordinator-line);
+}
+
+.sign-in__refusal {
+	color: var(--danger);
+	background: var(--danger-wash);
+	border: 1px solid var(--danger-line);
 }
 
 /* ~~~ Small screens ~~~ */

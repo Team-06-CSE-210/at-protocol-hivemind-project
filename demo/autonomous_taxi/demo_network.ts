@@ -18,6 +18,7 @@ import type { DemoConnection } from "./demo_connection.js";
 import type { Coverage, ProtocolStep } from "./demo_events.js";
 import { HomeArea } from "./simulation/home_area.js";
 import type { RoadRouter } from "./simulation/road_routes.js";
+import { covers } from "./simulation/scaled_fleet.js";
 import {
 	TaxiBehavior,
 	type TaxiConfig,
@@ -145,6 +146,24 @@ export interface DemoTaxi {
 	behavior: TaxiBehavior;
 }
 
+// The one zone of its operator's a taxi serves, as its colour on the map shows it (zone_colors.ts):
+// its own (homeZone), else the zone it starts in, else the operator's first; none for an operator
+// without zones
+export function ownZoneOf<F extends Pick<DemoFeed, "rkey" | "declaration">>(
+	vehicle: Pick<TaxiConfig, "homeZone" | "start">,
+	operatorFeeds: readonly F[],
+): F | undefined {
+	return (
+		(vehicle.homeZone === undefined
+			? undefined
+			: operatorFeeds.find(({ rkey }) => rkey === vehicle.homeZone)) ??
+		operatorFeeds.find(({ declaration }) =>
+			covers(declaration.coverage as Coverage, vehicle.start),
+		) ??
+		operatorFeeds[0]
+	);
+}
+
 export interface DemoNetwork {
 	coordinator: Did;
 	feeds: DemoFeed[];
@@ -160,6 +179,32 @@ export interface DemoNetwork {
 	setOperatorSuspended(operator: Did, suspended: boolean): Promise<void>;
 	// Stop the agents, then what the connection runs
 	stop(): Promise<void>;
+}
+
+// The rounds the fleet's free taxis may ask the route service for in one run, all together: the
+// fleet's maxRounds with a service that limits or bills its requests, none without cruising. A
+// service of one's own (RoadRouter.unmetered, ADR-023) has no requests to save, so every free
+// taxi gets a round whenever it needs one
+export function cruiseRoundsOf(
+	fleet: Pick<TaxiFleetConfig, "cruise">,
+	router: Pick<RoadRouter, "unmetered"> | undefined,
+): number {
+	if (fleet.cruise === undefined) {
+		return 0;
+	}
+	return router?.unmetered === true
+		? Number.POSITIVE_INFINITY
+		: fleet.cruise.maxRounds;
+}
+
+// Whether the free taxis park while several people share the demo (run_demo.ts, People). With a
+// route service that limits or bills its requests they do, as before; with one of the
+// deployment's own (RoadRouter.unmetered, ADR-023) they keep driving their rounds, as a round
+// costs one request that no one counts
+export function parksWhenShared(
+	router: Pick<RoadRouter, "unmetered"> | undefined,
+): boolean {
+	return router?.unmetered !== true;
 }
 
 // Onboard everyone on the connection. names receives each account's display name. The taxis
@@ -223,7 +268,7 @@ export async function startDemoNetwork(
 	const taxis: DemoTaxi[] = [];
 	const agents: HivemindAgent[] = [];
 	// The rounds the free taxis may still ask the route service for, all together
-	const cruiseBudget = { roundsLeft: fleet.cruise?.maxRounds ?? 0 };
+	const cruiseBudget = { roundsLeft: cruiseRoundsOf(fleet, router) };
 	// Every agent is stopped even if one fails; the first failure is passed on afterwards
 	const stopAgents = async () => {
 		for (const { behavior } of taxis) {
@@ -246,7 +291,8 @@ export async function startDemoNetwork(
 			const operatorFeeds = operatorConfig.feeds.map(
 				(rkey) => feedByRkey.get(rkey) as DemoFeed,
 			);
-			// Where the operator's taxis cruise while free: its zones, or a taxi's own (homeZone)
+			// Where the operator's taxis cruise while free: a taxi's own zone (homeZone), else the
+			// operator's zones
 			const home =
 				operatorFeeds.length === 0
 					? undefined
@@ -276,8 +322,22 @@ export async function startDemoNetwork(
 				status: operator.status,
 				feeds: operatorFeeds.map(({ uri }) => uri),
 			});
-			// The operator's taxis, SETUP_CONCURRENCY at a time; each is ready once it follows its feeds
-			const setUpTaxi = async (vehicle: TaxiConfig) => {
+			// The operator's taxis, SETUP_CONCURRENCY at a time; each is ready once it follows its feeds.
+			// A taxi serves one zone of its operator's, the one its colour shows on the map
+			// (zone_colors.ts), and charges that zone's fares (taxi_fleet.json pricingByZone): its own
+			// (homeZone), else the zone it starts in, else the operator's first. Its agent profile
+			// lists only that zone's feed, so it is asked for that zone's rides alone
+			const setUpTaxi = async (configured: TaxiConfig) => {
+				const own = ownZoneOf(configured, operatorFeeds);
+				const vehicle: TaxiConfig =
+					own === undefined
+						? configured
+						: {
+								...configured,
+								homeZone: own.rkey,
+								pricing: fleet.pricingByZone?.[own.rkey] ?? configured.pricing,
+							};
+				const servedFeeds = own === undefined ? operatorFeeds : [own];
 				const taxi = await connection.participant(
 					`${ACCOUNT_PREFIX}${vehicle.id}`,
 				);
@@ -308,18 +368,18 @@ export async function startDemoNetwork(
 							operator: operator.did,
 							taskTypes: [
 								...new Set(
-									operatorFeeds.flatMap(
+									servedFeeds.flatMap(
 										({ declaration }) => declaration.taskTypes,
 									),
 								),
 							],
-							feeds: operatorFeeds.map(({ uri }) => uri),
+							feeds: servedFeeds.map(({ uri }) => uri),
 						},
 						behavior,
 						trustedCoordinators: [coordinator],
 						onError: hooks.onError,
-						// The status for the coordinator's pre-filter (ADR-017), less often the
-						// faster the simulation runs
+						// The status for the coordinator's pre-filter (ADR-017), every so many
+						// simulated seconds at any speed
 						statusIntervalMs: () =>
 							scaledIntervalMs(
 								fleet.statusIntervalMs ?? DEFAULT_STATUS_INTERVAL_MS,
@@ -338,7 +398,7 @@ export async function startDemoNetwork(
 					summary: `enrolled ${vehicle.displayName} as its agent`,
 				});
 				// A private feed's owner lets the taxi read it, before the taxi follows it
-				for (const feed of operatorFeeds) {
+				for (const feed of servedFeeds) {
 					if (feed.declaration.access === "private") {
 						await owners.get(feed.owner)?.setFeedMember({
 							feed: feed.uri,

@@ -13,6 +13,8 @@ export async function postCommand(
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(command),
+			// The session's cookie, also to a runner on another origin (session.ts)
+			credentials: "include",
 		});
 		if (response.ok) {
 			return undefined;

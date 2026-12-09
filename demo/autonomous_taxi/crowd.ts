@@ -15,10 +15,10 @@ import type {
 	GeoPoint,
 	TaxiStatus,
 } from "./demo_events.js";
-import { RoadCells } from "./simulation/road_cells.js";
 import {
 	drawZone,
-	rideIn,
+	type KnownRoads,
+	rideFrom,
 	seededRandom,
 	type WeightedZone,
 } from "./simulation/scaled_fleet.js";
@@ -27,12 +27,16 @@ import {
 // zone, waiting for it to end, pausing, and asking again. They make the demo as busy as a city;
 // the page shows how many there are and how their rides end, the riders who wait at their pickup
 // (onWaiting, until their taxi has them on board or the ride ends), and the protocol log of the
-// page's rider alone (run_demo.ts). A ride no taxi took even at the widest search is kept, as a
-// request with widestSearch, by about half of them; the others give up and pause.
-// A ride's zone is drawn by the riders' shares (config/spawn_zones.json), its pickup is a uniform
-// random point of that zone and its drop-off lies 1 to 6 km away in it. With a route service both
-// lie within roadReachMeters of a road the demo knows (the taxis' starts and routes, noteRoads),
-// or the ride is drawn again; without one, the taxis drive straight lines and any point will do.
+// page's rider alone (run_demo.ts). A ride no taxi took even at the widest search is requested
+// once more by about half of them, after a short pause, with a search that widens from the
+// nearest taxis again; the others give up and pause.
+// A ride starts in a zone drawn by the riders' shares (config/spawn_zones.json) and ends 1 to 15 km
+// away, anywhere a zone that covers the pickup covers too (scaled_fleet.ts, rideFrom). With a
+// route service both ends are places on the roads the demo knows (the taxis' starts and routes,
+// config.roads), so no ride starts in the sea or off the map's roads; until the taxis have driven
+// in a zone, its rides wait. Without one, the taxis drive straight lines and any point will do.
+// The crowd can stop asking (stopAsking: each rider follows the ride it has to its end, then
+// rests) and start again (start).
 // Used by: run_demo.ts (--crowd), scripts/load/load_driver.ts
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -44,7 +48,7 @@ const RIDE_REQUEST_TYPE = "com.hivemind-network.mobility.ride#request";
 const ACCOUNT_PREFIX = "demo-crowd-";
 // Accounts set up at once
 const SETUP_CONCURRENCY = 8;
-// Share of riders who keep a request no taxi took even at the widest search
+// Share of riders who request once more a ride no taxi took even at the widest search
 const KEEP_SHARE = 0.5;
 // The crowd's tasks remembered, the newest
 const MAX_TASKS = 10_000;
@@ -60,9 +64,10 @@ export interface CrowdConfig {
 	pauseMs: number;
 	// The zones rides lie in, with their shares of the rides
 	zones: readonly WeightedZone[];
-	// With a route service: how far from a known road (noteRoads) a ride's ends may lie; none: any
-	// point (straight lines, or the load test's stand-in roads)
-	roadReachMeters?: number;
+	// With a route service: the places on the roads the demo knows (road_cells.ts), which a ride's
+	// ends are drawn from; else any point will do (straight lines, or the load test's stand-in
+	// roads)
+	roads?: KnownRoads;
 	// Seed of the riders' random choices
 	seed?: number;
 }
@@ -86,7 +91,6 @@ export class Crowd {
 	private readonly clients: HivemindRequester[] = [];
 	// The riders' accounts
 	private readonly riders = new Set<string>();
-	private readonly roads = new RoadCells();
 	private readonly tasks = new Set<string>();
 	// The riders who wait at their pickups, by task
 	private readonly waiting = new Map<string, CrowdRider>();
@@ -100,8 +104,15 @@ export class Crowd {
 		otherEnds: 0,
 	};
 	private running = false;
-	private loops: Promise<void>[] = [];
-	private readonly sleeping = new Set<() => void>();
+	// Once stop() was called: a ride just requested is not followed either
+	private stopped = false;
+	private readonly loops = new Set<Promise<void>>();
+	// The riders whose loop runs: none of them starts a second one
+	private readonly active = new Set<HivemindRequester>();
+	// Who rests between rides, and who follows a ride: woken by stopAsking() and stop(), and by
+	// stop() alone
+	private readonly resting = new Set<() => void>();
+	private readonly following = new Set<() => void>();
 
 	constructor(
 		private readonly config: CrowdConfig,
@@ -129,11 +140,6 @@ export class Crowd {
 		) {
 			this.remember(entry.taskId);
 		}
-	}
-
-	// Places on roads: the taxis' starts and their courses along the roads
-	noteRoads(points: readonly GeoPoint[]): void {
-		this.roads.note(points);
 	}
 
 	// What a taxi does now, as the runner reads it from the protocol log: once a rider's taxi has
@@ -180,50 +186,87 @@ export class Crowd {
 		this.hooks.onStats?.({ ...this.stats });
 	}
 
-	// Every rider starts after a first pause, spread over one pause
+	// Whether the riders ask for rides (start), or have stopped asking (stopAsking, stop)
+	get asking(): boolean {
+		return this.running;
+	}
+
+	// Every rider starts after a first pause, spread over one pause; after stopAsking, again those
+	// whose last ride has ended (the others go on once it does)
 	start(): void {
 		if (this.running) {
 			return;
 		}
 		this.running = true;
-		this.loops = this.clients.map((client) =>
-			this.ride(client).catch((error) => this.hooks.onError(error)),
-		);
+		for (const client of this.clients) {
+			if (!this.active.has(client)) {
+				this.launch(client);
+			}
+		}
+	}
+
+	// No more requests: a rider with a ride under way follows it to its end, the others stop
+	// resting at once; start() lets them ask again
+	stopAsking(): void {
+		this.running = false;
+		for (const wake of this.resting) {
+			wake();
+		}
 	}
 
 	// No more rides; waits for the riders to stop (a ride under way is left to its task)
 	async stop(): Promise<void> {
 		this.running = false;
-		for (const wake of this.sleeping) {
+		this.stopped = true;
+		for (const wake of [...this.resting, ...this.following]) {
 			wake();
 		}
-		await Promise.allSettled(this.loops);
+		await Promise.allSettled([...this.loops]);
+	}
+
+	private launch(client: HivemindRequester): void {
+		const loop = this.loop(client);
+		this.loops.add(loop);
+		loop.finally(() => this.loops.delete(loop));
+	}
+
+	// One rider's loop, marked active while it runs
+	private async loop(client: HivemindRequester): Promise<void> {
+		this.active.add(client);
+		try {
+			await this.ride(client);
+		} catch (error) {
+			this.hooks.onError(error);
+		} finally {
+			this.active.delete(client);
+			// Asked to start again while this rider still followed its ride
+			if (this.running) {
+				this.launch(client);
+			}
+		}
 	}
 
 	// One rider: pause, ask, follow the ride to its end, again
 	private async ride(client: HivemindRequester): Promise<void> {
 		await this.pause(this.random() * this.config.pauseMs);
 		let keep: { pickup: GeoPoint; dropoff: GeoPoint } | undefined;
-		const { roadReachMeters } = this.config;
-		const nearRoad =
-			roadReachMeters === undefined
-				? undefined
-				: (point: GeoPoint) => this.roads.near(point, roadReachMeters);
+		const { roads } = this.config;
 		while (this.running) {
 			const zone = drawZone(this.config.zones, this.random);
-			const ride = keep ?? rideIn(zone.coverage, this.random, nearRoad);
-			// No ride near a known road yet (the taxis have not driven there): try again later
+			const ride =
+				keep ?? rideFrom(zone, this.config.zones, this.random, roads);
+			// No ride on known roads yet (the taxis have not driven there): try again later
 			if (ride === undefined) {
 				await this.pause(this.config.pauseMs / 4);
 				continue;
 			}
 			let state: TaskState | undefined;
 			try {
-				state = await this.request(client, ride, keep !== undefined);
+				state = await this.request(client, ride);
 			} catch (error) {
 				this.hooks.onError(error);
 			}
-			// The widest search found no taxi: keep the request, as widely, or give up
+			// The widest search found no taxi: request the ride once more, or give up
 			const exhausted =
 				state?.phase === "noOffers" &&
 				state.search !== undefined &&
@@ -241,7 +284,6 @@ export class Crowd {
 	private async request(
 		client: HivemindRequester,
 		{ pickup, dropoff }: { pickup: GeoPoint; dropoff: GeoPoint },
-		widestSearch: boolean,
 	): Promise<TaskState | undefined> {
 		const writtenAt = Date.now();
 		const payload = hivemind.mobility.ride.request.parse({
@@ -252,7 +294,7 @@ export class Crowd {
 		});
 		const task: TaskHandle = await client.request(
 			l.asUnknown$TypedObject({ ...payload, $type: RIDE_REQUEST_TYPE }),
-			{ selectionMode: "auto", ...(widestSearch ? { widestSearch } : {}) },
+			{ selectionMode: "auto" },
 		);
 		this.remember(task.taskId);
 		this.stats.requests++;
@@ -267,7 +309,7 @@ export class Crowd {
 				// The end phase, or undefined once the rider stops or the task cannot be followed
 				const finish = (state: TaskState | undefined) => {
 					stopState();
-					this.sleeping.delete(stopWaiting);
+					this.following.delete(stopWaiting);
 					resolve(state);
 				};
 				const stopWaiting = () => finish(undefined);
@@ -300,11 +342,11 @@ export class Crowd {
 						finish(state);
 					}
 				});
-				if (!this.running) {
+				if (this.stopped) {
 					stopWaiting();
 					return;
 				}
-				this.sleeping.add(stopWaiting);
+				this.following.add(stopWaiting);
 				task.ready.catch(stopWaiting);
 			});
 		} finally {
@@ -330,18 +372,18 @@ export class Crowd {
 		}
 	}
 
-	// A pause at the simulation's speed, ended early by stop()
+	// A pause at the simulation's speed, ended early by stopAsking() and stop()
 	private pause(intervalMs: number): Promise<void> {
 		return new Promise((resolve) => {
 			const wake = () => {
 				clearTimeout(timer);
-				this.sleeping.delete(wake);
+				this.resting.delete(wake);
 				resolve();
 			};
 			const timer = setTimeout(wake, this.scaled(intervalMs));
 			timer.unref?.();
-			this.sleeping.add(wake);
-			if (!this.running && this.loops.length > 0) {
+			this.resting.add(wake);
+			if (!this.running) {
 				wake();
 			}
 		});

@@ -27,9 +27,9 @@
           },
           "failureReason": {
             "type": "string",
-            "knownValues": ["agentReported", "agentDidNotStart", "offersNotRankable"],
+            "knownValues": ["agentReported", "agentDidNotStart", "agentAbandoned", "offersNotRankable"],
             "maxLength": 64,
-            "description": "Why the task failed; set with phase failed only. agentReported: the assigned agent wrote progress with status failed. agentDidNotStart: the assigned agent wrote no progress within the coordinator's start window (ADR-010). offersNotRankable: the accepted offers could not be ranked. Only agentReported has an agent report for readers to wait for."
+            "description": "Why the task failed; set with phase failed only. agentReported: the assigned agent wrote progress with status failed. agentDidNotStart: the assigned agent wrote no progress within the coordinator's start window (ADR-010). agentAbandoned: the assigned agent had started, then reported itself available again and wrote no further progress within the coordinator's abandon window (ADR-024). offersNotRankable: the accepted offers could not be ranked. Only agentReported has an agent report for readers to wait for."
           },
           "respondBy": { "type": "string", "format": "datetime" },
           "search": { "type": "ref", "ref": "#search" },

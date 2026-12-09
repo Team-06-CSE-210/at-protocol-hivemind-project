@@ -36,6 +36,7 @@ import type {
 	AtUri,
 	Did,
 } from "../../core/protocol/interfaces/internal/types.js";
+import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
 import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
 import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
 import type { DemoConfig } from "./config/demo_config.js";
@@ -56,9 +57,15 @@ const MEMORY_COORDINATOR: Did = "did:plc:demo-coordinator";
 export const DEMO_PASSWORD_VARIABLE = "HIVEMIND_DEMO_PASSWORD";
 // An invite code for a PDS that requires one, if PDS_ADMIN_PASSWORD is not at hand
 export const DEMO_INVITE_CODE_VARIABLE = "HIVEMIND_DEMO_INVITE_CODE";
-// Uses of an invite code the runner makes with PDS_ADMIN_PASSWORD: the demo's accounts at its
-// default size, and a few more
-const INVITE_CODE_USES = 20;
+// Uses of an invite code the runner makes with PDS_ADMIN_PASSWORD: the next accounts it creates,
+// the demo's own at its default size and those of the people who sign in
+const INVITE_CODE_USES = 50;
+// Waits before deleting an account again, after the PDS could not be reached or answered with a
+// server error: three tries within about four seconds, so a stopping runner still gets them all
+// done (deploy/docker-compose.yml, stop_grace_period)
+const DELETE_RETRY_DELAYS_MS = [1_000, 3_000];
+// The coordinator's procedure for its network timings (ADR-020)
+const SET_TIMING_SCALE = "com.hivemind-network.coordinator.setTimingScale";
 
 // The local PDS of start_local.ts serves handles under .test
 const LOCAL_HANDLE_DOMAIN = "test";
@@ -91,6 +98,9 @@ export interface DemoConnection {
 	// Log a demo account in, e.g. "demo-rider", and give it its own gateway; on a PDS an account
 	// that does not exist yet is created first
 	participant(name: string): Promise<Participant>;
+	// Delete a demo account no one needs any more (a person's rider once their session ends). On a
+	// PDS only with PDS_ADMIN_PASSWORD; without it the account stays. Whether it was deleted
+	removeParticipant(did: Did): Promise<boolean>;
 	// Checks the taxis' assignments against the coordinator's attestation key
 	verifier: AttestationVerifier;
 	// Whether a protocol observer runs, so that onProtocolLog sees every step; on a PDS only with
@@ -102,6 +112,10 @@ export interface DemoConnection {
 	// The coordinator's assignment rounds (ADR-012): its tasks.assignmentIntervalMs; 0 without
 	// rounds. In memory the demo's own, on a PDS the deployment config's
 	assignmentIntervalMs: number;
+	// Stretch the coordinator's network timings to percent of the configured ones (ADR-020), as
+	// its own account; resolves with the interval of the rounds from now on. On a PDS only with
+	// the coordinator's password
+	setTimingScale?(percent: number): Promise<number>;
 	// Wait until the coordinator has indexed a declared feed, as far as this side can see it;
 	// rejects with a DemoSetupError once that takes longer than the observer tries a space
 	whenFeedIndexed(feed: AtUri): Promise<void>;
@@ -167,6 +181,8 @@ export async function connectInMemory(
 			const did = `did:plc:${name}` as Did;
 			return { did, gateway: new LocalSimGateway(network, did) };
 		},
+		// Nothing to delete: an account here is only its DID
+		removeParticipant: async () => true,
 		verifier: new DidAttestationVerifier({
 			resolveDidDocument: async (did) =>
 				did === coordinator.did ? document : null,
@@ -174,6 +190,12 @@ export async function connectInMemory(
 		observing: true,
 		retryMs: config.accessRetryMs,
 		assignmentIntervalMs: config.assignmentIntervalMs,
+		setTimingScale: async (percent) =>
+			(
+				await coordinator.running.api.setTimingScale(coordinator.did, {
+					percent,
+				})
+			).assignmentIntervalMs,
 		// Firehose deliveries arrive on a later turn of the event loop; then the observer follows
 		// the feed space, so a ride started right away is observed from its first dispatch
 		whenFeedIndexed: async (feed) => {
@@ -314,19 +336,22 @@ export async function connectToPds(
 	// 3. The protocol log, if the coordinator's password is at hand: a gateway of its own without
 	//    a revision store, so it reads every space from the start (as main.js --log does)
 	let observer: ProtocolObserver | undefined;
+	// The coordinator's own account, which also sets its timings (ADR-020)
+	let asCoordinator: PdsGateway | undefined;
 	const coordinatorPassword =
 		environment[target.configs.environment.accountPasswordVariable];
 	if (coordinatorPassword !== undefined && coordinatorPassword !== "") {
 		const agent = await logInCoordinator(identity, coordinatorPassword);
+		asCoordinator = new PdsGateway({
+			agent,
+			didResolver,
+			firehoseService: firehoses,
+			...spaceAccess,
+			onError: hooks.onError,
+		});
 		observer = new ProtocolObserver(
 			{
-				gateway: new PdsGateway({
-					agent,
-					didResolver,
-					firehoseService: firehoses,
-					...spaceAccess,
-					onError: hooks.onError,
-				}),
+				gateway: asCoordinator,
 				coordinator,
 				clock: systemClock,
 				onEntry: hooks.onProtocolLog,
@@ -348,16 +373,23 @@ export async function connectToPds(
 
 	// 4. Accounts: logged in, or created with an invite code if the PDS wants one. A code made
 	//    here has INVITE_CODE_USES uses; a large demo (--taxis, --crowd) gets the next once they
-	//    are spent. Counted before the call, so accounts set up at once share a code correctly
+	//    are spent. Counted before the call, so accounts set up at once share a code correctly. A
+	//    code that could not be made is not kept: the next account asks for one again
 	let invite:
 		| { code: Promise<string | undefined>; usesLeft: number }
 		| undefined;
 	const inviteCode = () => {
 		if (invite === undefined || invite.usesLeft === 0) {
-			invite = {
+			const asked = {
 				code: inviteCodeFor(accountsPdsUrl, environment),
 				usesLeft: INVITE_CODE_USES,
 			};
+			asked.code.catch(() => {
+				if (invite === asked) {
+					invite = undefined;
+				}
+			});
+			invite = asked;
 		}
 		invite.usesLeft--;
 		return invite.code;
@@ -396,9 +428,54 @@ export async function connectToPds(
 		};
 	};
 
+	// An account deleted by the PDS admin (com.atproto.admin.deleteAccount), tried again after
+	// DELETE_RETRY_DELAYS_MS while the PDS cannot be reached or answers with a server error; a
+	// refusal (4xx) is final
+	const adminPassword = environment[DEFAULT_PDS_CONFIG.adminPasswordVariable];
+	const removeParticipant = async (did: Did): Promise<boolean> => {
+		if (adminPassword === undefined || adminPassword === "") {
+			return false;
+		}
+		const credentials = Buffer.from(`admin:${adminPassword}`).toString(
+			"base64",
+		);
+		let failure: unknown;
+		for (const delayMs of [0, ...DELETE_RETRY_DELAYS_MS]) {
+			await new Promise((resolve) => setTimeout(resolve, delayMs));
+			let response: Response;
+			try {
+				response = await fetch(
+					`${accountsPdsUrl}/xrpc/com.atproto.admin.deleteAccount`,
+					{
+						method: "POST",
+						headers: {
+							authorization: `Basic ${credentials}`,
+							"content-type": "application/json",
+						},
+						body: JSON.stringify({ did }),
+					},
+				);
+			} catch (error) {
+				failure = error;
+				continue;
+			}
+			if (response.ok) {
+				return true;
+			}
+			failure = new Error(
+				`Deleting ${did} failed: ${response.status} ${await response.text()}`,
+			);
+			if (response.status < 500) {
+				break;
+			}
+		}
+		throw failure;
+	};
+
 	return {
 		coordinator,
 		participant,
+		removeParticipant,
 		verifier: new DidAttestationVerifier({
 			resolveDidDocument: (did, forceRefresh) =>
 				didResolver.did.resolve(did, forceRefresh),
@@ -406,6 +483,23 @@ export async function connectToPds(
 		observing: observer !== undefined,
 		retryMs: config.networkRetryMs,
 		assignmentIntervalMs: target.configs.tasks.assignmentIntervalMs,
+		...(asCoordinator === undefined
+			? {}
+			: {
+					setTimingScale: async (percent: number) => {
+						const output = (await (asCoordinator as PdsGateway).callProcedure(
+							coordinatorServiceId(coordinator),
+							SET_TIMING_SCALE,
+							{ percent },
+						)) as { assignmentIntervalMs?: unknown };
+						if (typeof output?.assignmentIntervalMs !== "number") {
+							throw new Error(
+								`${SET_TIMING_SCALE} answered without an interval`,
+							);
+						}
+						return output.assignmentIntervalMs;
+					},
+				}),
 		// Only the observer can see the feed space; without it the taxis try their feeds again.
 		// The observer follows a feed once it sees the declaration on the firehose, which it might
 		// miss, so the wait is bounded like the observer's own tries at a space
@@ -511,27 +605,25 @@ function isUnknownAccount(error: unknown): boolean {
 	);
 }
 
-// The invite code for new demo accounts: from the environment, or a fresh one from the PDS admin
-// if the PDS requires invites and its admin password is at hand. All new accounts share it, so a
-// code from the environment must allow one use per new account (six for the scenario's zone
-// owner, operator, three taxis and rider).
+// The invite code for new demo accounts: a fresh one from the PDS admin if the PDS requires invites
+// and its admin password is at hand, else the one in the environment. Every person who signs in
+// gets an account of their own, so a code from the environment runs out; one the runner makes is
+// followed by the next once its uses are spent. A code from the environment must allow one use
+// per new account (twenty-four for the scenario's zone owners, operators, vehicles and rider).
 async function inviteCodeFor(
 	pdsUrl: string,
 	environment: Readonly<Record<string, string | undefined>>,
 ): Promise<string | undefined> {
 	const given = environment[DEMO_INVITE_CODE_VARIABLE];
-	if (given !== undefined && given !== "") {
+	const adminPassword = environment[DEFAULT_PDS_CONFIG.adminPasswordVariable];
+	const canMake = adminPassword !== undefined && adminPassword !== "";
+	if (!canMake && given !== undefined && given !== "") {
 		return given;
 	}
 	const { data } = await new AtpAgent({
 		service: pdsUrl,
 	}).com.atproto.server.describeServer();
-	const adminPassword = environment[DEFAULT_PDS_CONFIG.adminPasswordVariable];
-	if (
-		!data.inviteCodeRequired ||
-		adminPassword === undefined ||
-		adminPassword === ""
-	) {
+	if (!data.inviteCodeRequired || !canMake) {
 		return undefined;
 	}
 	// One code for the next INVITE_CODE_USES demo accounts

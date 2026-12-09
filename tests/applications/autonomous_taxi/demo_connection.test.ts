@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { LOCAL_COORDINATOR_CONFIGS } from "../../../core/coordinator/main.js";
 import { DEFAULT_DEMO_CONFIG } from "../../../demo/autonomous_taxi/config/demo_config.js";
 import {
+	connectInMemory,
 	connectToPds,
 	DemoSetupError,
 	pdsTargetOf,
@@ -127,6 +128,28 @@ test("on a PDS the demo's speed changes follow the deployment's round interval",
 	try {
 		assert.equal(connection.assignmentIntervalMs, 15_000);
 		assert.notEqual(DEFAULT_DEMO_CONFIG.assignmentIntervalMs, 15_000);
+		// Without the coordinator's password its timings cannot follow the speed (ADR-020)
+		assert.equal(connection.setTimingScale, undefined);
+	} finally {
+		await connection.stop();
+	}
+});
+
+test("in memory the coordinator's timings follow the speed (ADR-020)", async () => {
+	const connection = await connectInMemory(DEFAULT_DEMO_CONFIG, {
+		onProtocolLog: () => {},
+		onError: (error) => assert.fail(String(error)),
+	});
+	try {
+		assert.ok(connection.setTimingScale !== undefined);
+		assert.equal(
+			await connection.setTimingScale(1_000),
+			DEFAULT_DEMO_CONFIG.assignmentIntervalMs * 10,
+		);
+		assert.equal(
+			await connection.setTimingScale(100),
+			DEFAULT_DEMO_CONFIG.assignmentIntervalMs,
+		);
 	} finally {
 		await connection.stop();
 	}

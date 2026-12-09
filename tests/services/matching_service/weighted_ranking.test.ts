@@ -10,14 +10,22 @@ import {
 	WeightedRanking,
 } from "../../../services/matching_service/weighted_ranking.js";
 
-// WeightedRanking as the coordinator calls it: scores from 0 to 1000, best first, for the ride
-// criteria and for edge cases (equal values, ties, rounding, invalid input). How the task runner
-// uses the real matcher is in tests/coordinator/runtime/task_runner.test.ts.
+// WeightedRanking as the coordinator calls it: scores from 0 to 1000, best first, each value in
+// proportion to the best one (ADR-021), for the ride criteria and for edge cases (equal values,
+// ties, rounding, zeros, baselines, invalid input). How the task runner uses the real matcher is
+// in tests/coordinator/runtime/task_runner.test.ts.
 
 const rideCriteria: ScoringCriterion[] = [
 	{ feature: "pickupEtaSeconds", weightPercent: 50, better: "lower" },
 	{ feature: "price", weightPercent: 40, better: "lower" },
 	{ feature: "tripDurationSeconds", weightPercent: 10, better: "lower" },
+];
+
+// The same with the ride's baseline for the pickup time (taxi_ride.ts): 20 minutes
+const rideCriteriaWithBaseline: ScoringCriterion[] = [
+	{ ...rideCriteria[0], baseline: 1_200 },
+	rideCriteria[1],
+	rideCriteria[2],
 ];
 
 function candidate(
@@ -37,18 +45,122 @@ function candidate(
 }
 
 describe("rankCandidates", () => {
-	it("normalizes ride features, applies weights, and keeps arrival order for ties", () => {
+	it("scores ride features against the best offer, applies weights, and keeps arrival order for ties", () => {
 		const result = rankCandidates(rideCriteria, [
 			candidate("offer-b", 240, 1_000, 600),
 			candidate("offer-a", 120, 2_000, 900),
 			candidate("offer-c", 180, 1_200, 600),
 		]);
 
+		// offer-a: 500 × 120/120 + 400 × 1000/2000 + 100 × 600/900 = 766.7
+		// offer-c: 500 × 120/180 + 400 × 1000/1200 + 100 × 600/600 = 766.7
+		// offer-b: 500 × 120/240 + 400 × 1000/1000 + 100 × 600/600 = 750
 		assert.deepEqual(result, [
-			{ optionId: "offer-c", score: 670 },
-			{ optionId: "offer-b", score: 500 },
-			{ optionId: "offer-a", score: 500 },
+			{ optionId: "offer-a", score: 767 },
+			{ optionId: "offer-c", score: 767 },
+			{ optionId: "offer-b", score: 750 },
 		]);
+	});
+
+	it("counts a value in proportion to the best one, not to the spread of the batch", () => {
+		// Twice, three times, four times the lowest price: a half, a third, a quarter of the weight
+		assert.deepEqual(
+			rankCandidates(
+				[{ feature: "price", weightPercent: 100, better: "lower" }],
+				[1, 2, 3, 4].map((price) => candidate(String(price), 0, price, 0)),
+			),
+			[
+				{ optionId: "1", score: 1000 },
+				{ optionId: "2", score: 500 },
+				{ optionId: "3", score: 333 },
+				{ optionId: "4", score: 250 },
+			],
+		);
+	});
+
+	it("does not let a fare a few cents lower outweigh many minutes of waiting", () => {
+		// Min-max scaling gave the far taxi all of the price's and the trip's weight for 47 cents
+		// and 93 s, and ranked it first; in proportion, both are a few points
+		const [first, second] = rankCandidates(rideCriteriaWithBaseline, [
+			candidate("far-and-47-cents-cheaper", 1_739, 2_164, 937),
+			candidate("near", 191, 2_211, 1_030),
+		]);
+		assert.deepEqual(first, { optionId: "near", score: 982 });
+		assert.deepEqual(second, {
+			optionId: "far-and-47-cents-cheaper",
+			score: 737,
+		});
+	});
+
+	it("leaves every score as it is when a worse candidate joins", () => {
+		const two = [
+			candidate("near", 200, 2_000, 600),
+			candidate("mid", 500, 1_900, 600),
+		];
+		const withOutlier = [...two, candidate("outlier", 9_000, 5_000, 600)];
+		assert.deepEqual(rankCandidates(rideCriteriaWithBaseline, two), [
+			{ optionId: "near", score: 980 },
+			{ optionId: "mid", score: 912 },
+		]);
+		assert.deepEqual(rankCandidates(rideCriteriaWithBaseline, withOutlier), [
+			{ optionId: "near", score: 980 },
+			{ optionId: "mid", score: 912 },
+			{ optionId: "outlier", score: 321 },
+		]);
+	});
+
+	it("compares values on top of a criterion's baseline", () => {
+		const twoAndSixMinutes = [
+			candidate("two", 120, 0, 0),
+			candidate("six", 360, 0, 0),
+		];
+		// By plain ratio, 6 min is a third as good as 2 min
+		assert.deepEqual(
+			rankCandidates(
+				[{ feature: "pickupEtaSeconds", weightPercent: 100, better: "lower" }],
+				twoAndSixMinutes,
+			),
+			[
+				{ optionId: "two", score: 1000 },
+				{ optionId: "six", score: 333 },
+			],
+		);
+		// On top of 20 min: 22 min against 26 min, 1320 / 1560
+		assert.deepEqual(
+			rankCandidates(
+				[
+					{
+						feature: "pickupEtaSeconds",
+						weightPercent: 100,
+						better: "lower",
+						baseline: 1_200,
+					},
+				],
+				twoAndSixMinutes,
+			),
+			[
+				{ optionId: "two", score: 1000 },
+				{ optionId: "six", score: 846 },
+			],
+		);
+	});
+
+	it("gives a best value of 0 the full weight, and without a baseline no other value any", () => {
+		assert.deepEqual(
+			rankCandidates(
+				[{ feature: "price", weightPercent: 100, better: "lower" }],
+				[
+					candidate("free", 0, 0, 0),
+					candidate("paid", 0, 500, 0),
+					candidate("also-free", 0, 0, 0),
+				],
+			),
+			[
+				{ optionId: "free", score: 1000 },
+				{ optionId: "also-free", score: 1000 },
+				{ optionId: "paid", score: 0 },
+			],
+		);
 	});
 
 	it("supports higher-is-better criteria", () => {
@@ -66,27 +178,30 @@ describe("rankCandidates", () => {
 			],
 		);
 
+		// 80 / 95 of the best
 		assert.deepEqual(result, [
 			{ optionId: "premium", score: 1000 },
-			{ optionId: "standard", score: 0 },
+			{ optionId: "standard", score: 842 },
 		]);
 	});
 
 	for (const better of ["lower", "higher"] as const) {
-		it(`gives equal values full goodness when ${better} is better`, () => {
-			const result = rankCandidates(
-				[{ feature: "price", weightPercent: 100, better }],
-				[
-					{ optionId: "first", values: [{ feature: "price", value: 1_500 }] },
-					{ optionId: "second", values: [{ feature: "price", value: 1_500 }] },
-				],
-			);
+		for (const value of [1_500, 0]) {
+			it(`gives equal values of ${value} full goodness when ${better} is better`, () => {
+				const result = rankCandidates(
+					[{ feature: "price", weightPercent: 100, better }],
+					[
+						{ optionId: "first", values: [{ feature: "price", value }] },
+						{ optionId: "second", values: [{ feature: "price", value }] },
+					],
+				);
 
-			assert.deepEqual(result, [
-				{ optionId: "first", score: 1000 },
-				{ optionId: "second", score: 1000 },
-			]);
-		});
+				assert.deepEqual(result, [
+					{ optionId: "first", score: 1000 },
+					{ optionId: "second", score: 1000 },
+				]);
+			});
+		}
 	}
 
 	it("combines lower- and higher-is-better features in the same ranking", () => {
@@ -119,10 +234,12 @@ describe("rankCandidates", () => {
 				},
 			],
 		);
+		// cheap: 400 × 100/100 + 600 × 80/100; middle: 400 × 100/150 + 600 × 90/100;
+		// reliable: 400 × 100/200 + 600 × 100/100
 		assert.deepEqual(result, [
-			{ optionId: "reliable", score: 600 },
-			{ optionId: "middle", score: 500 },
-			{ optionId: "cheap", score: 400 },
+			{ optionId: "cheap", score: 880 },
+			{ optionId: "middle", score: 807 },
+			{ optionId: "reliable", score: 800 },
 		]);
 	});
 
@@ -132,9 +249,10 @@ describe("rankCandidates", () => {
 				candidate("expensive", 120, 2_000, 600),
 				candidate("cheap", 120, 1_000, 900),
 			]),
+			// cheap: 500 + 400 + 100 × 600/900; expensive: 500 + 400 × 1000/2000 + 100
 			[
-				{ optionId: "cheap", score: 900 },
-				{ optionId: "expensive", score: 600 },
+				{ optionId: "cheap", score: 967 },
+				{ optionId: "expensive", score: 800 },
 			],
 		);
 	});
@@ -143,17 +261,18 @@ describe("rankCandidates", () => {
 		const result = rankCandidates(
 			[{ feature: "price", weightPercent: 100, better: "lower" }],
 			[
-				candidate("z-first", 0, 4_999, 0),
-				candidate("a-second", 0, 4_998, 0),
+				candidate("z-first", 0, 2_001, 0),
+				candidate("a-second", 0, 2_002, 0),
 				candidate("worst", 0, 10_000, 0),
-				candidate("best", 0, 0, 0),
+				candidate("best", 0, 1_000, 0),
 			],
 		);
+		// 1000 / 2001 and 1000 / 2002 both round to 500
 		assert.deepEqual(result, [
 			{ optionId: "best", score: 1000 },
 			{ optionId: "z-first", score: 500 },
 			{ optionId: "a-second", score: 500 },
-			{ optionId: "worst", score: 0 },
+			{ optionId: "worst", score: 100 },
 		]);
 	});
 
@@ -161,13 +280,13 @@ describe("rankCandidates", () => {
 		assert.deepEqual(
 			rankCandidates(
 				[{ feature: "price", weightPercent: 100, better: "lower" }],
-				[0, 1, 2, 3].map((price) => candidate(String(price), 0, price, 0)),
+				[3, 4, 7, 9].map((price) => candidate(String(price), 0, price, 0)),
 			),
 			[
-				{ optionId: "0", score: 1000 },
-				{ optionId: "1", score: 667 },
-				{ optionId: "2", score: 333 },
-				{ optionId: "3", score: 0 },
+				{ optionId: "3", score: 1000 },
+				{ optionId: "4", score: 750 },
+				{ optionId: "7", score: 429 },
+				{ optionId: "9", score: 333 },
 			],
 		);
 	});
@@ -184,12 +303,12 @@ describe("rankCandidates", () => {
 		const before = structuredClone({ criteria, candidates });
 		assert.deepEqual(rankCandidates(criteria, candidates), [
 			{ optionId: "cheap", score: 1000 },
-			{ optionId: "fast", score: 0 },
+			{ optionId: "fast", score: 500 },
 		]);
 		assert.deepEqual({ criteria, candidates }, before);
 	});
 
-	it("handles negative values and the safe-integer endpoints", () => {
+	it("moves a batch with negative values up to 0, and handles the safe-integer endpoints", () => {
 		assert.deepEqual(
 			rankCandidates(
 				[{ feature: "value", weightPercent: 100, better: "higher" }],
@@ -230,7 +349,7 @@ describe("rankCandidates", () => {
 
 		assert.deepEqual(result, [
 			{ optionId: "cheaper", score: 1000 },
-			{ optionId: "expensive", score: 0 },
+			{ optionId: "expensive", score: 500 },
 		]);
 	});
 
@@ -266,6 +385,26 @@ describe("rankCandidates", () => {
 						candidates,
 					),
 				RankingInputError,
+			);
+		}
+	});
+
+	it("rejects a baseline that is negative or no safe integer", () => {
+		for (const baseline of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+			assert.throws(
+				() =>
+					rankCandidates(
+						[
+							{
+								feature: "price",
+								weightPercent: 100,
+								better: "lower",
+								baseline,
+							},
+						],
+						[candidate("offer", 120, 1_500, 600)],
+					),
+				/Baseline for price/,
 			);
 		}
 	});

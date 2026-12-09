@@ -137,6 +137,11 @@ export interface RecordChange {
 
 export class SpaceAccessDeniedError extends Error {}
 
+// A writer of a space whose repo is gone: its account was deleted, deactivated or taken down. Its
+// records are gone with it; a reader skips it instead of failing on the whole space. The space
+// host may still list it as a writer.
+export class WriterGoneError extends Error {}
+
 // createSpace for a space that exists. Both gateways throw it, so callers need not know how a
 // PDS or the in-memory network reports it.
 export class SpaceAlreadyExistsError extends Error {}

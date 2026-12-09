@@ -21,6 +21,7 @@ import {
 	NO_ROAD,
 	type RoadRoute,
 	type RoadRouter,
+	straightLineDistance,
 } from "../../../demo/autonomous_taxi/simulation/road_routes.js";
 import {
 	TaxiBehavior,
@@ -402,6 +403,96 @@ describe("taxi behavior: answering dispatches", () => {
 		assert.equal(signal?.aborted, true);
 	});
 
+	test("with a route service of its own, prices its first offer along the roads at once", async () => {
+		const estimated: GeoPoint[][] = [];
+		let routed = false;
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					unmetered: true,
+					// An offer needs the legs' totals only, never the way
+					route: async () => {
+						routed = true;
+						return undefined;
+					},
+					estimate: async (stops) => {
+						estimated.push(stops);
+						return stops.slice(1).map(() => ({
+							meters: CORNER_ROUTE_METERS,
+							seconds: CORNER_ROUTE_SECONDS,
+						}));
+					},
+				},
+			}),
+		);
+		const request = rideRequest(LITTLE_ITALY, BALBOA_PARK);
+		const dispatch = dispatchFor(request);
+		const answer = await taxi.onDispatch(dispatch);
+
+		assert.equal(answer.decision, "accept");
+		if (answer.decision !== "accept") {
+			return;
+		}
+		// Precise, so the coordinator has nothing to ask again (ADR-013)
+		assert.equal(answer.precision, undefined);
+		assert.equal(routed, false);
+		const shown = dispatch.payload as unknown as ReturnType<typeof rideRequest>;
+		assert.deepEqual(estimated, [
+			[downtownTaxi.start, shown.pickup, shown.dropoff],
+		]);
+		const offer = rideTaskType.parseOffer(
+			answer.payload,
+			rideTaskType.parseRequest(request as unknown as TypedObject),
+		);
+		assert.equal(offer.pickupEtaSeconds, CORNER_ROUTE_SECONDS);
+		assert.equal(offer.tripDurationSeconds, CORNER_ROUTE_SECONDS);
+		assert.equal(offer.tripDistanceMeters, CORNER_ROUTE_METERS);
+	});
+
+	test("with a route service of its own that does not answer, offers the quick estimate", async () => {
+		const own = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					unmetered: true,
+					route: async () => undefined,
+					estimate: async () => undefined,
+				},
+			}),
+		);
+		const metered = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({ router: { route: async () => undefined } }),
+		);
+		const dispatch = dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK));
+
+		// The same quick offer as with a metered service, so the coordinator may still ask for a
+		// precise one once the service is back
+		const answer = await own.onDispatch(dispatch);
+		assert.equal(answer.decision === "accept" && answer.precision, "quick");
+		assert.deepEqual(answer, await metered.onDispatch(dispatch));
+	});
+
+	test("with a route service of its own, declines a ride no road leads to", async () => {
+		const taxi = new TaxiBehavior(
+			downtownTaxi,
+			instantSimulation({
+				router: {
+					unmetered: true,
+					route: async () => NO_ROAD,
+					estimate: async () => NO_ROAD,
+				},
+			}),
+		);
+		expectDecline(
+			await taxi.onDispatch(
+				dispatchFor(rideRequest(LITTLE_ITALY, BALBOA_PARK)),
+			),
+			"outOfArea",
+		);
+	});
+
 	test("declines while busy with a ride", async () => {
 		// Hold the taxi on its first tick until the test lets it go
 		let release = () => {};
@@ -664,6 +755,28 @@ describe("taxi behavior: cruising in its zones", () => {
 	// Let the cruising taxi's detached steps run: the simulation never really sleeps
 	const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+	// Each leg along the roads: straight here, with two points between its stops, 60 s and 450 m
+	const straightRoads = (onAsk: () => void): RoadRouter => ({
+		route: async (stops) => {
+			onAsk();
+			return stops.slice(1).map((end, index) => {
+				const start = stops[index];
+				const at = (share: number) => ({
+					latE7: Math.round(start.latE7 + (end.latE7 - start.latE7) * share),
+					lonE7: Math.round(start.lonE7 + (end.lonE7 - start.lonE7) * share),
+				});
+				return {
+					points: [start, at(1 / 3), at(2 / 3), end],
+					secondsAt: [0, 20, 40, 60],
+					metersAt: [0, 150, 300, 450],
+					onRoads: true,
+					startToRoadMeters: 0,
+					roadToEndMeters: 0,
+				};
+			});
+		},
+	});
+
 	test("a free taxi outside its zones drives back in before it cruises", async () => {
 		const home = new HomeArea([zone]);
 		const outside = pointAt(LITTLE_ITALY, 3_500, Math.PI / 2);
@@ -690,27 +803,9 @@ describe("taxi behavior: cruising in its zones", () => {
 	test("once the rounds are spent, a free taxi drives the roads it last drove again, without a request", async () => {
 		const home = new HomeArea([zone]);
 		let asked = 0;
-		// Each leg along the roads: straight here, with two points between its stops
-		const router: RoadRouter = {
-			route: async (stops) => {
-				asked++;
-				return stops.slice(1).map((end, index) => {
-					const start = stops[index];
-					const at = (share: number) => ({
-						latE7: Math.round(start.latE7 + (end.latE7 - start.latE7) * share),
-						lonE7: Math.round(start.lonE7 + (end.lonE7 - start.lonE7) * share),
-					});
-					return {
-						points: [start, at(1 / 3), at(2 / 3), end],
-						secondsAt: [0, 20, 40, 60],
-						metersAt: [0, 150, 300, 450],
-						onRoads: true,
-						startToRoadMeters: 0,
-						roadToEndMeters: 0,
-					};
-				});
-			},
-		};
+		const router = straightRoads(() => {
+			asked++;
+		});
 		const moves: GeoPoint[] = [];
 		const behavior = new TaxiBehavior(
 			{ ...downtownTaxi, start: LITTLE_ITALY },
@@ -736,6 +831,48 @@ describe("taxi behavior: cruising in its zones", () => {
 		assert.ok(moves.length > afterRound);
 		assert.ok(moves.every((move) => home.contains(move)));
 		behavior.stop();
+	});
+
+	test("a taxi that parked midway goes on from there once the rounds are spent, without a jump", async (t) => {
+		const home = new HomeArea([zone]);
+		const moves: GeoPoint[] = [];
+		let parkedAt: GeoPoint | undefined;
+		const behavior: TaxiBehavior = new TaxiBehavior(
+			{ ...downtownTaxi, start: LITTLE_ITALY },
+			instantSimulation({
+				home,
+				router: straightRoads(() => {}),
+				cruise: { config: cruise, budget: { roundsLeft: 1 } },
+				onMove: (position) => {
+					moves.push(position);
+					// Many people came: it parks well along its round, far from where the round ends
+					if (moves.length === 40) {
+						behavior.park();
+						parkedAt = position;
+					}
+				},
+				sleep: () => new Promise((resolve) => setImmediate(resolve)),
+			}),
+		);
+		// Stopped even if a check fails, or the taxi would keep the test running
+		t.after(() => behavior.stop());
+
+		behavior.startCruising();
+		await settle();
+		assert.ok(parkedAt !== undefined);
+		assert.equal(moves.length, 40);
+		// The round ends where it began; the taxi stopped far from there
+		assert.ok(straightLineDistance(parkedAt, LITTLE_ITALY) > 200);
+
+		// The people left: no round left, so it drives the same roads again, from where it stands
+		behavior.startCruising();
+		await settle();
+		const [first] = moves.slice(40);
+		assert.ok(first !== undefined);
+		assert.ok(
+			straightLineDistance(first, parkedAt) < 20,
+			`${straightLineDistance(first, parkedAt)} m from where it parked`,
+		);
 	});
 
 	test("near its zone's border, a taxi's round turns well inside the zone", async () => {

@@ -1,0 +1,43 @@
+{
+  "lexicon": 1,
+  "id": "com.hivemind-network.coordinator.setTimingScale",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Stretch or shorten the coordinator's network timings at runtime: the interval of its assignment rounds and the feeds' declared answer windows, both in percent of what is configured and declared. For a deployment whose agents and requesters live in a simulation that runs faster or slower than its reference speed, so that rounds and answer windows keep their simulated length. Selection windows, start windows and retries stay as configured. Only the coordinator's own account may call it. Held in memory: a restart goes back to 100. Authenticated with atproto service auth.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["percent"],
+          "properties": {
+            "percent": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 10000,
+              "description": "The timings in percent of the configured and declared ones: 100 as configured, 1000 ten times as long, 50 half as long."
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["percent", "assignmentIntervalMs"],
+          "properties": {
+            "percent": { "type": "integer" },
+            "assignmentIntervalMs": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The interval of the assignment rounds from now on; rounds run at its multiples since 1970. 0: no rounds."
+            }
+          }
+        }
+      },
+      "errors": [
+        { "name": "NotCoordinator", "description": "The caller is not the coordinator's own account." }
+      ]
+    }
+  }
+}
