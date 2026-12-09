@@ -19,6 +19,9 @@
 
 Every code folder in this table has an overview doc named `_<folder>.md` that also describes its subfolders; `core/protocol/` is described in `core/_core.md`. Imports point toward `core/`, never out of it; only `core/coordinator/main.ts` imports from `services/`.
 
+The [offer-routing guide](docs/offer_routing.md) explains the path from feed dispatches to agent
+answers and coordinator storage, including record identity, refinement, retries and withdrawal.
+
 ## Commands
 
 | Command | What it does |
