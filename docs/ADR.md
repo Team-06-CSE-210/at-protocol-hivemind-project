@@ -609,3 +609,42 @@ Reproduced on a local PDS (40 taxis, 20 riders, the runner and the coordinator s
 - An agent that never reports a status is not affected: only an `available` status starts the window. An agent that dies and does not come back still holds its task. A deadline for that needs the coordinator to count on the status heartbeat (every 5 min from the SDK), which it does not yet.
 - An agent whose `completed` cannot be written for longer than the window, after its `available` status was, has its task marked failed. The agent is free either way.
 - Tasks stranded before this change are not ended by it until their agents report a status again, which every running agent does within 5 minutes.
+
+## ADR-025: The deployment can register identities at a PLC directory of its own
+
+Date: 2026-12-09. Status: proposed (feat/own-plc-directory).
+
+### Context
+
+Every account on a PDS has a `did:plc`, and the PDS registers it at a PLC directory when it creates the account. The deployment used the public one, `plc.directory` (ADR-011). That directory limits how many identities one server may register and publishes no number.
+
+The demo's accounts are synthetic: taxis, crowd riders and a rider for every person who signs in. To find the system's limits they are needed in large numbers and quickly: the server was raised from 200 taxis and 40 riders to 400 and 120, and the aim is 10,000 and 6,000. On the evening of the raise, about 280 new accounts within a few minutes went through; then the directory refused. The PDS passes that on as "Unable to perform PLC operation", and the people who tried to sign in next could not get a rider. Nothing was wrong with the invite codes or the accounts that existed.
+
+At a pace the public directory might tolerate (ten a minute was the guess), 16,000 accounts take more than a day, with no promise that they go through; and registering thousands of throwaway identities there is what its limits are for.
+
+### Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| Stay on `plc.directory`: accounts made slowly ahead of time, riders' accounts used again | identities stay public; no new service | days for a large fleet; the limit is unknown and someone else's; a sign-in with no account ready still depends on it |
+| **A PLC directory of our own, laid over the public one** | any number of accounts at once; nothing outside is asked when a person signs in; the address was a setting everywhere already (`identity.plcUrl`, `PDS_DID_PLC_URL`), and the tests run on a private directory of the same software | new identities are known only inside the deployment; one more process and one more file to back up |
+| A directory of our own instead of the public one | the simplest to reason about | the coordinator's identity and every account that exists would have to be made anew |
+| `did:web` for the synthetic accounts | no directory at all | the PDS creates `did:plc` accounts; `did:web` needs a document served per account and a different sign-up |
+
+### Decision
+
+- **The deployment runs its own PLC directory** (`core/hivemind_pds/plc_directory.ts`, service `plc`): `@did-plc/server`, the server `plc.directory` runs and the local test network starts in memory. Every operation is checked by `@did-plc/lib` as there. Its operations are kept in one SQLite file (WAL, written to disk before an answer, as the coordinator's stores, ADR-022) instead of the server's Postgres, which would be one more service for a log that only grows.
+- **It lies over the public directory.** A new identity (an operation with no previous one) is registered here. A request about an identity that is not held here, read or update, is passed on to `plc.directory`. So the coordinator's identity and the accounts made before stay what they are, and only new identities are private.
+- **One switch** (`deploy/use_plc.sh own | public | status`) sets the directory's address for the PDS (`PDS_DID_PLC_URL`) and for the coordinator and the demo runner (`identity.plcUrl`) and starts them again. The directory itself always runs; with the public address in use, no one asks it.
+- **The PDS resolves DIDs at an `http://` directory with the plain fetch** (`deploy/pds_server.mjs`). Its resolver otherwise refuses `http:` and private addresses, to keep requests it makes for others out of the inside of a network; without the exemption it creates an account and then cannot resolve it ("Forbidden protocol"). The directory's address is the operator's setting, and everything else the PDS fetches stays guarded. The coordinator's resolver already did the same for the local network.
+- The protocol does not change: records, spaces, attestations and DID documents are as before. Only where a `did:plc` is looked up differs.
+
+### Consequences
+
+- Accounts are made as fast as the PDS makes them: 30 in 1.5 s on the test machine against the production PDS, so thousands are a matter of minutes, and a sign-in no longer waits for a service outside the deployment.
+- **Identities registered here cannot be resolved by anyone outside the deployment**: not by Bluesky's relay or app, not by another PDS. The demo uses neither. A deployment whose accounts should take part in the public network stays on, or switches back to, `plc.directory`.
+- **Switching back leaves the synthetic accounts behind.** With the public address in use, the accounts made on the own directory still log in at the PDS, but their identities cannot be resolved (the PDS answers from its cache for up to a day, the coordinator not at all). The demo must then run at a size whose accounts were made on `plc.directory`; `use_plc.sh public` says how many identities are affected. Switching to the own directory again makes them usable again.
+- Reads of the older, public identities still go to `plc.directory`, through the own directory, as often as the PDS and the coordinator ask (both cache). If the public directory cannot be reached, those identities cannot be resolved anew; the ones registered here can.
+- The directory's file (`plc-data` volume) is part of the backup. Losing it loses every identity registered here: their accounts would have to be made again.
+- The directory is reachable only from the other containers. It takes operations from whoever reaches it, as a PLC directory does: each must be signed by a key the identity names.
+- Checked: the directory with the PLC client the PDS uses (registering, updating, refusing an operation signed with a foreign key, a restart, passing reads and updates on, 40 registrations at once), and the production PDS (`deploy/pds_server.mjs`, not the test build) switched from a stand-in public directory to the own one and back. Not checked: `plc.directory` itself as the upstream, which the test machine cannot reach.

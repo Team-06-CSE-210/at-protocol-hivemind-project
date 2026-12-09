@@ -21,3 +21,5 @@ services:
     cpuset: ${VIEW_CPUS:-4,5,10,11}
   osrm:
     cpuset: ${OSRM_CPUS:-4,5,10,11}
+  plc:
+    cpuset: ${PLC_CPUS:-4,5,10,11}

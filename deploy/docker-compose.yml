@@ -55,6 +55,22 @@ services:
     volumes:
       - ./data/pds:/pds
 
+  # The deployment's own PLC directory (ADR-025): registers the identities of new accounts in any
+  # number, where the public directory limits them, and asks plc.directory about the identities it
+  # does not hold, so the accounts made there stay valid. From the PDS's image; reachable only
+  # from the other containers. It runs always and is used once use_plc.sh points the PDS and the
+  # coordinator at it (deploy/_deploy.md, A PLC directory of our own)
+  plc:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.pds
+    restart: unless-stopped
+    command: ["node", "plc_server.mjs"]
+    environment:
+      PLC_UPSTREAM_URL: https://plc.directory
+    volumes:
+      - plc-data:/plc
+
   # Optional: the demo's own PDS for its taxis, riders, operators and zone owners (ADR-019), so
   # their writes and the reads of them run on a second core. Started only with the demo-pds
   # profile (COMPOSE_PROFILES=demo-pds in deploy/.env); its secrets are in demo-pds.env, which
@@ -152,3 +168,4 @@ volumes:
   caddy-data:
   caddy-config:
   coordinator-data:
+  plc-data:

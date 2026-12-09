@@ -16,6 +16,22 @@ if (installNativeCrypto()) {
 
 const env = readEnv();
 const pds = await PDS.create(envToCfg(env), envToSecrets(env));
+
+// A PLC directory inside the deployment (ADR-025) is reached over http at a private address. The
+// PDS resolves DIDs through a fetch that refuses both, to keep requests it makes for others away
+// from the inside of a network. The directory's address is the operator's own setting, not
+// someone else's input, so for an http:// one the PDS's PLC resolver gets the plain fetch, as the
+// coordinator's does (core/protocol/communication/network/identity_resolver.ts). Everything
+// else the PDS fetches stays guarded
+const plcUrl = pds.ctx.cfg.identity.plcUrl;
+if (new URL(plcUrl).protocol === "http:") {
+	const plcResolver = pds.ctx.idResolver.did.methods.get("plc");
+	if (plcResolver === undefined) {
+		throw new Error("The PDS has no PLC resolver to point at the own directory");
+	}
+	plcResolver.fetch = globalThis.fetch;
+	console.log(`DIDs are resolved at the deployment's own PLC directory, ${plcUrl}`);
+}
 const pool = installActorDbPool(pds.ctx.actorStore);
 if (pool !== undefined) {
 	console.log(DB_POOL_NOTE);

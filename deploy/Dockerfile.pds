@@ -1,5 +1,7 @@
 # The Hivemind PDS as the demo deployment runs it (docker-compose.yml): @atproto/pds from the
 # lockfile of this repository, so the PDS speaks the same Spaces public beta as the coordinator (ADR-015).
+# The deployment's own PLC directory runs from the same image (plc_server.mjs, ADR-025): its
+# server comes with the same packages.
 # Built from the repository root: docker compose build pds
 FROM node:24-bookworm-slim
 WORKDIR /app
@@ -8,6 +10,10 @@ RUN npm ci --no-audit --no-fund
 COPY deploy/pds_server.mjs ./
 COPY core/protocol/communication/native_crypto.ts ./
 COPY core/hivemind_pds/actor_db_pool.ts ./
+COPY deploy/plc_server.mjs ./
+COPY core/hivemind_pds/plc_directory.ts ./
+# The PLC directory's data folder, for the volume mounted there
+RUN mkdir -p /plc && chown node:node /plc
 USER node
 EXPOSE 2583
 CMD ["node", "pds_server.mjs"]
