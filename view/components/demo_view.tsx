@@ -622,9 +622,11 @@ function Header({
 				</span>
 			</div>
 			<div className="app-header__controls">
-				{/* The runner applies a new speed at the next assignment round, so the offers of
-				    one round all count in the same simulated seconds; the slider shows the speed
-				    asked for, and keeps its size whatever it shows */}
+				{
+					// The runner applies a new speed at the next assignment round, so the offers of
+					// one round all count in the same simulated seconds; the slider shows the speed
+					// asked for, and keeps its size whatever it shows
+				}
 				<label
 					className="slider-field slider-field--header"
 					title={

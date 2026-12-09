@@ -1,14 +1,15 @@
-# The demo deployment on one server: the Hivemind PDS on the Spaces public beta, the coordinator, the
-# demo runner and its map, and Caddy for HTTPS. deploy/_deploy.md walks through it; run docker
-# compose from this folder.
+# The demo deployment on one server: the Hivemind PDS on the Spaces public beta, a PLC directory of
+# its own, the coordinator, the demo runner and its map, and Caddy for HTTPS. deploy/_deploy.md
+# walks through it; run docker compose from this folder.
 name: hivemind
 
 # How many files and connections a service may have open at once. Docker starts a container with
 # 1,024, and a Node process keeps what it starts with. The PDS holds about three files for every
-# account database it keeps open and a connection for every request in flight: with some 500
-# accounts it sits at two thirds of 1,024 when quiet and passes it when they all log in at once.
-# Past the limit Node resets every new connection and logs nothing, so Caddy answers 502 and the
-# demo runner cannot start (deploy/_deploy.md, Open files)
+# account database it keeps open and a connection for every request in flight: with 400 taxis and
+# 120 riders it had 686 open when quiet and 885 just after a start, which leaves little of 1,024
+# for the moment every account logs in at once. Past the limit Node resets every new connection
+# and logs nothing, so Caddy answers 502 and the demo runner cannot start (deploy/_deploy.md,
+# Open files)
 x-open-files: &open-files
   nofile: 65536
 

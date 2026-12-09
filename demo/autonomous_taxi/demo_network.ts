@@ -26,7 +26,7 @@ import {
 } from "./simulation/taxi_behavior.js";
 import { scaledIntervalMs } from "./simulation/time_scale.js";
 
-// The taxi demo's participants, onboarded in the order of README step 7 (items 2 to 4): the feed owners
+// The taxi demo's participants, onboarded in the order of README, What the demo sets up: the feed owners
 // and their zones, the operators and their taxis, the rider. Each has its own account and gateway
 // and uses the SDK, so the same steps run on the in-memory network and on a PDS;
 // demo_connection.ts provides either (AtprotoGateway, ADR-005). The zones overlap, so one request

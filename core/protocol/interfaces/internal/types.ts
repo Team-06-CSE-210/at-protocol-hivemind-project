@@ -1,10 +1,8 @@
-/*
- * Readable names for the message types every internal interface uses.
- *
- * Nothing is defined here: each type comes from the lexicons in type_definition/msg_types and
- * interfaces/external, generated into core/protocol/generated/ by `lex build`. Change the lexicon,
- * rebuild, and these follow.
- */
+// Readable names for the message types every internal interface uses.
+//
+// Nothing is defined here: each type comes from the lexicons in type_definition/msg_types and
+// interfaces/external, generated into core/protocol/generated/ by `lex build`. Change the lexicon,
+// rebuild, and these follow.
 import type { l } from "@atproto/lex";
 import type * as hivemind from "../../generated/com/hivemind-network.js";
 import type { internal } from "../../generated/index.js";

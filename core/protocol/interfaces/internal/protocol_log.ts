@@ -1,14 +1,12 @@
 import type { Datetime, Did, Nsid, SpaceRef, TaskId } from "./types.js";
 
-/*
- * The protocol log: what a protocol observer reports while it follows the coordinator's spaces.
- * Every record it sees, when each task reached its next step, and every record that breaks a rule
- * of the protocol (core/protocol/interfaces/external/task_lifecycle.md). One entry per line in a
- * JSON-lines file, so the log can be measured and searched afterwards.
- *
- * Implemented by: core/coordinator/runtime/protocol_observer.ts
- * Used by: core/coordinator/main.ts (log file), demo/autonomous_taxi (map and terminal)
- */
+// The protocol log: what a protocol observer reports while it follows the coordinator's spaces.
+// Every record it sees, when each task reached its next step, and every record that breaks a rule
+// of the protocol (core/protocol/interfaces/external/task_lifecycle.md). One entry per line in a
+// JSON-lines file, so the log can be measured and searched afterwards.
+//
+// Implemented by: core/coordinator/runtime/protocol_observer.ts
+// Used by: core/coordinator/main.ts (log file), demo/autonomous_taxi (map and terminal)
 
 /** Where a record lives: a public repo (firehose) or one of the coordinator's spaces. */
 export type ProtocolPlace =

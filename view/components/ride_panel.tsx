@@ -176,7 +176,9 @@ export default function RideTab({
 						<span className="scope-tag scope-tag--private">
 							Coordinator only
 						</span>
-						{/* The task stays on view after its ride: say that it is over */}
+						{
+							// The task stays on view after its ride: say that it is over
+						}
 						{task !== undefined &&
 							ride !== undefined &&
 							!rideUnderWay(ride) && (
@@ -301,8 +303,10 @@ function RequestForm({
 			<p className="ride-form__hint">
 				Drag the pins on the map to set your pickup and destination.
 			</p>
-			{/* Before any taxi has offered: the drive between the places and the nearest free taxi's
-			    way to the pickup, both along the roads, from the runner's one look at them */}
+			{
+				// Before any taxi has offered: the drive between the places and the nearest free taxi's
+				// way to the pickup, both along the roads, from the runner's one look at them
+			}
 			{riderPlaces?.tripSeconds !== undefined &&
 				riderPlaces.tripMeters !== undefined && (
 					<p
@@ -345,7 +349,9 @@ function RequestForm({
 				</div>
 			</div>
 
-			{/* Taxi selection: a switch between the two selection modes of a request */}
+			{
+				// Taxi selection: a switch between the two selection modes of a request
+			}
 			<div className="mode-switch">
 				<span id="mode-label" className="mode-switch__label">
 					Taxi selection
@@ -659,7 +665,9 @@ function ActiveRide({
 										{option.score}
 									</span>
 								</div>
-								{/* What the rider decides by: when this taxi would have them there */}
+								{
+									// What the rider decides by: when this taxi would have them there
+								}
 								<span className="option-row__figure">
 									{minutesOf(arrivalOf(option))}
 									<small>to destination</small>
@@ -732,8 +740,10 @@ function ActiveRide({
 				</div>
 			)}
 
-			{/* Picked up (or the taxi waits at the pickup): getting out ends the ride where the taxi
-			    is now, which cancels the task; the taxi stops and is free again */}
+			{
+				// Picked up (or the taxi waits at the pickup): getting out ends the ride where the taxi
+				// is now, which cancels the task; the taxi stops and is free again
+			}
 			<button
 				type="button"
 				className="text-button"
@@ -785,8 +795,10 @@ function CoordinatorView({
 	return (
 		<div className="coordinator-task">
 			<p className="coordinator-task__phase">
-				{/* Still open (collecting, or waiting for the rider's choice): dots that turn, so the
-				    wait shows; decided: a dot in the outcome's colour */}
+				{
+					// Still open (collecting, or waiting for the rider's choice): dots that turn, so the
+					// wait shows; decided: a dot in the outcome's colour
+				}
 				{(phase?.mark ?? "is-open") === "is-open" ? (
 					<span className="waiting-dots" aria-hidden="true" />
 				) : (

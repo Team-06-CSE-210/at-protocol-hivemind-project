@@ -142,7 +142,7 @@ export const DEFAULT_COORDINATOR_CONFIGS: CoordinatorConfigs = {
 	observer: DEFAULT_OBSERVER_CONFIG,
 };
 
-// The local Hivemind PDS of core/hivemind_pds/start_local.ts (README steps 5 and 6). There is no
+// The local Hivemind PDS of core/hivemind_pds/start_local.ts (README, On a local PDS). There is no
 // payment service, so operators are active as soon as they register.
 export const LOCAL_COORDINATOR_CONFIGS: CoordinatorConfigs = {
 	...DEFAULT_COORDINATOR_CONFIGS,
