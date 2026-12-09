@@ -322,6 +322,16 @@ The demo's taxis ask a route service for every ride and, where they can, for eve
 
 After `prepare_osrm.sh` ran again, the service reads the new files once it is created anew: `docker compose up -d --force-recreate osrm`. If the service is down, the taxis fall back to straight-line estimates and straight rides, and the runner's log says so (`Route service (taxis drive in straight lines; …)`). To go back, empty `HIVEMIND_OSRM_URL`, start the demo again and remove the profile from `.env`. `data/osrm` holds nothing of the deployment's own: on another server, run step 1 there instead of copying it.
 
+## Open files
+
+Each PDS, the coordinator and the demo runner may have 65,536 files and connections open at once (`ulimits` in `docker-compose.yml`), where Docker's default is 1,024. The PDS needs it first: it holds about three files for every account database it keeps open and a connection for every request in flight, so with some 500 accounts it is at two thirds of 1,024 when quiet and beyond it when they all log in at once. A Node process past its limit resets every new connection and logs nothing: Caddy's log shows `connection reset by peer` and 502 for the PDS, the PDS's log shows nothing, and the demo runner starts again and again.
+
+The limit of a running service, and how many it has open:
+
+```
+docker compose exec pds sh -c 'ulimit -n; ls /proc/1/fd | wc -l'
+```
+
 ## Pinning the services to cores
 
 Each PDS, the coordinator and the demo runner is one Node process and uses one core, however many the server has. On a server with six cores and twelve threads (a Xeon E-2236, say), `docker-compose.cpus.yml` gives each of them a physical core of its own, both of its threads: the PDS, the second PDS (if there is one), the coordinator and the runner one each, Caddy, the map and the route service (if there is one) the last two. Nothing else changes; without the file in `COMPOSE_FILE` the containers run on every core as before.
