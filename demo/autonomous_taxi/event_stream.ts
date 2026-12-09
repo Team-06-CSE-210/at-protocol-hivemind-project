@@ -130,6 +130,8 @@ export class EventStream {
 	// Every open page, with its session
 	private readonly viewers = new Map<ServerResponse, string>();
 	private server?: Server;
+	// Whether the demo is set up (markReady); config.readyPath answers by it
+	private ready = false;
 	// Moves since the last taxisMoved, by taxi, and the timer that sends them
 	private readonly moves = new Map<string, GeoPoint>();
 	private moveTimer?: ReturnType<typeof setTimeout>;
@@ -288,9 +290,15 @@ export class EventStream {
 		}
 	}
 
-	// Serve the events, the commands and the sessions
+	// The demo is set up: config.readyPath answers 200 from now on
+	markReady(): void {
+		this.ready = true;
+	}
+
+	// Serve the events, the commands, the sessions and whether the demo is set up
 	listen(gate: PageGate, onCommand: CommandHandler): void {
-		const { eventsPort, eventsPath, commandPath, sessionPath } = this.config;
+		const { eventsPort, eventsPath, commandPath, sessionPath, readyPath } =
+			this.config;
 		this.server = createServer((request, response) => {
 			for (const [name, value] of Object.entries(this.corsHeaders(request))) {
 				response.setHeader(name, value);
@@ -299,6 +307,10 @@ export class EventStream {
 			const path = request.url?.split("?")[0];
 			if (request.method === "OPTIONS") {
 				response.writeHead(204).end();
+			} else if (request.method === "GET" && path === readyPath) {
+				response
+					.writeHead(this.ready ? 200 : 503)
+					.end(this.ready ? "ready" : "starting");
 			} else if (path === sessionPath) {
 				this.serveSession(request, response, gate, session);
 			} else if (path !== eventsPath && path !== commandPath) {

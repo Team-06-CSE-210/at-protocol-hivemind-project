@@ -607,7 +607,8 @@ export class PdsGateway implements AtprotoGateway, SpaceReader {
 				}),
 			},
 		);
-		const body = (await response.json()) as {
+		// An answer that is not JSON (a proxy's empty 502, say) is reported by its status
+		const body = (await response.json().catch(() => ({}))) as {
 			credential?: string;
 			spaceRev?: string;
 			error?: string;
@@ -616,7 +617,9 @@ export class PdsGateway implements AtprotoGateway, SpaceReader {
 		if (!response.ok || !body.credential) {
 			throw (
 				asAccessDenied(body.error) ??
-				new Error(`authorizeSpaceSync failed: ${body.error} ${body.message}`)
+				new Error(
+					`authorizeSpaceSync failed: ${body.error ?? response.status} ${body.message ?? ""}`.trimEnd(),
+				)
 			);
 		}
 		const credential = {

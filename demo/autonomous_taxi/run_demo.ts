@@ -32,6 +32,7 @@ import {
 	connectToPds,
 	type DemoConnection,
 	pdsTargetOf,
+	untilPdsAnswers,
 } from "./demo_connection.js";
 import type {
 	Coverage,
@@ -1180,6 +1181,7 @@ async function main(): Promise<void> {
 		});
 	};
 	sessions.start();
+	stream.markReady();
 	console.log(
 		`Ready: run the demo page (view/), sign in and request rides there. Press Ctrl+C to stop.`,
 	);
@@ -1230,6 +1232,14 @@ async function connect(
 	console.log(
 		`On ${target.configs.identity.pdsUrl}, coordinator ${target.configs.identity.accountIdentifier}${target.accountsPdsUrl === undefined ? "" : `; the demo's accounts on ${target.accountsPdsUrl}`}`,
 	);
+	// The PDS may still be starting, as in a deploy, where it starts with the runner: wait for it
+	// to answer instead of ending, which Docker would answer with ever longer waits
+	for (const pdsUrl of new Set([
+		target.configs.identity.pdsUrl,
+		target.accountsPdsUrl ?? target.configs.identity.pdsUrl,
+	])) {
+		await untilPdsAnswers(pdsUrl, config.pdsWait);
+	}
 	return connectToPds(
 		{
 			...target,

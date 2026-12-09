@@ -24,6 +24,12 @@ export interface DemoConfig {
 	// Path of the session: GET who is signed in, POST to sign in, DELETE to sign out
 	// (user_sessions.ts); every other path answers 404
 	readonly sessionPath: string;
+	// Path that says whether the demo is set up: 200 once people can sign in and ride, 503 while
+	// the runner still starts. A deploy waits for it (deploy/ci_deploy.sh); needs no session
+	readonly readyPath: string;
+	// On a PDS: how long the runner waits for the PDS to answer before it gives up, and how often
+	// it asks. A PDS that starts at the same time as the runner, as in a deploy, needs a moment
+	readonly pdsWait: { readonly limitMs: number; readonly retryMs: number };
 	// Name of the cookie that holds a session's token
 	readonly sessionCookie: string;
 	// A command is a few hundred bytes; one longer than this many bytes is refused with 413
@@ -132,6 +138,8 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	eventsPath: "/events",
 	commandPath: "/command",
 	sessionPath: "/session",
+	readyPath: "/ready",
+	pdsWait: { limitMs: 180_000, retryMs: 2_000 },
 	sessionCookie: "hivemind_session",
 	maxCommandBytes: 16_384,
 	// The page's dev server (view/, next dev)

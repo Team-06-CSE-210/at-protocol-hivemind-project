@@ -10,13 +10,18 @@
 # The commit must be on origin/$DEPLOY_BRANCH (default develop). The script checks it out, builds
 # and restarts the containers, and waits until the PDS, the coordinator, the map and the demo
 # runner answer. If a step fails or they do not answer, it deploys the previous commit again, so
-# the checkout is back on the last good commit, and fails.
+# the checkout is back on the last good commit, and fails. Then it waits until the demo runner has
+# set up its accounts and says so ("=== ready"); a runner that does not get there fails the deploy
+# too, without a rollback: the services run, and another long start would not help.
 set -euo pipefail
 
 REPO="${HIVEMIND_REPO:-/opt/hivemind}"
 BRANCH="${DEPLOY_BRANCH:-develop}"
 LOG=/var/log/hivemind-deploy.log
 HEALTH_TRIES=36 # times 5 s
+# How long the demo runner may take to set up: logging in every account takes minutes at the
+# larger sizes (HIVEMIND_READY_TRIES to change it)
+READY_TRIES="${HIVEMIND_READY_TRIES:-180}" # times 5 s
 
 # Keep going when CI disconnects mid-deploy; the log keeps the rest
 trap '' HUP
@@ -86,10 +91,37 @@ healthy() {
 	return 1
 }
 
+# The runner answers before its demo is set up; its /ready says 200 only once people can sign in
+# (run_demo.ts). A commit from before that route answers 404: nothing to wait for
+ready() {
+	local status
+	for _ in $(seq "$READY_TRIES"); do
+		status="$(docker exec hivemind-demo-1 node -e \
+			'fetch(process.argv[1], { signal: AbortSignal.timeout(5000) }).then((r) => console.log(r.status), () => console.log(0))' \
+			http://localhost:8787/ready 2>/dev/null || true)"
+		case "$status" in
+		200) return 0 ;;
+		404)
+			echo "This commit's demo runner does not say when it is ready"
+			return 0
+			;;
+		esac
+		sleep 5
+	done
+	return 1
+}
+
 if deploy_commit "$sha" "$previous" && healthy; then
 	docker image prune -f >/dev/null
-	echo "=== deployed $sha"
-	exit 0
+	echo "=== deployed $sha; waiting for the demo runner to set up"
+	if ready; then
+		echo "=== ready $sha"
+		exit 0
+	fi
+	echo "=== $sha is deployed, but the demo runner is not set up after $((READY_TRIES * 5 / 60)) minutes; not rolled back"
+	(cd deploy && docker compose ps --format '{{.Service}} {{.Status}}') || true
+	(cd deploy && docker compose logs --tail 20 demo) || true
+	exit 1
 fi
 
 echo "=== $sha did not deploy or is not healthy; rolling back to $previous"

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -9,7 +11,9 @@ import {
 	connectInMemory,
 	connectToPds,
 	DemoSetupError,
+	errorMessage,
 	pdsTargetOf,
+	untilPdsAnswers,
 } from "../../../demo/autonomous_taxi/demo_connection.js";
 
 // What --network chooses: the local PDS of start_local.ts, or a deployment's config file. The
@@ -153,4 +157,58 @@ test("in memory the coordinator's timings follow the speed (ADR-020)", async () 
 	} finally {
 		await connection.stop();
 	}
+});
+
+test("the runner waits for a PDS that still starts, and says once what it waits for", async (t) => {
+	// A PDS behind a proxy while it starts: 502 twice, then healthy
+	let asked = 0;
+	const server = createServer((_request, response) => {
+		asked++;
+		response.writeHead(asked <= 2 ? 502 : 200).end();
+	}).listen(0);
+	t.after(() => server.close());
+	const said: string[] = [];
+	const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+	await untilPdsAnswers(url, { limitMs: 5_000, retryMs: 10 }, (line) =>
+		said.push(line),
+	);
+
+	assert.equal(asked, 3);
+	assert.deepEqual(said, [`Waiting for the PDS at ${url}: it answers 502`]);
+});
+
+test("a PDS that does not answer in time ends the start with the reason", async () => {
+	// A port nothing listens on: one a server had a moment ago
+	const server = createServer().listen(0);
+	const { port } = server.address() as AddressInfo;
+	await new Promise((resolve) => server.close(resolve));
+
+	await assert.rejects(
+		untilPdsAnswers(
+			`http://127.0.0.1:${port}`,
+			{ limitMs: 0, retryMs: 10 },
+			() => {},
+		),
+		(error: unknown) =>
+			error instanceof DemoSetupError &&
+			/did not answer within 0 s: fetch failed \(ECONNREFUSED/.test(
+				error.message,
+			),
+	);
+});
+
+test("an error's message names its cause", () => {
+	assert.equal(errorMessage(new Error("plain")), "plain");
+	assert.equal(
+		errorMessage(
+			new TypeError("fetch failed", {
+				cause: Object.assign(new Error("socket hang up"), {
+					code: "ECONNRESET",
+				}),
+			}),
+		),
+		"fetch failed (ECONNRESET: socket hang up)",
+	);
+	assert.equal(errorMessage("text"), "text");
 });
