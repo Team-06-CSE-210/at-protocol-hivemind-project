@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="318" viewBox="0 0 760 318" font-family="'DM Sans', Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif"><defs></defs><rect width="760" height="318" fill="#ffffff"/><text x="16" y="26" font-size="14.5" font-weight="700" fill="#1f1e1d" text-anchor="start">The load monitor: what was asked in the last minute, against a budget</text>
+<text x="16" y="44" font-size="11.5" font-weight="400" fill="#6b6a65" text-anchor="start">The coordinator’s formulas with a ride’s defaults, not measurements. Left: always in force. Right: only on the fallback path.</text>
+<text x="400" y="78" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="start">Fallback: precise offers per task</text>
+<line x1="452" y1="240.0" x2="732" y2="240.0" stroke="#c9c6ba" stroke-width="1"/>
+<text x="444" y="244.0" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">0</text>
+<line x1="452" y1="193.33333333333334" x2="732" y2="193.33333333333334" stroke="#ece9e0" stroke-width="1"/>
+<text x="444" y="197.33333333333334" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">1</text>
+<line x1="452" y1="146.66666666666669" x2="732" y2="146.66666666666669" stroke="#ece9e0" stroke-width="1"/>
+<text x="444" y="150.66666666666669" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">2</text>
+<line x1="452" y1="100.0" x2="732" y2="100.0" stroke="#ece9e0" stroke-width="1"/>
+<text x="444" y="104.0" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">3</text>
+<text x="452.0" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">0</text>
+<text x="508.0" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">50</text>
+<text x="564.0" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">100</text>
+<text x="620.0" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">150</text>
+<text x="676.0" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">200</text>
+<text x="732.0" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">250</text>
+<text x="592.0" y="274" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">tasks waiting at once (budget of 200 untouched)</text>
+<path d="M453.1,100.0 L454.2,100.0 L455.4,100.0 L456.5,100.0 L457.6,100.0 L458.7,100.0 L459.8,100.0 L461.0,100.0 L462.1,100.0 L463.2,100.0 L464.3,100.0 L465.4,100.0 L466.6,100.0 L467.7,100.0 L468.8,100.0 L469.9,100.0 L471.0,100.0 L472.2,100.0 L473.3,100.0 L474.4,100.0 L475.5,100.0 L476.6,100.0 L477.8,100.0 L478.9,100.0 L480.0,100.0 L481.1,100.0 L482.2,100.0 L483.4,100.0 L484.5,100.0 L485.6,100.0 L486.7,100.0 L487.8,100.0 L489.0,100.0 L490.1,100.0 L491.2,100.0 L492.3,100.0 L493.4,100.0 L494.6,100.0 L495.7,100.0 L496.8,100.0 L497.9,100.0 L499.0,100.0 L500.2,100.0 L501.3,100.0 L502.4,100.0 L503.5,100.0 L504.6,100.0 L505.8,100.0 L506.9,100.0 L508.0,100.0 L509.1,100.0 L510.2,100.0 L511.4,100.0 L512.5,100.0 L513.6,100.0 L514.7,100.0 L515.8,100.0 L517.0,100.0 L518.1,100.0 L519.2,100.0 L520.3,100.0 L521.4,100.0 L522.6,100.0 L523.7,100.0 L524.8,100.0 L525.9,100.0 L527.0,100.0 L527.0,146.7 L528.2,146.7 L529.3,146.7 L530.4,146.7 L531.5,146.7 L532.6,146.7 L533.8,146.7 L534.9,146.7 L536.0,146.7 L537.1,146.7 L538.2,146.7 L539.4,146.7 L540.5,146.7 L541.6,146.7 L542.7,146.7 L543.8,146.7 L545.0,146.7 L546.1,146.7 L547.2,146.7 L548.3,146.7 L549.4,146.7 L550.6,146.7 L551.7,146.7 L552.8,146.7 L553.9,146.7 L555.0,146.7 L556.2,146.7 L557.3,146.7 L558.4,146.7 L559.5,146.7 L560.6,146.7 L561.8,146.7 L562.9,146.7 L564.0,146.7 L565.1,146.7 L565.1,193.3 L566.2,193.3 L567.4,193.3 L568.5,193.3 L569.6,193.3 L570.7,193.3 L571.8,193.3 L573.0,193.3 L574.1,193.3 L575.2,193.3 L576.3,193.3 L577.4,193.3 L578.6,193.3 L579.7,193.3 L580.8,193.3 L581.9,193.3 L583.0,193.3 L584.2,193.3 L585.3,193.3 L586.4,193.3 L587.5,193.3 L588.6,193.3 L589.8,193.3 L590.9,193.3 L592.0,193.3 L593.1,193.3 L594.2,193.3 L595.4,193.3 L596.5,193.3 L597.6,193.3 L598.7,193.3 L599.8,193.3 L601.0,193.3 L602.1,193.3 L603.2,193.3 L604.3,193.3 L605.4,193.3 L606.6,193.3 L607.7,193.3 L608.8,193.3 L609.9,193.3 L611.0,193.3 L612.2,193.3 L613.3,193.3 L614.4,193.3 L615.5,193.3 L616.6,193.3 L617.8,193.3 L618.9,193.3 L620.0,193.3 L621.1,193.3 L622.2,193.3 L623.4,193.3 L624.5,193.3 L625.6,193.3 L626.7,193.3 L627.8,193.3 L629.0,193.3 L630.1,193.3 L631.2,193.3 L632.3,193.3 L633.4,193.3 L634.6,193.3 L635.7,193.3 L636.8,193.3 L637.9,193.3 L639.0,193.3 L640.2,193.3 L641.3,193.3 L642.4,193.3 L643.5,193.3 L644.6,193.3 L645.8,193.3 L646.9,193.3 L648.0,193.3 L649.1,193.3 L650.2,193.3 L651.4,193.3 L652.5,193.3 L653.6,193.3 L654.7,193.3 L655.8,193.3 L657.0,193.3 L658.1,193.3 L659.2,193.3 L660.3,193.3 L661.4,193.3 L662.6,193.3 L663.7,193.3 L664.8,193.3 L665.9,193.3 L667.0,193.3 L668.2,193.3 L669.3,193.3 L670.4,193.3 L671.5,193.3 L672.6,193.3 L673.8,193.3 L674.9,193.3 L676.0,193.3 L677.1,193.3 L677.1,240.0 L678.2,240.0 L679.4,240.0 L680.5,240.0 L681.6,240.0 L682.7,240.0 L683.8,240.0 L685.0,240.0 L686.1,240.0 L687.2,240.0 L688.3,240.0 L689.4,240.0 L690.6,240.0 L691.7,240.0 L692.8,240.0 L693.9,240.0 L695.0,240.0 L696.2,240.0 L697.3,240.0 L698.4,240.0 L699.5,240.0 L700.6,240.0 L701.8,240.0 L702.9,240.0 L704.0,240.0 L705.1,240.0 L706.2,240.0 L707.4,240.0 L708.5,240.0 L709.6,240.0 L710.7,240.0 L711.8,240.0 L713.0,240.0 L714.1,240.0 L715.2,240.0 L716.3,240.0 L717.4,240.0 L718.6,240.0 L719.7,240.0 L720.8,240.0 L721.9,240.0 L723.0,240.0 L724.2,240.0 L725.3,240.0 L726.4,240.0 L727.5,240.0 L728.6,240.0 L729.8,240.0 L730.9,240.0 L732.0,240.0" fill="none" stroke="#257de0" stroke-width="2.2" stroke-linejoin="round"/>
+<circle cx="525.92" cy="100.0" r="4" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="533.92" y="93.0" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="start">up to 66 tasks: 3 each</text>
+<circle cx="564.0" cy="146.66666666666669" r="4" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="572.0" y="139.66666666666669" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="start">to 100: 2</text>
+<circle cx="676.0" cy="193.33333333333334" r="4" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="684.0" y="186.33333333333334" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="start">to 200: 1</text>
+<text x="681.6" y="232" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="start">none</text>
+<text x="16" y="78" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="start">Candidates: agents the first batch of a search names</text>
+<line x1="56" y1="240.0" x2="346" y2="240.0" stroke="#c9c6ba" stroke-width="1"/>
+<text x="48" y="244.0" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">0</text>
+<line x1="56" y1="181.66666666666666" x2="346" y2="181.66666666666666" stroke="#ece9e0" stroke-width="1"/>
+<text x="48" y="185.66666666666666" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">10</text>
+<line x1="56" y1="123.33333333333333" x2="346" y2="123.33333333333333" stroke="#ece9e0" stroke-width="1"/>
+<text x="48" y="127.33333333333333" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">20</text>
+<text x="56.0" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">0</text>
+<text x="128.5" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">10</text>
+<text x="201.0" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">20</text>
+<text x="273.5" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">30</text>
+<text x="346.0" y="256" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">40</text>
+<text x="201.0" y="274" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">what is left of the 1,200 candidates a minute</text>
+<path d="M56,181.66666666666666 L128.5,181.66666666666666 L201.0,123.33333333333333 L346,123.33333333333333" fill="none" stroke="#f47230" stroke-width="2.2" stroke-linejoin="round"/>
+<text x="62" y="197.66666666666666" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="start">never fewer than 10</text>
+<text x="342" y="115.33333333333333" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">the full 20</text>
+<text x="16" y="300" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="start">A full first batch names 20, so about 60 new tasks a minute use the candidate budget up. Beyond that, batches shrink.</text></svg>

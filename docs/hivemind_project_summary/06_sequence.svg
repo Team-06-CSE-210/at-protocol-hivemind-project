@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="640" viewBox="0 0 760 640" font-family="'DM Sans', Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif"><defs><marker id="m1f1e1d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0.8 L10 5 L0 9.2 z" fill="#1f1e1d"/></marker><marker id="m1f1e1ds" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0.8 L0 5 L10 9.2 z" fill="#1f1e1d"/></marker><marker id="m257de0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0.8 L10 5 L0 9.2 z" fill="#257de0"/></marker><marker id="m257de0s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0.8 L0 5 L10 9.2 z" fill="#257de0"/></marker><marker id="mf47230" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0.8 L10 5 L0 9.2 z" fill="#f47230"/></marker><marker id="mf47230s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0.8 L0 5 L10 9.2 z" fill="#f47230"/></marker></defs><rect width="760" height="640" fill="#ffffff"/><text x="16" y="26" font-size="14.5" font-weight="700" fill="#1f1e1d" text-anchor="start">One ride, message by message</text>
+<text x="16" y="44" font-size="11.5" font-weight="400" fill="#6b6a65" text-anchor="start">Every message is a record in a space on the Hivemind PDS. Nobody calls anybody directly.</text>
+<rect x="18" y="58" width="124" height="30" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="80.0" y="76.5" font-size="12" font-weight="600" fill="#1f1e1d" text-anchor="middle">Requester</text>
+<rect x="218" y="58" width="124" height="30" rx="7" fill="#dfeafb" stroke="#257de0" stroke-width="1.2"/>
+<text x="280.0" y="76.5" font-size="12" font-weight="600" fill="#1f1e1d" text-anchor="middle">Hivemind PDS</text>
+<rect x="438" y="58" width="124" height="30" rx="7" fill="#f3f1ea" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="500.0" y="76.5" font-size="12" font-weight="600" fill="#1f1e1d" text-anchor="middle">Coordinator</text>
+<rect x="628" y="58" width="124" height="30" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="690.0" y="76.5" font-size="12" font-weight="600" fill="#1f1e1d" text-anchor="middle">Agents</text>
+<rect x="8" y="100" width="744" height="54" rx="6" fill="#fbfaf7" stroke="#fbfaf7" stroke-width="1.2"/>
+<text x="16" y="116" font-size="10.5" font-weight="700" fill="#6b6a65" text-anchor="start">Ask</text>
+<text x="16" y="170" font-size="10.5" font-weight="700" fill="#6b6a65" text-anchor="start">Route</text>
+<rect x="8" y="246" width="744" height="96" rx="6" fill="#fbfaf7" stroke="#fbfaf7" stroke-width="1.2"/>
+<text x="16" y="262" font-size="10.5" font-weight="700" fill="#6b6a65" text-anchor="start">Offer</text>
+<text x="16" y="358" font-size="10.5" font-weight="700" fill="#6b6a65" text-anchor="start">Rank</text>
+<rect x="8" y="388" width="744" height="130" rx="6" fill="#fbfaf7" stroke="#fbfaf7" stroke-width="1.2"/>
+<text x="16" y="404" font-size="10.5" font-weight="700" fill="#6b6a65" text-anchor="start">Assign</text>
+<text x="16" y="534" font-size="10.5" font-weight="700" fill="#6b6a65" text-anchor="start">Ride</text>
+<line x1="80" y1="88" x2="80" y2="626" stroke="#c9c6ba" stroke-width="1.2" stroke-dasharray="3 4"/>
+<line x1="280" y1="88" x2="280" y2="626" stroke="#c9c6ba" stroke-width="1.2" stroke-dasharray="3 4"/>
+<line x1="500" y1="88" x2="500" y2="626" stroke="#c9c6ba" stroke-width="1.2" stroke-dasharray="3 4"/>
+<line x1="690" y1="88" x2="690" y2="626" stroke="#c9c6ba" stroke-width="1.2" stroke-dasharray="3 4"/>
+<path d="M80,122 L280,122" fill="none" stroke="#1f1e1d" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m1f1e1d)"/>
+<text x="94" y="117" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="start">requester.request into the request intake</text>
+<circle cx="80" cy="122" r="8" fill="#1f1e1d" stroke="#fff" stroke-width="2"/>
+<text x="80" y="125.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+<path d="M280,142 L500,142" fill="none" stroke="#257de0" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m257de0)"/>
+<text x="294" y="137" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="start">the coordinator reads it</text>
+<circle cx="280" cy="142" r="8" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="280" y="145.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+<rect x="350" y="163" width="300" height="22" rx="5" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="500" y="178" font-size="10.5" font-weight="400" fill="#1f1e1d" text-anchor="middle">find the feeds, pick the 20 best-placed agents</text>
+<circle cx="350" cy="174" r="8" fill="#6b6a65" stroke="#fff" stroke-width="2"/>
+<text x="350" y="177.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+<path d="M500,200 L280,200" fill="none" stroke="#f47230" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mf47230)"/>
+<text x="486" y="195" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="end">create the task space; taskState: collecting</text>
+<circle cx="500" cy="200" r="8" fill="#f47230" stroke="#fff" stroke-width="2"/>
+<text x="500" y="203.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+<path d="M500,222 L280,222" fill="none" stroke="#f47230" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mf47230)"/>
+<text x="486" y="217" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="end">one dispatch per feed: coarse request, respondBy, candidates</text>
+<circle cx="500" cy="222" r="8" fill="#f47230" stroke="#fff" stroke-width="2"/>
+<text x="500" y="225.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+<path d="M280,266 L690,266" fill="none" stroke="#257de0" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m257de0)"/>
+<text x="294" y="261" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="start">the named agents read the dispatch</text>
+<circle cx="280" cy="266" r="8" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="280" y="269.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">6</text>
+<path d="M690,290 L280,290" fill="none" stroke="#1f1e1d" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m1f1e1d)"/>
+<text x="676" y="285" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="end">agent.offer (accept or decline) into the offer intake</text>
+<circle cx="690" cy="290" r="8" fill="#1f1e1d" stroke="#fff" stroke-width="2"/>
+<text x="690" y="293.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">7</text>
+<path d="M280,314 L500,314" fill="none" stroke="#257de0" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m257de0)"/>
+<text x="294" y="309" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="start">the coordinator reads the offers</text>
+<circle cx="280" cy="314" r="8" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="280" y="317.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">8</text>
+<rect x="350" y="353" width="300" height="22" rx="5" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="500" y="368" font-size="10.5" font-weight="400" fill="#1f1e1d" text-anchor="middle">at the next round: score the offers, match all open tasks</text>
+<circle cx="350" cy="364" r="8" fill="#6b6a65" stroke="#fff" stroke-width="2"/>
+<text x="350" y="367.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">9</text>
+<path d="M500,410 L280,410" fill="none" stroke="#f47230" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mf47230)"/>
+<text x="486" y="405" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="end">add the winner to the task space; signed assignment; taskState: assigned</text>
+<circle cx="500" cy="410" r="8" fill="#f47230" stroke="#fff" stroke-width="2"/>
+<text x="500" y="413.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">10</text>
+<path d="M500,432 L280,432" fill="none" stroke="#f47230" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mf47230)"/>
+<text x="486" y="427" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="end">the dispatches now name the winner</text>
+<circle cx="500" cy="432" r="8" fill="#f47230" stroke="#fff" stroke-width="2"/>
+<text x="500" y="435.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">11</text>
+<path d="M280,456 L690,456" fill="none" stroke="#257de0" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m257de0)"/>
+<text x="294" y="451" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="start">the winner reads the assignment and checks the signature</text>
+<circle cx="280" cy="456" r="8" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="280" y="459.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">12</text>
+<path d="M280,480 L80,480" fill="none" stroke="#257de0" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m257de0)"/>
+<text x="266" y="475" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="end">the requester sees who is coming</text>
+<circle cx="280" cy="480" r="8" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="280" y="483.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">13</text>
+<path d="M690,540 L280,540" fill="none" stroke="#1f1e1d" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m1f1e1d)"/>
+<text x="676" y="535" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="end">agent.progress: accepted, enRoute, arrived, inProgress, completed</text>
+<circle cx="690" cy="540" r="8" fill="#1f1e1d" stroke="#fff" stroke-width="2"/>
+<text x="690" y="543.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">14</text>
+<path d="M280,564 L80,564" fill="none" stroke="#257de0" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m257de0)"/>
+<text x="266" y="559" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="end">the requester follows along</text>
+<circle cx="280" cy="564" r="8" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="280" y="567.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">15</text>
+<path d="M280,588 L500,588" fill="none" stroke="#257de0" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m257de0)"/>
+<text x="294" y="583" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="start">the coordinator reads the progress</text>
+<circle cx="280" cy="588" r="8" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="280" y="591.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">16</text>
+<path d="M500,610 L280,610" fill="none" stroke="#f47230" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mf47230)"/>
+<text x="486" y="605" font-size="10" font-weight="400" fill="#1f1e1d" text-anchor="end">taskState: completed; the dispatches are deleted</text>
+<circle cx="500" cy="610" r="8" fill="#f47230" stroke="#fff" stroke-width="2"/>
+<text x="500" y="613.7" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">17</text></svg>
