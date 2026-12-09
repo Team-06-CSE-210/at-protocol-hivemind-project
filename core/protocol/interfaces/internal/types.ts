@@ -13,9 +13,9 @@ export type AtUri = l.AtUriString;
 export type Nsid = l.NsidString;
 export type Datetime = l.DatetimeString;
 export type TaskId = hivemind.defs.TaskId;
-// Space address: at:space/{authority DID}/{space type NSID}/{space key} (Spaces beta).
+/** Space address: at:space/{authority DID}/{space type NSID}/{space key} (Spaces beta). */
 export type SpaceRef = `at:space/${string}/${string}/${string}`;
-// Any record or payload, identified by its $type. Payload slots in the general records have this type.
+/** Any record or payload, identified by its $type. Payload slots in the general records have this type. */
 export type TypedObject = l.Unknown$TypedObject;
 
 // Shared types (com.hivemind-network.defs)
@@ -52,5 +52,5 @@ export type RoundTask = internal.hivemind.coordinator.defs.RoundTask;
 export type RoundAssignment =
 	internal.hivemind.coordinator.defs.RoundAssignment;
 
-// A record as the caller fills it in: the SDK adds $type and createdAt.
+/** A record as the caller fills it in: the SDK adds $type and createdAt. */
 export type Draft<RecordType> = Omit<RecordType, "$type" | "createdAt">;

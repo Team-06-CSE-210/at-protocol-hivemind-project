@@ -5,7 +5,7 @@
 // Used by: core/coordinator (task runner, stores, protocol observer), hivemind_sdk (requester and
 // agent), demo/autonomous_taxi/run_demo.ts
 
-// The knownValues of coordinator.taskState#phase.
+/** The knownValues of coordinator.taskState#phase. */
 export type TaskPhase =
 	| "collecting"
 	| "awaitingSelection"
@@ -17,7 +17,7 @@ export type TaskPhase =
 	| "noOffers"
 	| "expired";
 
-// Once a task reaches one of these, nobody writes to its space any more.
+/** Once a task reaches one of these, nobody writes to its space any more. */
 export const END_PHASES: ReadonlySet<string> = new Set<TaskPhase>([
 	"completed",
 	"failed",
@@ -27,7 +27,7 @@ export const END_PHASES: ReadonlySet<string> = new Set<TaskPhase>([
 	"expired",
 ]);
 
-// Whether a phase, as read from a record, ends its task; unknown phases do not.
+/** Whether a phase, as read from a record, ends its task; unknown phases do not. */
 export function isEndPhase(phase: string): boolean {
 	return END_PHASES.has(phase);
 }

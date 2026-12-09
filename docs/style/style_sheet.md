@@ -62,7 +62,7 @@ Titles are a few words naming what follows ("Space Interaction", "Credentials an
 
 ## 3. Comments
 
-- **`//` line comments only**, in TypeScript and JavaScript: no `/* … */` and no `/** … */`, also above exported types and their fields. Two places have no other form and keep the block: a lint directive in JSX (`{/* biome-ignore … */}`) and CSS.
+- **`//` line comments.** `/** … */` only where an editor tooltip helps a caller: on exported types, interfaces and their members. No plain `/* … */` blocks; a comment in JSX is a `//` line inside its braces. Two places have no other form and keep the block: a lint directive in JSX (`{/* biome-ignore … */}`) and CSS.
 - **A short comment above each logical step**, saying *what* the step does and *why*, never re-telling the code line by line:
   ```ts
   // First sync of this writer: whole repo; afterwards: only new operations

@@ -33,7 +33,7 @@ import { ATTESTATION_KEY_FRAGMENT } from "../core/protocol/protocol_config/coord
 // Dependencies
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-// Why an assignment was refused.
+/** Why an assignment was refused. */
 export type AttestationRejectionReason =
 	// No attestation with a key ID and signature bytes, or a record DAG-CBOR cannot encode
 	| "malformedAssignment"
@@ -53,9 +53,9 @@ export type AttestationRejectionReason =
 	| "badSignature";
 
 export interface AttestationRejection {
-	// The assignment's task, if it names one.
+	/** The assignment's task, if it names one. */
 	taskId: TaskId | undefined;
-	// The key the attestation names, if it names one.
+	/** The key the attestation names, if it names one. */
 	keyId: string | undefined;
 	reason: AttestationRejectionReason;
 }
