@@ -35,7 +35,7 @@ This repository holds the protocol, the coordinator, the SDK for participants an
 
 Every code folder has an overview named `_<folder>.md`. Read that first. Imports point toward `core/` and never out of it; only `core/coordinator/main.ts` imports from `services/`.
 
-`docs/Hivemind Glossary.md` and `docs/Hivemind Preliminary Prototype Summary.md` describe the first prototype. They are kept as they were and do not describe this code.
+`docs/Hivemind Project Summary.md` is the technical report of what the project built: architecture, protocol, the path of a request, every decision, and how this version differs from the prototype. `docs/Hivemind Glossary.md` and `docs/Hivemind Preliminary Prototype Summary.md` describe that first prototype. They are kept as they were and do not describe this code.
 
 The [offer-routing guide](docs/offer_routing.md) explains the path from feed dispatches to agent
 answers and coordinator storage, including record identity, refinement, retries and withdrawal.
