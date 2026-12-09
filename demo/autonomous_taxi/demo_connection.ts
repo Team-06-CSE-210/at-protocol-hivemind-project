@@ -302,6 +302,8 @@ export async function connectToPds(
 	environment: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<DemoConnection> {
 	const { identity, runtime, observer: observerConfig } = target.configs;
+	// From here on a request is one of this run's
+	const connectedAt = Date.now();
 	const didResolver = identityResolverFor(identity.plcUrl, new MemoryCache());
 	// Where the demo's accounts live, and every firehose with records the protocol log needs: the
 	// coordinator's, which name the accounts' PDS if it has one of its own (ADR-019); else, as
@@ -362,6 +364,8 @@ export async function connectToPds(
 				includeRecords: true,
 				spaceRetryMs: config.networkRetryMs,
 				followOfferIntake: target.followOfferIntake ?? true,
+				// Only this run's rides: the intake still holds the requests of earlier runs
+				tasksSince: connectedAt,
 			},
 		);
 		await observer.start();
