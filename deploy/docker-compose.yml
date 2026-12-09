@@ -3,6 +3,15 @@
 # compose from this folder.
 name: hivemind
 
+# How many files and connections a service may have open at once. Docker starts a container with
+# 1,024, and a Node process keeps what it starts with. The PDS holds about three files for every
+# account database it keeps open and a connection for every request in flight: with some 500
+# accounts it sits at two thirds of 1,024 when quiet and passes it when they all log in at once.
+# Past the limit Node resets every new connection and logs nothing, so Caddy answers 502 and the
+# demo runner cannot start (deploy/_deploy.md, Open files)
+x-open-files: &open-files
+  nofile: 65536
+
 services:
   # HTTPS for the PDS, the handles of its accounts, the coordinator and the demo (Caddyfile)
   caddy:
@@ -37,6 +46,7 @@ services:
       dockerfile: deploy/Dockerfile.pds
     restart: unless-stopped
     env_file: ./pds.env
+    ulimits: *open-files
     environment:
       PDS_HOSTNAME: ${PDS_HOSTNAME:?set PDS_HOSTNAME in deploy/.env}
       PDS_PORT: "2583"
@@ -74,6 +84,7 @@ services:
     env_file:
       - path: ./demo-pds.env
         required: false
+    ulimits: *open-files
     environment:
       PDS_HOSTNAME: ${DEMO_PDS_HOSTNAME:-}
       PDS_PORT: "2583"
@@ -104,6 +115,7 @@ services:
       dockerfile: deploy/Dockerfile.coordinator
     restart: unless-stopped
     env_file: ./coordinator.env
+    ulimits: *open-files
     volumes:
       - ./hivemind.json:/config/hivemind.json:ro
       - coordinator-data:/data
@@ -124,6 +136,7 @@ services:
     # On a stop the runner signs everyone out and deletes their riders first (run_demo.ts)
     stop_grace_period: 20s
     env_file: ./demo.env
+    ulimits: *open-files
     environment:
       DEMO_USER: ${DEMO_USER:-hivemind}
     command:
