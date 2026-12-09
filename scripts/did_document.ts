@@ -1,19 +1,17 @@
-/*
- * Builds the coordinator's did:web document for production (ADR-006).
- *
- * Logs in as the coordinator account, takes the keys and services the Hivemind PDS keeps for
- * it (com.atproto.identity.getRecommendedDidCredentials), adds #hivemind_attestation and
- * #hivemind_coordinator, and writes the result. The team's web host then serves it at
- * https://<webDomain>/.well-known/did.json. Run it again after rotating the attestation key or
- * moving the coordinator's XRPC server; the coordinator refuses to start until both entries
- * match (core/coordinator/main.ts).
- *
- * Both secrets come from the environment (core/coordinator/config/environment_config.ts):
- *   HIVEMIND_ACCOUNT_PASSWORD=... HIVEMIND_ATTESTATION_KEY=... \
- *   node dist/scripts/did_document.js [output file, default: stdout]
- *
- * Run with: npm run build && node dist/scripts/did_document.js did.json
- */
+// Builds the coordinator's did:web document for production (ADR-006).
+//
+// Logs in as the coordinator account, takes the keys and services the Hivemind PDS keeps for
+// it (com.atproto.identity.getRecommendedDidCredentials), adds #hivemind_attestation and
+// #hivemind_coordinator, and writes the result. The team's web host then serves it at
+// https://<webDomain>/.well-known/did.json. Run it again after rotating the attestation key or
+// moving the coordinator's XRPC server; the coordinator refuses to start until both entries
+// match (core/coordinator/main.ts).
+//
+// Both secrets come from the environment (core/coordinator/config/environment_config.ts):
+//   HIVEMIND_ACCOUNT_PASSWORD=... HIVEMIND_ATTESTATION_KEY=... \
+//   node dist/scripts/did_document.js [output file, default: stdout]
+//
+// Run with: npm run build && node dist/scripts/did_document.js did.json
 import { writeFileSync } from "node:fs";
 import { P256Keypair } from "@atproto/crypto";
 import { logInCoordinator } from "../core/coordinator/authentication/account_session.js";

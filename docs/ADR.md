@@ -609,3 +609,79 @@ Reproduced on a local PDS (40 taxis, 20 riders, the runner and the coordinator s
 - An agent that never reports a status is not affected: only an `available` status starts the window. An agent that dies and does not come back still holds its task. A deadline for that needs the coordinator to count on the status heartbeat (every 5 min from the SDK), which it does not yet.
 - An agent whose `completed` cannot be written for longer than the window, after its `available` status was, has its task marked failed. The agent is free either way.
 - Tasks stranded before this change are not ended by it until their agents report a status again, which every running agent does within 5 minutes.
+
+## ADR-025: The deployment can register identities at a PLC directory of its own
+
+Date: 2026-12-09. Status: proposed (feat/own-plc-directory).
+
+### Context
+
+Every account on a PDS has a `did:plc`, and the PDS registers it at a PLC directory when it creates the account. The deployment used the public one, `plc.directory` (ADR-011). That directory limits how many identities one server may register and publishes no number.
+
+The demo's accounts are synthetic: taxis, crowd riders and a rider for every person who signs in. To find the system's limits they are needed in large numbers and quickly: the server was raised from 200 taxis and 40 riders to 400 and 120, and the aim is 10,000 and 6,000. On the evening of the raise, about 280 new accounts within a few minutes went through; then the directory refused. The PDS passes that on as "Unable to perform PLC operation", and the people who tried to sign in next could not get a rider. Nothing was wrong with the invite codes or the accounts that existed.
+
+At a pace the public directory might tolerate (ten a minute was the guess), 16,000 accounts take more than a day, with no promise that they go through; and registering thousands of throwaway identities there is what its limits are for.
+
+### Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| Stay on `plc.directory`: accounts made slowly ahead of time, riders' accounts used again | identities stay public; no new service | days for a large fleet; the limit is unknown and someone else's; a sign-in with no account ready still depends on it |
+| **A PLC directory of our own, laid over the public one** | any number of accounts at once; nothing outside is asked when a person signs in; the address was a setting everywhere already (`identity.plcUrl`, `PDS_DID_PLC_URL`), and the tests run on a private directory of the same software | new identities are known only inside the deployment; one more process and one more file to back up |
+| A directory of our own instead of the public one | the simplest to reason about | the coordinator's identity and every account that exists would have to be made anew |
+| `did:web` for the synthetic accounts | no directory at all | the PDS creates `did:plc` accounts; `did:web` needs a document served per account and a different sign-up |
+
+### Decision
+
+- **The deployment runs its own PLC directory** (`core/hivemind_pds/plc_directory.ts`, service `plc`): `@did-plc/server`, the server `plc.directory` runs and the local test network starts in memory. Every operation is checked by `@did-plc/lib` as there. Its operations are kept in one SQLite file (WAL, written to disk before an answer, as the coordinator's stores, ADR-022) instead of the server's Postgres, which would be one more service for a log that only grows.
+- **It lies over the public directory.** A new identity (an operation with no previous one) is registered here. A request about an identity that is not held here, read or update, is passed on to `plc.directory`. So the coordinator's identity and the accounts made before stay what they are, and only new identities are private.
+- **One switch** (`deploy/use_plc.sh own | public | status`) sets the directory's address for the PDS (`PDS_DID_PLC_URL`) and for the coordinator and the demo runner (`identity.plcUrl`) and starts them again. The directory itself always runs; with the public address in use, no one asks it.
+- **The PDS resolves DIDs at an `http://` directory with the plain fetch** (`deploy/pds_server.mjs`). Its resolver otherwise refuses `http:` and private addresses, to keep requests it makes for others out of the inside of a network; without the exemption it creates an account and then cannot resolve it ("Forbidden protocol"). The directory's address is the operator's setting, and everything else the PDS fetches stays guarded. The coordinator's resolver already did the same for the local network.
+- The protocol does not change: records, spaces, attestations and DID documents are as before. Only where a `did:plc` is looked up differs.
+
+### Consequences
+
+- Accounts are made as fast as the PDS makes them: 30 in 1.5 s on the test machine against the production PDS, so thousands are a matter of minutes, and a sign-in no longer waits for a service outside the deployment.
+- **Identities registered here cannot be resolved by anyone outside the deployment**: not by Bluesky's relay or app, not by another PDS. The demo uses neither. A deployment whose accounts should take part in the public network stays on, or switches back to, `plc.directory`.
+- **Switching back leaves the synthetic accounts behind.** With the public address in use, the accounts made on the own directory still log in at the PDS, but their identities cannot be resolved (the PDS answers from its cache for up to a day, the coordinator not at all). The demo must then run at a size whose accounts were made on `plc.directory`; `use_plc.sh public` says how many identities are affected. Switching to the own directory again makes them usable again.
+- Reads of the older, public identities still go to `plc.directory`, through the own directory, as often as the PDS and the coordinator ask (both cache). If the public directory cannot be reached, those identities cannot be resolved anew; the ones registered here can.
+- The directory's file (`plc-data` volume) is part of the backup. Losing it loses every identity registered here: their accounts would have to be made again.
+- The directory is reachable only from the other containers. It takes operations from whoever reaches it, as a PLC directory does: each must be signed by a key the identity names.
+- Checked: the directory with the PLC client the PDS uses (registering, updating, refusing an operation signed with a foreign key, a restart, passing reads and updates on, 40 registrations at once), and the production PDS (`deploy/pds_server.mjs`, not the test build) switched from a stand-in public directory to the own one and back. Not checked: `plc.directory` itself as the upstream, which the test machine cannot reach.
+
+## ADR-026: Records stay on the PDS; the demo clears its requests between sessions
+
+Date: 2026-12-09. Status: proposed (fix/observer-this-run).
+
+### Context
+
+A request is a record in the rider's repository, in the request intake space. Nothing removes it when its ride ends, and the same holds for offers, task states and assignments: what was written stays on the PDS. The coordinator and the demo runner read the request intake from its beginning at every start.
+
+For a production network that is what we want. A restart or a crash must not lose the requests and tasks of real riders: the coordinator picks up from its own store and from what the spaces still hold, and the records are what a later dispute or bill refers to.
+
+For the demo it became a fault. A session's rides are worth nothing once the session is over, yet they stayed. After a run with 2,000 taxis and 1,200 riders the intake held thousands of requests, and at every start the runner's protocol observer followed the task space of each one, retrying a failed call every 250 ms. The runner opened 14,000 to 26,000 connections to the PDS during a start, calls failed with "other side closed", and a login caught among them ended the runner, again and again. With the protocol log off the same runner started at once.
+
+### Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| Leave everything, read everything | nothing to build | every start pays for every earlier session; the demo stopped starting |
+| A requester deletes its request when the ride ends | the intake never grows | changes the protocol for everyone: production loses the record it wants to keep, and a deleted request means "cancel" today |
+| Empty the PDS's data folder between sessions | nothing left at all | loses the accounts, the identities and the coordinator's set-up with them |
+| **Keep the records by default; the demo clears its own requests between sessions and reads only its own session** | production keeps what it needs; a demo start costs the same whatever ran before; no change to the protocol | two rules to know: what the protocol keeps, and what the demo throws away |
+
+### Decision
+
+- **The protocol and the coordinator keep requests.** No part of the core deletes a request after its ride. How long a production network keeps records, and who may ask for their removal, is a retention rule still to be written; it is not decided here.
+- **The demo always clears between sessions.** When the runner starts on a PDS, each of its riders that existed before deletes its own records in the request intake (`Participant.clearRequests`, `com.atproto.space.clearRecords`), before it registers. A requester may delete its own records, so this needs no new right.
+- **Riders the session does not use are cleared by hand** (`demo/autonomous_taxi/clear_requests.ts`): after a session with a larger crowd, the accounts beyond the current one still hold their requests (`deploy/_deploy.md`, Stop, update, back up).
+- **The demo's protocol log follows only this session's tasks** (`ObserverConfig.tasksSince`, set to when the runner connects). An earlier request is still logged as a record of the intake; its task space is not followed. Without the setting, as the coordinator's own observer runs (`--log`), every request is followed as before.
+
+### Consequences
+
+- A demo start no longer grows with what ran before it. Checked on a local PDS with 60 taxis and 30 riders: the second start saw the 30 requests of the first session and read nothing of their tasks, and the third start saw none of them. The observer reads the intake before the riders have cleared it, so a start still sees the requests of the session just before it, once.
+- A demo ride leaves no request behind once the next session starts. Whoever wants to keep a session's protocol writes its log to a file (`run_demo.ts --log`).
+- Rides under way when the runner stops are not ended by the clearing: in the check the coordinator kept those tasks until it failed them as it does after any restart of the runner (ADR-024).
+- Offers, task spaces and the coordinator's own records are not cleared. Offers stay in the offer intake, which the coordinator also reads at every start; they did not keep the runner from starting, and clearing them the same way is the next step if starts get slow.
+- The rule is the demo's alone. A deployment for real riders must not run `clear_requests.ts` and has no runner that clears: there the records are the point.
+

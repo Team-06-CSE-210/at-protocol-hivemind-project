@@ -1,11 +1,9 @@
-/*
- * The phases of coordinator.taskState (core/protocol/interfaces/external/task_lifecycle.md), and
- * which of them end a task. Kept here once, so the coordinator, the SDK and the demo agree on when
- * nobody writes to a task space any more.
- *
- * Used by: core/coordinator (task runner, stores, protocol observer), hivemind_sdk (requester and
- * agent), demo/autonomous_taxi/run_demo.ts
- */
+// The phases of coordinator.taskState (core/protocol/interfaces/external/task_lifecycle.md), and
+// which of them end a task. Kept here once, so the coordinator, the SDK and the demo agree on when
+// nobody writes to a task space any more.
+//
+// Used by: core/coordinator (task runner, stores, protocol observer), hivemind_sdk (requester and
+// agent), demo/autonomous_taxi/run_demo.ts
 
 /** The knownValues of coordinator.taskState#phase. */
 export type TaskPhase =

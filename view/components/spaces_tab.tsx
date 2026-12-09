@@ -138,7 +138,9 @@ function FeedRow({
 				<span className={`access-tag access-tag--${feed.access}`}>
 					{feed.access === "private" ? "Private" : "Public"}
 				</span>
-				{/* Rides must start and end in the zone (ADR-014) */}
+				{
+					// Rides must start and end in the zone (ADR-014)
+				}
 				{feed.coversWholeTask === true && (
 					<span
 						className="access-tag access-tag--private"

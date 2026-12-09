@@ -266,7 +266,9 @@ function ShareChart({
 								)
 								.join(" ")}
 						/>
-						{/* A dot where a round had requests of its own; larger under the pointer */}
+						{
+							// A dot where a round had requests of its own; larger under the pointer
+						}
 						{shares.map((round, index) => {
 							const own = sumOf(steps[index] ?? []) > 0;
 							if (round === undefined || (!own && index !== hovered)) {
@@ -287,9 +289,11 @@ function ShareChart({
 					</g>
 				))}
 			</svg>
-			{/* The same numbers for a screen reader. Hidden through a box around the table: a table
-			    takes the size of its content, whatever size it is given, and its caption lies
-			    outside what the table itself clips */}
+			{
+				// The same numbers for a screen reader. Hidden through a box around the table: a table
+				// takes the size of its content, whatever size it is given, and its caption lies
+				// outside what the table itself clips
+			}
 			<div className="visually-hidden">
 				<table>
 					<caption>{title}, requests per assignment round</caption>

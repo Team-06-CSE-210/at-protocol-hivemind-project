@@ -4,17 +4,19 @@ How to run Hivemind on a server with a domain, so the taxi demo runs on a real n
 
 | File | What it is |
 | --- | --- |
-| `docker-compose.yml` | The five services: `caddy` (HTTPS), `pds`, `coordinator`, `demo` (the demo runner) and `view` (its map), all but Caddy built from this repository. |
+| `docker-compose.yml` | The six services: `caddy` (HTTPS), `pds`, `plc` (the PLC directory of our own), `coordinator`, `demo` (the demo runner) and `view` (its map), all but Caddy built from this repository. Two more start only with their profile: `demo-pds` and `osrm`. |
 | `Caddyfile` | HTTPS for the PDS, the handles of its accounts (certificates on demand), the coordinator, the demo's page (which signs people in itself) and the PDS's notifications to the demo runner (ADR-016). |
 | `Dockerfile.pds`, `pds_server.mjs` | The PDS's image: `@atproto/pds` from the lockfile, so it speaks the same Spaces public beta as the coordinator (`@atproto/pds` 0.6.4, ADR-015). A published atproto image of another version may speak a different Spaces API. `pds_server.mjs` also answers Caddy's `/tls-check`, which this `@atproto/pds` does not serve. |
 | `Dockerfile.coordinator` | The coordinator's image: builds the repository, keeps only what `main.js` needs. The demo runner uses it too. |
 | `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
 | `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
 | `docker-compose.cpus.yml` | Optional: each PDS, the coordinator and the demo runner on a core of their own, on a server with six cores (Pinning the services to cores). |
+| `plc_server.mjs` | The deployment's own PLC directory, the `plc` service (A PLC directory of our own, ADR-025). |
+| `use_plc.sh` | The switch between `plc.directory` and the own PLC directory: `own`, `public`, `status`. |
 | `prepare_osrm.sh` | Optional: downloads the roads of the demo's area and prepares them for a route service of the deployment's own, the `osrm` service (Routes of our own). |
 | `.env.example` | Host names and the certificate contact, for `docker compose`. Not secret. |
 | `coordinator.env.example` | The coordinator's two secrets, empty. |
-| `demo.env.example` | The demo runner's three secrets, and the optional route service (the URL of our own, or a Mapbox token), empty. |
+| `demo.env.example` | The demo runner's secrets (the sign-in password, the demo accounts' password, the PDS admin password or an invite code, the coordinator's password), the demo's size and the optional route service (the URL of our own, or a Mapbox token), empty. |
 | `hivemind.example.json` | The deployment's config: the coordinator's (`main.js --config`) and the demo's (`demo.handleDomain`). Not secret. |
 
 The PDS's settings and secrets come from `core/hivemind_pds/pds.env.example`. Filled-in copies (`.env`, `pds.env`, `demo-pds.env`, `coordinator.env`, `demo.env`, `demo-access.txt`, `hivemind.json`), the sites enabled in `sites/`, `data/` and `backup/` stay out of git (`.gitignore`).
@@ -292,6 +294,35 @@ One PDS is a single Node process and uses one core, however many the server has;
 
 The demo creates its accounts anew on the second PDS; those on the first stay, unused. To go back, undo step 6 and remove the profile from `.env`.
 
+## A PLC directory of our own (optional)
+
+Every new account is also a new identity (`did:plc`) at a PLC directory. The public one, `plc.directory`, limits how many one server may register: about 280 new accounts within a few minutes were followed by refusals, "Unable to perform PLC operation" in a sign-in and in `docker compose logs demo`. The demo's taxis and riders are synthetic accounts, needed in large numbers to find the system's limits, so the deployment brings a directory of its own (ADR-025). It registers any number of identities at once, and asks `plc.directory` about the ones it does not hold, so the coordinator's account and the accounts made before stay valid.
+
+The service `plc` always runs; it is used once the switch points at it:
+
+```
+./use_plc.sh own
+```
+
+sets `PDS_DID_PLC_URL` in `pds.env` (and `demo-pds.env`) and `"plcUrl"` in `hivemind.json` to `http://plc:2582` and starts the PDS, the coordinator and the demo runner again. Everyone is signed out for that minute. From then on a larger size (`HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD` in `demo.env`) and every sign-in get their accounts at once.
+
+```
+./use_plc.sh status
+```
+
+says which directory is in use and how many identities the own one holds, and
+
+```
+./use_plc.sh public
+```
+
+switches back. What to know:
+
+- **Identities registered at the own directory exist only in this deployment.** No one outside (Bluesky's relay and app, another PDS) can resolve them. The demo needs neither.
+- **After switching back, the accounts made on the own directory cannot be used**: they still log in, but their identities cannot be resolved. Set the demo's size back to what was made on `plc.directory` before; `use_plc.sh public` says how many identities are affected. They work again after `./use_plc.sh own`.
+- **Back it up.** The directory keeps its identities in the `plc-data` volume (`/plc/plc.sqlite`); losing it means making their accounts again. Copy it with the rest (Stop, update, back up): `docker compose stop plc`, then `docker compose run --rm --no-deps --user root -v "$PWD/$backup:/backup" plc sh -c "cp -a /plc /backup/plc"`, then `docker compose start plc`.
+- The directory is reachable only from the other containers. `docker compose logs plc` says at its start how many identities it holds.
+
 ## Routes of our own (optional)
 
 The demo's taxis ask a route service for every ride and, where they can, for every offer. Mapbox allows 300 requests a minute and bills beyond its free tier; FOSSGIS's public OSRM allows one a second. An OSRM server of the deployment's own (the same open-source engine, BSD licence, on OpenStreetMap's roads) has neither limit and answers in a few milliseconds inside the server, so every offer is priced along the roads (ADR-023; `demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads). Its times are those of OSRM's car profile, without live traffic. Nothing changes until all of the steps below are done; a deploy without them asks Mapbox or FOSSGIS as before.
@@ -322,6 +353,16 @@ The demo's taxis ask a route service for every ride and, where they can, for eve
 
 After `prepare_osrm.sh` ran again, the service reads the new files once it is created anew: `docker compose up -d --force-recreate osrm`. If the service is down, the taxis fall back to straight-line estimates and straight rides, and the runner's log says so (`Route service (taxis drive in straight lines; …)`). To go back, empty `HIVEMIND_OSRM_URL`, start the demo again and remove the profile from `.env`. `data/osrm` holds nothing of the deployment's own: on another server, run step 1 there instead of copying it.
 
+## Open files
+
+Each PDS, the coordinator and the demo runner may have 65,536 files and connections open at once (`ulimits` in `docker-compose.yml`), where Docker's default is 1,024. The PDS needs it first: it holds about three files for every account database it keeps open and a connection for every request in flight, and with 400 taxis and 120 riders it had 686 open when quiet and 885 just after a start, which leaves little of 1,024 for the moment every account logs in at once. A Node process past its limit resets every new connection and logs nothing: Caddy's log shows `connection reset by peer` and 502 for the PDS, the PDS's log shows nothing, and the demo runner starts again and again.
+
+The limit of a running service, and how many it has open:
+
+```
+docker compose exec pds sh -c 'ulimit -n; ls /proc/1/fd | wc -l'
+```
+
 ## Pinning the services to cores
 
 Each PDS, the coordinator and the demo runner is one Node process and uses one core, however many the server has. On a server with six cores and twelve threads (a Xeon E-2236, say), `docker-compose.cpus.yml` gives each of them a physical core of its own, both of its threads: the PDS, the second PDS (if there is one), the coordinator and the runner one each, Caddy, the map and the route service (if there is one) the last two. Nothing else changes; without the file in `COMPOSE_FILE` the containers run on every core as before.
@@ -330,7 +371,7 @@ Each PDS, the coordinator and the demo runner is one Node process and uses one c
    ```
    lscpu -e=CPU,CORE
    ```
-   Two CPUs with the same `CORE` share it. The defaults assume CPU n and n+6 on core n (0 and 6, 1 and 7, …), as Intel's numbering usually is. Where it differs, set `PDS_CPUS`, `DEMO_PDS_CPUS`, `COORDINATOR_CPUS`, `DEMO_CPUS`, `CADDY_CPUS`, `VIEW_CPUS` and `OSRM_CPUS` in `.env` (`.env.example` lists them).
+   Two CPUs with the same `CORE` share it. The defaults assume CPU n and n+6 on core n (0 and 6, 1 and 7, …), as Intel's numbering usually is. Where it differs, set `PDS_CPUS`, `DEMO_PDS_CPUS`, `COORDINATOR_CPUS`, `DEMO_CPUS`, `CADDY_CPUS`, `VIEW_CPUS`, `OSRM_CPUS` and `PLC_CPUS` in `.env` (`.env.example` lists them).
 2. Use the file, from now on also in every deploy:
    ```
    echo "COMPOSE_FILE=docker-compose.yml:docker-compose.cpus.yml" >> .env
@@ -450,8 +491,19 @@ To deploy a commit by hand: `hivemind-deploy <full commit hash>` on the server. 
 
 ## Stop, update, back up
 
-- Stop: `docker compose down` (the data stays in `data/pds` and the `coordinator-data` volume).
+- Stop: `docker compose down` (the data stays in `data/pds` and the `coordinator-data` and `plc-data` volumes).
 - Update: a push to `develop` deploys itself (Continuous deployment). By hand: `hivemind-deploy <full commit hash>`.
+- Clear old requests (ADR-026): a request stays in the request intake after its ride, and the coordinator and the demo runner read the whole intake at every start. The runner clears the requests of the riders it uses when it starts. After a run with a larger crowd, clear the others too, with the runner stopped and `<n>` the largest crowd the server has run:
+  ```
+  docker compose stop demo
+  ```
+  ```
+  docker compose run --rm --no-deps demo node dist/demo/autonomous_taxi/clear_requests.js --network /config/hivemind.json --crowd <n>
+  ```
+  ```
+  docker compose up -d demo
+  ```
+  It prints how many riders it cleared. Rides that were under way end as they do at any restart of the runner (ADR-024).
 - Back up into a new folder each time: the six filled-in files with the secrets, `data/pds`, and the coordinator's database (registrations, feed members, tasks) from the `coordinator-data` volume. The services are stopped while their SQLite files are copied, which the containers own, so that copy runs as root:
   ```
   backup="backup/$(date +%Y-%m-%d-%H%M)"
@@ -468,4 +520,6 @@ To deploy a commit by hand: `hivemind-deploy <full commit hash>` on the server. 
   ```
   docker compose start pds coordinator demo
   ```
+  With the PLC directory of our own in use, copy its volume too (A PLC directory of our own, Back it up).
+
   The folder holds every secret of the deployment: keep a copy off the server, as safe as the secrets themselves. Losing `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` means losing control of every DID the PDS created.

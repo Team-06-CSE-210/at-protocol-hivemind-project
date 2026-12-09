@@ -16,11 +16,9 @@ import type {
 	TaskState,
 } from "./types.js";
 
-/*
- * Storage of the coordinator. Implemented in core/coordinator/data/: SQLite for running, in memory
- * for tests. The stored shapes are compositions of protocol messages and add no message types of
- * their own.
- */
+// Storage of the coordinator. Implemented in core/coordinator/data/: SQLite for running, in memory
+// for tests. The stored shapes are compositions of protocol messages and add no message types of
+// their own.
 
 /** Registered participants: requesters, operators and agents. */
 export interface ParticipantStore {

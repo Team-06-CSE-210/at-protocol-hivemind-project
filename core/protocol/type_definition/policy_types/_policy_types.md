@@ -1,6 +1,6 @@
 # Space policies
 
-Spaces are Hivemind's topics: each file here defines one space type, who may read it and which role may write which record type into it. The coordinator is the authority of every space, reads these files to create spaces and answer access checks, and tests read them to catch records written in the wrong place.
+Spaces are Hivemind's topics: each file here (`request_intake.json`, `offer_intake.json`, `feed.json`, `task.json`) defines one space type, who may read it and which role may write which record type into it. The coordinator is the authority of every space, reads these files to create spaces and answer access checks, and tests read them to catch records written in the wrong place.
 
 Each space type is also a lexicon (`"type": "space"`) in `msg_types/general/network/space/`, which names the collections a space of that type holds. These files add what a lexicon cannot say: the policy the coordinator creates the space with and which role may read and write. The format is our own.
 
