@@ -6,7 +6,7 @@ The taxi network end to end (D1, #41), shown on the demo page in `view/` (D2, #2
 | --- | --- |
 | `run_demo.ts` | Entry point (`npm run demo`): sets up the network and the event stream, shows the protocol log, runs the rides the page asks for (or, headless, the scenario's ride) |
 | `demo_connection.ts` | Where the participants act (`--network`): in memory, with `startInMemoryCoordinator` and its protocol observer in this process; or on a PDS, where the demo accounts log in (or are created) and an observer reads as the coordinator if its password is at hand |
-| `demo_network.ts` | The participants and their onboarding in the order of README step 7 (items 2 to 4), the same on either network: the feed owners and their zones (declared with `declareFeed`), the operators and their taxis (each a `HivemindAgent` that verifies its assignments against the coordinator's attestation key; on a private zone the owner allows it with `setFeedMember`), the rider |
+| `demo_network.ts` | The participants and their onboarding in the order of README, What the demo sets up, the same on either network: the feed owners and their zones (declared with `declareFeed`), the operators and their taxis (each a `HivemindAgent` that verifies its assignments against the coordinator's attestation key; on a private zone the owner allows it with `setFeedMember`), the rider |
 | `rider_app.ts` | `RiderApp`: the rider's app, one ride at a time; checks that the stops lie near a road (one check per pair of places, also for the roadside points the page shows), requests the ride and follows it through the task handle until it ends, then closes the handle (one whose task was cancelled after the assignment stays open otherwise), selects and cancels |
 | `demo_commands.ts` | The commands the page posts: checked, then carried out as the participant who would do it |
 | `event_stream.ts` | `EventStream`: the current state, the server-sent events, and the command endpoint |
@@ -72,7 +72,7 @@ A request goes to every zone that serves rides and covers the pickup, so the fir
 | Option (`npm run demo -- …`) | What it does |
 | --- | --- |
 | `--network memory` | The default: everything in this process, on the in-memory network |
-| `--network local` | The local PDS (`npm run pds:local`) and the coordinator started with `npm run coordinator -- --local` (README, steps 5 to 7) |
+| `--network local` | The local PDS (`npm run pds:local`) and the coordinator started with `npm run coordinator -- --local` (README, On a local PDS) |
 | `--network <file>` | A deployed PDS and coordinator, from the deployment's config file (`deploy/hivemind.json`, `deploy/_deploy.md`); its `demo.pdsUrl`, if set, is the PDS the demo's accounts live on (ADR-019) |
 | `--demo-pds` | With `--network local`: the demo's accounts on the second local PDS (`npm run pds:local -- --demo-pds`, handles under `.test2`), and the coordinator following its firehose too (its config's `runtime.moreFirehoseUrls`: `["ws://localhost:2584"]`) |
 | `--headless` | Runs the scenario's ride at once, without the page, and ends with it: exit code 0 if the ride completed and the protocol log shows no anomaly, 2 if it completed but the protocol log was off or did not show the ride's end in time, 1 otherwise |

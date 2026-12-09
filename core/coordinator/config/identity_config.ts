@@ -38,7 +38,7 @@ export const DEFAULT_IDENTITY_CONFIG: IdentityConfig = {
 	attestationKeyFragment: ATTESTATION_KEY_FRAGMENT,
 };
 
-// The local Hivemind PDS of core/hivemind_pds/start_local.ts (README step 5): its fixed ports and
+// The local Hivemind PDS of core/hivemind_pds/start_local.ts (README, On a local PDS): its fixed ports and
 // the coordinator account it creates. The coordinator's DID is a did:plc, read at login.
 export const LOCAL_IDENTITY_CONFIG: IdentityConfig = {
 	...DEFAULT_IDENTITY_CONFIG,
