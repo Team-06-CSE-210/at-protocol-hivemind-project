@@ -185,7 +185,29 @@ The second form tests a branch before it is merged. While the server runs a bran
 
 The Info tab of the page shows the same from the protocol's side: how many requests found a taxi, and on which search.
 
-After the PDS restarts, the runner fails a few times with `fetch failed` and Docker waits up to a minute between tries. It then logs `enrolled …` lines and, some minutes later, `Ready`. If it keeps restarting, stop it, wait a minute and start it: `docker compose stop demo`, then `docker compose up -d demo`.
+### Restarting cleanly
+
+When the services do not come back by themselves, or after changing several settings at once, stop everything and start it again. Nothing is lost: the settings files, the PDS's data, the coordinator's database and the PLC directory stay where they are.
+
+1. Look at the state first:
+   ```
+   docker compose ps
+   tail -5 /var/log/hivemind-deploy.log
+   ```
+   If the log shows a deploy still running or rolling back, wait for it to finish.
+2. Stop and start. Never add `-v` to `down`: it deletes the data volumes.
+   ```
+   docker compose down
+   docker compose up -d
+   ```
+3. Follow the runner until `Ready`:
+   ```
+   docker compose logs -f demo
+   ```
+
+This starts the commit that is checked out, with the settings as they are. Rebooting the machine (`reboot`) restarts them too: services that were running start again once Docker is up. After a `docker compose down` they are gone until the next `docker compose up -d`.
+
+After any restart of the PDS, the runner fails a few times with `fetch failed`, and Docker waits up to a minute between tries. It then logs `enrolled …` lines and, some minutes later, `Ready`. If only the runner keeps restarting, stop it, wait a minute and start it: `docker compose stop demo`, then `docker compose up -d demo`.
 
 ### Cores
 
