@@ -1,5 +1,6 @@
 import type { CommandLimits } from "../demo_events.js";
 import type { PlaceNamesConfig } from "../place_names.js";
+import type { MonitorConfig } from "../request_monitor.js";
 import type { RideFeeConfig } from "../ride_fees.js";
 import type { OsrmRoutingConfig } from "../simulation/road_routes.js";
 import type { UsersConfig } from "../user_sessions.js";
@@ -43,6 +44,8 @@ export interface DemoConfig {
 	// What operators pay Hivemind in the demo: a share of every completed ride's fare
 	// (ride_fees.ts)
 	readonly rideFee: RideFeeConfig;
+	// The requests' outcomes per assignment round, for the page's Info tab (request_monitor.ts)
+	readonly monitor: MonitorConfig;
 	readonly presenceSettleMs: number;
 	// How often the other people's riders on the map are brought up to date, at most
 	readonly ridersSyncMs: number;
@@ -144,6 +147,9 @@ export const DEFAULT_DEMO_CONFIG: DemoConfig = {
 	sharedFrom: 2,
 	sharedTimeScale: 5,
 	rideFee: { percent: 2, currency: "USD" },
+	// 25 rounds: four minutes of real time at the fleet's speed. Three searches, as the
+	// coordinator's tasks.searchBatches
+	monitor: { steps: 25, searches: 3, stepMs: 10_000, sendDelayMs: 500 },
 	presenceSettleMs: 5_000,
 	ridersSyncMs: 5_000,
 	commandLimits: {

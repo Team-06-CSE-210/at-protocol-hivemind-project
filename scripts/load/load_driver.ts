@@ -178,6 +178,7 @@ async function main(): Promise<void> {
 			}
 		},
 		onRideCompleted: () => {},
+		onOutcome: () => {},
 		onTaxiStatus: (did, status) => {
 			send({ type: "taxiStatus", did, status });
 			crowd?.noteTaxiStatus(did, status);

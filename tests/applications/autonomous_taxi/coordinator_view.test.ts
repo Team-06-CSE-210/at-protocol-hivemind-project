@@ -15,6 +15,7 @@ import type {
 	CoordinatorTask,
 	TaxiStatus,
 } from "../../../demo/autonomous_taxi/demo_events.js";
+import type { RequestOutcome } from "../../../demo/autonomous_taxi/request_monitor.js";
 import {
 	BALBOA_PARK,
 	COORDINATOR,
@@ -66,11 +67,15 @@ function seen(
 	};
 }
 
-function taskState(phase: string): ObservedRecord {
+// The task's state; with the search batch under way, as the coordinator publishes it (ADR-017)
+function taskState(phase: string, searchBatch?: number): ObservedRecord {
 	return seen(COORDINATOR, TASK_STATE, {
 		$type: TASK_STATE,
 		phase,
 		updatedAt: AT,
+		...(searchBatch === undefined
+			? {}
+			: { search: { batch: searchBatch, batches: 3, candidates: 20 } }),
 	});
 }
 
@@ -107,6 +112,7 @@ function watch() {
 		task: undefined as CoordinatorTask | undefined,
 		statuses: [] as [string, TaxiStatus][],
 		completed: [] as [string, number][],
+		outcomes: [] as RequestOutcome[],
 		over: [] as [string, string][],
 	};
 	const view = new CoordinatorView({
@@ -116,6 +122,7 @@ function watch() {
 		},
 		onRideCompleted: (agent, fareMinor) =>
 			seenBy.completed.push([agent, fareMinor]),
+		onOutcome: (outcome) => seenBy.outcomes.push(outcome),
 		onTaxiStatus: (did, status) => seenBy.statuses.push([did, status]),
 		onRideOver: (taskId, agent) => seenBy.over.push([taskId, agent]),
 	});
@@ -307,6 +314,57 @@ test("a completed ride is reported once, at the fare of its assignment's terms",
 	// The task's end counts, and a repeated end record does not count again
 	observe(taskState("completed"), taskState("completed"));
 	assert.deepEqual(seenBy.completed, [[TAXI_ONE, 1_450]]);
+});
+
+test("an assigned request is an outcome once, after the search its latest state named", () => {
+	const { seenBy, observe } = watch();
+	observe(taskState("collecting", 1), taskState("collecting", 2));
+	assert.deepEqual(seenBy.outcomes, []);
+
+	// The coordinator's assigned state names no search: the one collected in counts. A later
+	// state that names one again changes nothing
+	observe(
+		assignment(TAXI_ONE),
+		taskState("assigned"),
+		taskState("assigned"),
+		taskState("completed", 1),
+	);
+	assert.deepEqual(seenBy.outcomes, [{ assigned: true, search: 2 }]);
+});
+
+test("a request assigned after its first search, or with no search named at all, counts as the first", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		taskState("collecting", 1),
+		assignment(TAXI_ONE),
+		taskState("assigned"),
+	);
+	assert.deepEqual(seenBy.outcomes, [{ assigned: true, search: 1 }]);
+
+	const other = watch();
+	other.observe(assignment(TAXI_ONE), taskState("assigned"));
+	assert.deepEqual(other.seenBy.outcomes, [{ assigned: true, search: 1 }]);
+});
+
+test("an assignment whose assigned state was not seen still counts, at its end", () => {
+	const { seenBy, observe } = watch();
+	observe(assignment(TAXI_ONE), taskState("completed", 3));
+
+	assert.deepEqual(seenBy.outcomes, [{ assigned: true, search: 3 }]);
+});
+
+test("a request no taxi took is an outcome once; a cancelled one is none", () => {
+	const { seenBy, observe } = watch();
+	observe(
+		taskState("collecting", 3),
+		taskState("noOffers", 3),
+		taskState("noOffers", 3),
+	);
+	assert.deepEqual(seenBy.outcomes, [{ assigned: false }]);
+
+	const other = watch();
+	other.observe(taskState("collecting", 1), taskState("cancelled", 1));
+	assert.deepEqual(other.seenBy.outcomes, []);
 });
 
 test("a ride that did not complete is not reported", () => {

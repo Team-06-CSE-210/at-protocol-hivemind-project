@@ -10,6 +10,7 @@ import type {
 	TaskPhase,
 	TaxiStatus,
 } from "./demo_events.js";
+import type { RequestOutcome } from "./request_monitor.js";
 
 // What only the coordinator sees, read from its protocol log: for each task, the zones it called
 // for offers in, the taxis the calls name, and every answer; for each taxi, what it is doing (idle, offered, assigned, on its
@@ -54,6 +55,8 @@ export interface CoordinatorViewHooks {
 	onTask(task: CoordinatorTask): void;
 	// A taxi completed a ride, at the fare of its assignment's terms, in minor units
 	onRideCompleted(agent: string, fareMinor: number): void;
+	// A request was decided, once per task: assigned (after which search), or no taxi found
+	onOutcome(outcome: RequestOutcome): void;
 	onTaxiStatus(did: string, status: TaxiStatus): void;
 	// A task ended while its taxi was still on the ride (the rider cancelled)
 	onRideOver(taskId: string, agent: string): void;
@@ -68,6 +71,11 @@ export class CoordinatorView {
 	private readonly holding = new Map<string, string>();
 	// The fare each assigned task was assigned at, until the task ends
 	private readonly fares = new Map<string, number>();
+	// The tasks whose outcome has been reported, for as long as the task is kept
+	private readonly decided = new Set<string>();
+	// The search each task is in (taskState#search, ADR-017), until its outcome is known: the
+	// coordinator's assigned state does not repeat it
+	private readonly searches = new Map<string, number>();
 
 	constructor(private readonly hooks: CoordinatorViewHooks) {}
 
@@ -184,7 +192,7 @@ export class CoordinatorView {
 		if (!state.success) {
 			return;
 		}
-		const { phase, respondBy, options = [] } = state.value;
+		const { phase, respondBy, options = [], search } = state.value;
 		const task = this.taskOf(taskId);
 		// The options ranked for the rider (choose mode), as offers where the answers themselves
 		// were not read; their taxis offered
@@ -219,6 +227,13 @@ export class CoordinatorView {
 		// The task is over, also without a last report from its taxi (the rider cancelled, the
 		// taxi did not start): the taxi holds nothing any more
 		const assigned = this.taskOf(taskId).assignedAgent;
+		if (search !== undefined && !this.decided.has(taskId)) {
+			this.searches.set(taskId, search.batch);
+		}
+		this.noteOutcome(taskId, phase, assigned !== undefined);
+		if (isEndPhase(phase)) {
+			this.searches.delete(taskId);
+		}
 		// A completed ride is paid for, once: its fare is forgotten with the task's end
 		const fare = this.fares.get(taskId);
 		if (isEndPhase(phase)) {
@@ -238,6 +253,32 @@ export class CoordinatorView {
 		}
 	}
 
+	// The task's outcome, reported once: assigned as soon as a state says so (the assigned phase,
+	// or a later one of a task with an assignment, where the assigned state itself was not seen),
+	// after the search its latest state named; or no taxi found. Other ends (cancelled before an
+	// assignment, expired, no coverage) are neither
+	private noteOutcome(
+		taskId: string,
+		phase: string,
+		hasAssignment: boolean,
+	): void {
+		if (this.decided.has(taskId)) {
+			return;
+		}
+		const assigned =
+			phase === "assigned" ||
+			(hasAssignment && (phase === "completed" || phase === "failed"));
+		if (!assigned && phase !== "noOffers") {
+			return;
+		}
+		this.decided.add(taskId);
+		const search = this.searches.get(taskId) ?? 1;
+		this.searches.delete(taskId);
+		this.hooks.onOutcome(
+			assigned ? { assigned: true, search } : { assigned: false },
+		);
+	}
+
 	private taskOf(taskId: string): CoordinatorTask {
 		return (
 			this.tasks.get(taskId) ?? { taskId, dispatchedZones: [], offers: [] }
@@ -255,6 +296,7 @@ export class CoordinatorView {
 				if (phase !== undefined && isEndPhase(phase)) {
 					this.tasks.delete(taskId);
 					this.offered.delete(taskId);
+					this.decided.delete(taskId);
 					break;
 				}
 			}

@@ -51,6 +51,9 @@ export interface ViewConfig {
 	};
 	// Height of the protocol inspector at the bottom, in pixels: at first, and its limits
 	readonly inspectorHeight: { initial: number; min: number; maxShare: number };
+	// Assignment rounds the Info tab's monitor shows, the newest; the runner keeps as many
+	// (DemoConfig.monitor.steps)
+	readonly monitorRounds: number;
 }
 
 // The demo runner, through the page's own origin (next.config.ts, rewrites); set
@@ -84,4 +87,5 @@ export const DEFAULT_VIEW_CONFIG: ViewConfig = {
 	answerWindowSlider: { minMs: 500, maxMs: 30_000, stepMs: 500, holdMs: 600 },
 	// maxShare: at most this share of the window's height (70 %)
 	inspectorHeight: { initial: 250, min: 120, maxShare: 0.7 },
+	monitorRounds: 25,
 };
