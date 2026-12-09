@@ -129,9 +129,9 @@ export interface RecordChange {
 	author: Did;
 	collection: Nsid;
 	rkey: string;
-	/** Absent for deletes. */
+	// Absent for deletes.
 	record?: TypedObject;
-	/** Absent for public records. */
+	// Absent for public records.
 	space?: SpaceRef;
 }
 

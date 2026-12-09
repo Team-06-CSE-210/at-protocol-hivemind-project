@@ -1,22 +1,20 @@
-/*
- * Sets up the coordinator's account on a deployed Hivemind PDS, once (deploy/_deploy.md, ADR-011).
- *
- * 1. Logs in as the coordinator (identity.accountIdentifier of the config file), or creates the
- *    account with an invite code from the PDS admin; the PDS gives it a did:plc.
- * 2. Checks its DID document and, if an entry is missing or stale, publishes #hivemind_attestation
- *    and #hivemind_coordinator with a PLC operation (core/hivemind_pds/coordinator_identity.ts).
- *    The operation needs a token the PDS sends to the account's email. With --pds-data the script
- *    requests it and reads it from the PDS's data directory. Without a token source it requests
- *    one and stops; run it again with the mailed token (--token). Each request replaces the
- *    previous token, so --token does not request a new one.
- * 3. Checks the document again, as the coordinator does at every start.
- *
- * Secrets from the environment only: HIVEMIND_ACCOUNT_PASSWORD and HIVEMIND_ATTESTATION_KEY (the
- * coordinator's), PDS_ADMIN_PASSWORD (only to create the account).
- *
- * Run with: npm run build && node dist/scripts/set_up_coordinator.js --config deploy/hivemind.json \
- *   [--pds-data <PDS data directory> | --token <token from the email>] [--email <address>]
- */
+// Sets up the coordinator's account on a deployed Hivemind PDS, once (deploy/_deploy.md, ADR-011).
+//
+// 1. Logs in as the coordinator (identity.accountIdentifier of the config file), or creates the
+//    account with an invite code from the PDS admin; the PDS gives it a did:plc.
+// 2. Checks its DID document and, if an entry is missing or stale, publishes #hivemind_attestation
+//    and #hivemind_coordinator with a PLC operation (core/hivemind_pds/coordinator_identity.ts).
+//    The operation needs a token the PDS sends to the account's email. With --pds-data the script
+//    requests it and reads it from the PDS's data directory. Without a token source it requests
+//    one and stops; run it again with the mailed token (--token). Each request replaces the
+//    previous token, so --token does not request a new one.
+// 3. Checks the document again, as the coordinator does at every start.
+//
+// Secrets from the environment only: HIVEMIND_ACCOUNT_PASSWORD and HIVEMIND_ATTESTATION_KEY (the
+// coordinator's), PDS_ADMIN_PASSWORD (only to create the account).
+//
+// Run with: npm run build && node dist/scripts/set_up_coordinator.js --config deploy/hivemind.json \
+//   [--pds-data <PDS data directory> | --token <token from the email>] [--email <address>]
 import { AtpAgent } from "@atproto/api";
 import { P256Keypair } from "@atproto/crypto";
 import { identityProblems } from "../core/coordinator/authentication/did_document.js";
