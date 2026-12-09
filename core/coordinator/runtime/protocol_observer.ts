@@ -106,6 +106,8 @@ interface ObservedTask {
 	// mode, awaitingSelection (ADR-016)
 	dispatchCheckArmed?: boolean;
 	stopWatch?: () => void;
+	// Requested before ObserverConfig.tasksSince: its records are logged, nothing else
+	earlier?: boolean;
 }
 
 export class ProtocolObserver {
@@ -290,7 +292,7 @@ export class ProtocolObserver {
 		// 2. Only the right role writes each collection in each place; readers drop the others, so
 		//    such a record changes nothing about its task here either
 		const task = taskId === undefined ? undefined : this.taskOf(taskId);
-		if (!this.checkWriter(place, change, task)) {
+		if (task?.earlier || !this.checkWriter(place, change, task)) {
 			return;
 		}
 
@@ -341,7 +343,7 @@ export class ProtocolObserver {
 	): void {
 		const { collection, author, record, space } = change;
 		if (place === "requestIntake" && collection === REQUEST) {
-			this.request(task, author);
+			this.request(task, author, writtenAt);
 		} else if (place === "feed" && collection === DISPATCH && space) {
 			this.dispatch(task, space, record);
 		} else if (place === "offerIntake" && collection === OFFER) {
@@ -356,8 +358,22 @@ export class ProtocolObserver {
 	}
 
 	// A request opens the task: its timings start here, and its task space is followed
-	private request(task: ObservedTask, requester: Did): void {
+	private request(
+		task: ObservedTask,
+		requester: Did,
+		writtenAt: string | undefined,
+	): void {
 		if (task.requestedAt !== undefined) {
+			return;
+		}
+		// A request from before this observer's time (tasksSince): its task is not followed
+		const { tasksSince } = this.config;
+		if (
+			tasksSince !== undefined &&
+			writtenAt !== undefined &&
+			Date.parse(writtenAt) < tasksSince
+		) {
+			task.earlier = true;
 			return;
 		}
 		task.requestedAt = this.nowMs();

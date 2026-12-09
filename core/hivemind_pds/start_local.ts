@@ -220,7 +220,7 @@ async function runFromCommandLine(): Promise<void> {
 	);
 	console.log(`Service:     ${serviceUrl} (#hivemind_coordinator)`);
 	console.log(`Attestation: ${attestationKey.did()} (#hivemind_attestation)`);
-	console.log("Next: npm run coordinator -- --local (README step 6)");
+	console.log("Next: npm run coordinator -- --local (README, On a local PDS)");
 	process.once("SIGINT", () => {
 		local.close().then(() => process.exit(0));
 	});

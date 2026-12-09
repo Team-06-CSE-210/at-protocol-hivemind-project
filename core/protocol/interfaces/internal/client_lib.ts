@@ -17,11 +17,9 @@ import type {
 	TypedObject,
 } from "./types.js";
 
-/*
- * The SDK (hivemind_sdk/): how requesters, agents and organizations take part without handling
- * spaces, credentials or signatures themselves. Used by demo/ (simulated taxis), view/ (rider
- * app) and, later, outside operators.
- */
+// The SDK (hivemind_sdk/): how requesters, agents and organizations take part without handling
+// spaces, credentials or signatures themselves. Used by demo/ (simulated taxis), view/ (rider
+// app) and, later, outside operators.
 
 // Agent side
 

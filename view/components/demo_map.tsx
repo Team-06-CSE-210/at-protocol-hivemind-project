@@ -310,7 +310,9 @@ function PlainMap({
 				className="demo-map"
 				renderer={shapes}
 			>
-				{/* Remounted with the mode: Leaflet reads a layer's attribution when it is added */}
+				{
+					// Remounted with the mode: Leaflet reads a layer's attribution when it is added
+				}
 				{dark ? (
 					<>
 						<TileLayer

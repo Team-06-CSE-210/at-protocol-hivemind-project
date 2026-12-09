@@ -1,13 +1,11 @@
-/*
- * Generates TypeScript types and validators from all Hivemind lexicons.
- *
- * The lexicons live in several folders (general message types, one folder per
- * application, external interfaces) whose paths do not mirror the NSIDs. This
- * script collects them, places each one at the path its `id` implies, and runs
- * `lex build` on that merged tree. Output: core/protocol/generated/ (not committed).
- *
- * Run with: npm run lex:build
- */
+// Generates TypeScript types and validators from all Hivemind lexicons.
+//
+// The lexicons live in several folders (general message types, one folder per
+// application, external interfaces) whose paths do not mirror the NSIDs. This
+// script collects them, places each one at the path its `id` implies, and runs
+// `lex build` on that merged tree. Output: core/protocol/generated/ (not committed).
+//
+// Run with: npm run lex:build
 import { spawnSync } from "node:child_process";
 import {
 	copyFileSync,
@@ -29,7 +27,7 @@ const applicationsDir = join(
 	"type_definition/msg_types/applications",
 );
 
-/* Every folder that holds lexicons. Each application folder is its own root. */
+// Every folder that holds lexicons. Each application folder is its own root.
 const lexiconRoots = [
 	join(protocolDir, "type_definition/msg_types/general"),
 	...readdirSync(applicationsDir).map((name) => join(applicationsDir, name)),
@@ -46,7 +44,7 @@ function listJsonFiles(directory: string): string[] {
 	});
 }
 
-/* Copy each lexicon to <merged>/<nsid as path>.json and refuse duplicate NSIDs. */
+// Copy each lexicon to <merged>/<nsid as path>.json and refuse duplicate NSIDs.
 const mergedDir = mkdtempSync(join(tmpdir(), "hivemind-lexicons-"));
 const sourceById = new Map<string, string>();
 for (const root of lexiconRoots.filter((root) => existsSync(root))) {
@@ -68,7 +66,7 @@ for (const root of lexiconRoots.filter((root) => existsSync(root))) {
 	}
 }
 
-/* Generate the code. --clear empties the output folder first. */
+// Generate the code. --clear empties the output folder first.
 const result = spawnSync(
 	"npx",
 	[

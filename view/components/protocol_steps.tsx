@@ -131,7 +131,9 @@ export default function ProtocolInspector({
 			style={collapsed ? undefined : { height }}
 			aria-labelledby="inspector-heading"
 		>
-			{/* A pointer-only resize handle, while the steps show */}
+			{
+				// A pointer-only resize handle, while the steps show
+			}
 			{!collapsed && (
 				<div
 					className={`inspector__resize${dragging ? " is-dragging" : ""}`}

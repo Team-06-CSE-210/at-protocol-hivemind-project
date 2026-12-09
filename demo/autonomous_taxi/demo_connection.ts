@@ -37,7 +37,10 @@ import type {
 	Did,
 } from "../../core/protocol/interfaces/internal/types.js";
 import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
-import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
+import {
+	feedSpaceRef,
+	requestIntakeSpaceRef,
+} from "../../core/protocol/protocol_config/space_definition.js";
 import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
 import type { DemoConfig } from "./config/demo_config.js";
 
@@ -90,6 +93,10 @@ export interface ConnectionHooks {
 export interface Participant {
 	did: Did;
 	gateway: AtprotoGateway;
+	// Delete what this account left in the request intake in earlier sessions (ADR-026). On a PDS
+	// only, and only for an account that existed: in memory nothing outlasts a run. A failure is
+	// reported (ConnectionHooks.onError) and the start goes on
+	clearRequests?(): Promise<void>;
 }
 
 export interface DemoConnection {
@@ -302,6 +309,8 @@ export async function connectToPds(
 	environment: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<DemoConnection> {
 	const { identity, runtime, observer: observerConfig } = target.configs;
+	// From here on a request is one of this run's
+	const connectedAt = Date.now();
 	const didResolver = identityResolverFor(identity.plcUrl, new MemoryCache());
 	// Where the demo's accounts live, and every firehose with records the protocol log needs: the
 	// coordinator's, which name the accounts' PDS if it has one of its own (ADR-019); else, as
@@ -362,6 +371,8 @@ export async function connectToPds(
 				includeRecords: true,
 				spaceRetryMs: config.networkRetryMs,
 				followOfferIntake: target.followOfferIntake ?? true,
+				// Only this run's rides: the intake still holds the requests of earlier runs
+				tasksSince: connectedAt,
 			},
 		);
 		await observer.start();
@@ -397,9 +408,11 @@ export async function connectToPds(
 	const participant = async (name: string): Promise<Participant> => {
 		const handle = `${name}.${target.handleDomain}`;
 		const agent = new AtpAgent({ service: accountsPdsUrl });
+		let existed = true;
 		try {
 			await agent.login({ identifier: handle, password });
 		} catch (error) {
+			existed = false;
 			if (!isUnknownAccount(error)) {
 				throw error;
 			}
@@ -425,6 +438,17 @@ export async function connectToPds(
 				...spaceAccess,
 				onError: hooks.onError,
 			}),
+			...(existed
+				? {
+						clearRequests: () =>
+							agent.com.atproto.space
+								.clearRecords({
+									space: requestIntakeSpaceRef(coordinator),
+									repo: agent.assertDid,
+								})
+								.then(() => {}, hooks.onError),
+					}
+				: {}),
 		};
 	};
 
@@ -574,7 +598,7 @@ async function followSpacesBy(
 
 // The coordinator's DID: its account identifier if that is a DID, otherwise its handle resolved
 // by its PDS
-async function coordinatorDidOf(
+export async function coordinatorDidOf(
 	pdsUrl: string,
 	identity: CoordinatorConfigs["identity"],
 ): Promise<Did> {
@@ -596,7 +620,7 @@ async function coordinatorDidOf(
 }
 
 // A login refused because the account is not there (or has another password)
-function isUnknownAccount(error: unknown): boolean {
+export function isUnknownAccount(error: unknown): boolean {
 	return (
 		typeof error === "object" &&
 		error !== null &&
