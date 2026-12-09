@@ -648,3 +648,35 @@ At a pace the public directory might tolerate (ten a minute was the guess), 16,0
 - The directory's file (`plc-data` volume) is part of the backup. Losing it loses every identity registered here: their accounts would have to be made again.
 - The directory is reachable only from the other containers. It takes operations from whoever reaches it, as a PLC directory does: each must be signed by a key the identity names.
 - Checked: the directory with the PLC client the PDS uses (registering, updating, refusing an operation signed with a foreign key, a restart, passing reads and updates on, 40 registrations at once), and the production PDS (`deploy/pds_server.mjs`, not the test build) switched from a stand-in public directory to the own one and back. Not checked: `plc.directory` itself as the upstream, which the test machine cannot reach.
+
+## ADR-026: The PDS can run as several worker processes
+
+Date: 2026-12-09. Status: proposed (feat/pds-workers).
+
+### Context
+
+A PDS is one Node process and fills one hardware thread (ADR-019). With the own PLC directory (ADR-025) the demo could be raised to 2,000 taxis and 1,200 riders: the accounts were made in about ten minutes, and then the PDS sat at 100 % of its thread while Caddy answered 502 for most writes and reads of the spaces. Of 1,200 riders' requests, 144 reached the coordinator in six minutes. Giving the PDS's container more CPUs changes nothing; only more PDS processes use them.
+
+### Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| A second PDS for the demo's accounts (ADR-019) | exists; no shared state between the two | two processes at most; its own host name, secrets and data; the demo's accounts made anew; the space host's share stays on the first |
+| The accounts spread over several PDSes | as many processes as cores; each PDS independent | a host name, certificate, data folder and firehose per PDS; the runner and the coordinator know one or two PDSes today |
+| **One PDS, several worker processes on its port and data** | as many processes as CPUs given; nothing changes for accounts, host names, the coordinator or the runner; one setting, off by default | the processes share SQLite files, so writes to the same database wait for each other; what `@atproto/pds` keeps in a process's memory is per worker |
+
+### Decision
+
+- **`HIVEMIND_PDS_WORKERS` in `pds.env`** makes `deploy/pds_server.mjs` start that many worker processes (`node:cluster`). The first process only hands the port's connections to the workers; each worker is a whole PDS on the same data folder. Unset or 1, the PDS is one process as before.
+- **The first worker starts alone**, so one process brings the databases up to date; then the others start. A worker that ends is replaced. One that ends before it ever listened ends the PDS, so that Docker shows the failure and starts it again.
+- **Nothing else is shared than the PDS's own files.** `@atproto/pds` 0.6.4 keeps what its processes must agree on in SQLite: accounts, sessions and invite codes, each account's repository and spaces, the notification registrations, and the event sequence, which every process reads from the database for its firehose subscribers. Its retries of failed space notifications are given to one process at a time by a lease in the database.
+- The protocol does not change, and neither does any host name or account.
+
+### Consequences
+
+- The PDS uses as many hardware threads as it has workers and CPUs (`PDS_CPUS`, `docker-compose.cpus.yml`). How far that carries the demo is measured on the server, not here: the test machine has two cores.
+- Per worker: its own memory, its own open account databases (`actor_db_pool.ts`) and its own caches, so memory and open files grow with the number of workers.
+- Replays of a signed space request are refused within a worker, not across workers: `@atproto/pds` remembers the proofs it has seen in memory unless it has a Redis, and the deployment has none. The requests are signed, short-lived and bound to their host, so a replay repeats a read the holder was allowed.
+- Writes to one database from several workers wait for each other in SQLite. The databases every write touches (the event sequence, the accounts) limit how far more workers help.
+- A reader can see a writer's repository in a space between two of the writer's statements and refuse it (`SpaceRepoVerificationError`); it reads again at the next change or the next resync. With one process that needs two requests to interleave; with several workers they run at the same time, so it is more frequent: two in 90 s with three workers at 400 taxis and 120 riders, none with one process in the same run.
+- Checked on the test machine (two cores) with the same `@atproto/pds`, account-database pool and `node:cluster` set-up, three workers on one port and one data folder: with 150 taxis and 40 riders (88 requests, 63 completed and 25 under way after four minutes, none failed, no errors) and with 400 taxis and 120 riders (124 requests, none failed), the coordinator following the firehose and its spaces through them and the load spread over all three. And `deploy/pds_server.mjs` itself with three workers on a new data folder: 30 accounts created at once and logged in, a worker killed and replaced, logins after it, and a stop that ends every process.

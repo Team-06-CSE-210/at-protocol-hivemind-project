@@ -2,6 +2,7 @@
 // package of this repository uses (0.6.4, ADR-015), started like services/pds/index.ts in
 // bluesky-social/atproto.
 // Settings and secrets come from the PDS_* environment variables (pds.env, docker-compose.yml).
+import cluster from "node:cluster";
 import { envToCfg, envToSecrets, PDS, readEnv } from "@atproto/pds";
 // P-256 through node:crypto (core/protocol/communication/native_crypto.ts, copied here by
 // Dockerfile.pds; Node 24 loads it as TypeScript); HIVEMIND_NATIVE_CRYPTO=0 in pds.env turns it off
@@ -10,8 +11,58 @@ import { installNativeCrypto, NATIVE_CRYPTO_NOTE } from "./native_crypto.ts";
 // Dockerfile.pds); HIVEMIND_DB_POOL=0 in pds.env turns it off
 import { DB_POOL_NOTE, installActorDbPool } from "./actor_db_pool.ts";
 
+// Several worker processes (ADR-026): a PDS is one Node process and fills one hardware thread,
+// however many its container has. With HIVEMIND_PDS_WORKERS above 1 (pds.env) this process only
+// hands the port's connections to that many workers, each a whole PDS on the same data folder;
+// @atproto/pds keeps what its processes must share in SQLite. The first worker starts alone, so
+// only one process brings the databases up to date; a worker that ends is replaced, and one that
+// ends before it ever listened ends the whole PDS, so that Docker shows the failure
+const WORKERS = Math.max(
+	1,
+	Math.floor(Number(process.env.HIVEMIND_PDS_WORKERS ?? 1)) || 1,
+);
+if (cluster.isPrimary && WORKERS > 1) {
+	let stopping = false;
+	const listening = new Set();
+	const startWorker = () =>
+		new Promise((resolve) => {
+			const worker = cluster.fork();
+			worker.once("listening", () => {
+				listening.add(worker.id);
+				resolve();
+			});
+		});
+	cluster.on("exit", (worker, code, signal) => {
+		if (stopping) {
+			if (Object.keys(cluster.workers).length === 0) {
+				process.exit(0);
+			}
+			return;
+		}
+		console.log(`PDS worker ${worker.id} ended (${signal ?? code})`);
+		if (!listening.has(worker.id)) {
+			process.exit(1);
+		}
+		setTimeout(startWorker, 1000);
+	});
+	process.on("SIGTERM", () => {
+		stopping = true;
+		for (const worker of Object.values(cluster.workers)) {
+			worker.process.kill("SIGTERM");
+		}
+	});
+	await startWorker();
+	await Promise.all(Array.from({ length: WORKERS - 1 }, startWorker));
+	console.log(`The PDS runs as ${WORKERS} worker processes on one port`);
+	// The workers serve from here on; a worker runs the rest of this file
+	await new Promise(() => {});
+}
+// What follows runs once per PDS process; only the first says what applies to all of them
+const say =
+	cluster.isWorker && cluster.worker.id !== 1 ? () => {} : console.log;
+
 if (installNativeCrypto()) {
-	console.log(NATIVE_CRYPTO_NOTE);
+	say(NATIVE_CRYPTO_NOTE);
 }
 
 const env = readEnv();
@@ -30,11 +81,11 @@ if (new URL(plcUrl).protocol === "http:") {
 		throw new Error("The PDS has no PLC resolver to point at the own directory");
 	}
 	plcResolver.fetch = globalThis.fetch;
-	console.log(`DIDs are resolved at the deployment's own PLC directory, ${plcUrl}`);
+	say(`DIDs are resolved at the deployment's own PLC directory, ${plcUrl}`);
 }
 const pool = installActorDbPool(pds.ctx.actorStore);
 if (pool !== undefined) {
-	console.log(DB_POOL_NOTE);
+	say(DB_POOL_NOTE);
 }
 
 // Caddy asks here before it gets a certificate on demand (Caddyfile): yes for the PDS itself and
@@ -69,7 +120,11 @@ pds.app.get("/tls-check", async (request, response) => {
 });
 
 await pds.start();
-console.log(`PDS listening on port ${env.port}`);
+console.log(
+	cluster.isWorker
+		? `PDS worker ${cluster.worker.id} listening on port ${env.port}`
+		: `PDS listening on port ${env.port}`,
+);
 
 process.on("SIGTERM", async () => {
 	await pool?.closeAll();

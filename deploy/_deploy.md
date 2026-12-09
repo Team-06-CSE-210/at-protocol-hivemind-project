@@ -391,6 +391,30 @@ Each PDS, the coordinator and the demo runner is one Node process and uses one c
 
 To undo it, remove the `COMPOSE_FILE` line from `.env` and run `docker compose up -d` again.
 
+## More than one core for the PDS (optional)
+
+A PDS is one Node process and fills one hardware thread, however many CPUs its container has: `docker stats` shows it near 100 % while Caddy answers 502 for the calls it cannot hand over. With `HIVEMIND_PDS_WORKERS` the same PDS runs as that many worker processes, which share its port and its data folder (ADR-026). Host names, accounts and settings stay as they are.
+
+1. In `pds.env`, the number of workers:
+   ```
+   HIVEMIND_PDS_WORKERS=4
+   ```
+2. In `.env`, as many CPUs for the service as it has workers (`docker-compose.cpus.yml` gives it two; Pinning the services to cores). On the six-core server the demo's own PDS is not in use, so its core can go to the PDS:
+   ```
+   PDS_CPUS=0,1,6,7
+   ```
+3. Start the PDS again. The coordinator and the demo runner log in anew, so start them again too:
+   ```
+   docker compose up -d --force-recreate pds coordinator demo
+   ```
+4. Check: the log names each worker, and under load `docker stats` shows the PDS above 100 %:
+   ```
+   docker compose logs pds | grep -E "worker|listening"
+   docker stats --no-stream
+   ```
+
+To go back, remove the line from `pds.env` (and `PDS_CPUS` from `.env`) and start the three again. Each worker keeps its own memory and its own open account databases, so count about as much memory per worker as the one PDS used.
+
 ## Moving to another server
 
 With the same host names, the accounts keep working: their DIDs name the PDS by its host name, not by its address. Copy the data, then point the names at the new server. Plan for an hour without the demo.
