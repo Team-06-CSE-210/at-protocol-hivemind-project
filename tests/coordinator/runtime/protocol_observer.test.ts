@@ -275,6 +275,31 @@ test("logs every record of a ride and when each step was reached", async (t) => 
 
 // The demo's runner with a crowd of riders: every answer would be read once more than the
 // coordinator reads it, so it leaves the offer intake alone and logs the rest of the ride
+test("with tasksSince, a request written earlier is logged but its task is not followed", async (t) => {
+	const requestedAt = Date.parse(rideRequest(taskIdFor("when")).createdAt);
+	// One world that counts the request as earlier, one that counts it as its own
+	const later = await observedWorld({ ...CONFIG, tasksSince: requestedAt + 1 });
+	const own = await observedWorld({ ...CONFIG, tasksSince: requestedAt });
+	t.after(() => later.observer.stop());
+	t.after(() => own.observer.stop());
+
+	await openTask(later, taskIdFor("earlier"));
+	await openTask(own, taskIdFor("own"));
+
+	const places = (world: World) =>
+		world.entries.flatMap((entry) =>
+			entry.type === "record" ? [entry.place] : [],
+		);
+	// The earlier request is still seen in the intake; nothing of its task space is read
+	assert.ok(places(later).includes("requestIntake"));
+	assert.ok(!places(later).includes("task"));
+	assert.deepEqual(later.timings(), []);
+	assert.deepEqual(later.anomalies(), []);
+	// The other is followed as before
+	assert.ok(places(own).includes("task"));
+	assert.ok(own.timings().some((timing) => timing.milestone === "requested"));
+});
+
 test("without the offer intake, logs no answers and still follows the ride", async (t) => {
 	const world = await observedWorld({ ...CONFIG, followOfferIntake: false });
 	t.after(() => world.observer.stop());

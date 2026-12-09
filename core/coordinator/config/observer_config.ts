@@ -22,6 +22,11 @@ export interface ObserverConfig {
 	// more than the coordinator reads it; the demo's runner with a crowd of riders turns it off,
 	// and its page takes a ride's offers from the options in the task state
 	readonly followOfferIntake?: boolean;
+	// Follow the tasks only of requests written at or after this time (ms since 1970); none: of
+	// every request still in the intake. The demo's runner sets its own start: requests stay in
+	// the intake after their rides, thousands after a busy run, and following the task space of
+	// each at once, with a retry every spaceRetryMs, floods the PDS before the demo is set up
+	readonly tasksSince?: number;
 }
 
 export const DEFAULT_OBSERVER_CONFIG: ObserverConfig = {

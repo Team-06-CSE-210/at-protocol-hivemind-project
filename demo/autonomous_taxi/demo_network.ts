@@ -436,6 +436,8 @@ export async function startDemoNetwork(
 
 		// 3. The rider (step 7, item 4): registers; requests follow when the rider asks for a ride
 		const rider = await connection.participant(`${ACCOUNT_PREFIX}${RIDER}`);
+		// Requests of earlier sessions go before this one starts (ADR-026)
+		await rider.clearRequests?.();
 		names.set(rider.did, scenario.rider.displayName);
 		const client = new HivemindRequester({
 			gateway: rider.gateway,

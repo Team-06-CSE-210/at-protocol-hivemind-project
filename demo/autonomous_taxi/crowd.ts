@@ -45,7 +45,7 @@ import {
 
 const RIDE_REQUEST_TYPE = "com.hivemind-network.mobility.ride#request";
 // The riders' accounts: demo-crowd-1, demo-crowd-2, … (on a PDS under its handle domain)
-const ACCOUNT_PREFIX = "demo-crowd-";
+export const ACCOUNT_PREFIX = "demo-crowd-";
 // Accounts set up at once
 const SETUP_CONCURRENCY = 8;
 // Share of riders who request once more a ride no taxi took even at the widest search
@@ -169,6 +169,8 @@ export class Crowd {
 				const account = await connection.participant(
 					`${ACCOUNT_PREFIX}${index + 1}`,
 				);
+				// Requests of earlier sessions go before this one starts (ADR-026)
+				await account.clearRequests?.();
 				const client = new HivemindRequester({
 					gateway: account.gateway,
 					coordinator,
