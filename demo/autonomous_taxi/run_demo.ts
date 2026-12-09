@@ -54,6 +54,7 @@ import {
 import { type CommandHandler, EventStream } from "./event_stream.js";
 import { placeNamerOf } from "./place_names.js";
 import { RepeatedStates, type StepDraft, stepOf } from "./protocol_steps.js";
+import { RequestMonitor, type RequestOutcome } from "./request_monitor.js";
 import { RideFees } from "./ride_fees.js";
 import { RiderApp } from "./rider_app.js";
 import { RoadCells } from "./simulation/road_cells.js";
@@ -253,6 +254,10 @@ async function main(): Promise<void> {
 		);
 	// What each taxi does, as its records show it; a taxi not in here is free
 	const taxiStatuses = new Map<string, TaxiStatus>();
+	// How the requests go, per assignment round, for the page's Info tab. Counted once the
+	// coordinator's rounds are known (step 2b); no request is decided before
+	const monitor = new RequestMonitor(config.monitor);
+	let noteOutcome: (outcome: RequestOutcome) => void = () => {};
 	const coordinatorView = new CoordinatorView({
 		zoneOfSpace: (space) => zoneBySpace.get(space),
 		// The crowd's tasks only count (crowd stats); a person's page shows their own
@@ -262,6 +267,7 @@ async function main(): Promise<void> {
 				stream.sendTo(owner, { type: "coordinatorTask", task });
 			}
 		},
+		onOutcome: (outcome) => noteOutcome(outcome),
 		// One more ride, with Hivemind's share of its fare, on the tally of the taxi's operator
 		onRideCompleted: (agent, fareMinor) => {
 			rideFees.add(agent, fareMinor);
@@ -634,6 +640,39 @@ async function main(): Promise<void> {
 		timeScale: fleet.timeScale,
 		...(routing === undefined ? {} : { routing: routing.service.name }),
 	});
+
+	// 2b. The monitor's steps are the coordinator's assignment rounds, which run at the multiples
+	//     of their length since 1970; without rounds, steps of its own length. The page hears of
+	//     every new round, also one in which nothing was decided, and soon after an outcome
+	const monitorStepMs = () =>
+		roundIntervalMs > 0 ? roundIntervalMs : config.monitor.stepMs;
+	const sendMonitor = () =>
+		stream.send({
+			type: "monitor",
+			monitor: monitor.view(Date.now(), monitorStepMs()),
+		});
+	// An outcome reaches the page within sendDelayMs, together with those that follow it
+	let monitorSoon = false;
+	noteOutcome = (outcome) => {
+		monitor.note(outcome, Date.now(), monitorStepMs());
+		if (monitorSoon) {
+			return;
+		}
+		monitorSoon = true;
+		setTimeout(() => {
+			monitorSoon = false;
+			sendMonitor();
+		}, config.monitor.sendDelayMs).unref();
+	};
+	const followRounds = () => {
+		const next = nextRoundAt(new Date(), monitorStepMs()).getTime();
+		setTimeout(() => {
+			sendMonitor();
+			followRounds();
+		}, next - Date.now()).unref();
+	};
+	sendMonitor();
+	followRounds();
 
 	// The taxis start on roads (the added ones were put there): the first roads the demo knows
 	knownRoads.note(fleet.vehicles.map(({ start }) => start));

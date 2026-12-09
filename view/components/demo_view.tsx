@@ -30,7 +30,7 @@ import {
 import { currentSession, signOut } from "../library/session";
 import { useDistanceUnit } from "../library/units";
 import { DEFAULT_VIEW_CONFIG } from "../view_config";
-import MessagesTab from "./messages_tab";
+import InfoTab from "./info_tab";
 import OperatorsTab from "./operators_tab";
 import PlainProtocolInspector from "./protocol_steps";
 import RideTab from "./ride_panel";
@@ -40,7 +40,7 @@ import FeedsTab from "./spaces_tab";
 // The demo page: a view of the protocol, not the rider's app. A person signs in first (sign_in.tsx)
 // and gets a rider of their own. The page then follows the demo runner's event stream
 // (demo/autonomous_taxi/run_demo.ts) and shows it on the map, in four tabs (the rider's app, the
-// feeds, the operators with their billing and taxis, the message types) and in the inspector at
+// feeds, the operators with their billing and taxis, the protocol monitor with the message types) and in the inspector at
 // the bottom, which lists every step on the protocol: what everyone shares and this person's own,
 // never another person's. The page drives the runner with commands (library/demo_commands.ts).
 // The browser reconnects on its own if the stream drops; the runner then sends a fresh snapshot.
@@ -61,7 +61,7 @@ const TABS = [
 	{ id: "ride", label: "Ride" },
 	{ id: "spaces", label: "Feeds" },
 	{ id: "operators", label: "Operators & billing" },
-	{ id: "messages", label: "Messages" },
+	{ id: "info", label: "Info" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -453,7 +453,9 @@ function Demo({
 								onSelectTaxi={selectTaxi}
 							/>
 						)}
-						{ready && tab === "messages" && <MessagesTab state={state} />}
+						{ready && tab === "info" && (
+							<InfoTab state={state} monitorRounds={config.monitorRounds} />
+						)}
 					</div>
 				</aside>
 			</main>

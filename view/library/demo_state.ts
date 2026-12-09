@@ -11,6 +11,7 @@ import type {
 	Operator,
 	Presence,
 	ProtocolStep,
+	RequestMonitorView,
 	Ride,
 	RiderPlaces,
 	Taxi,
@@ -50,6 +51,9 @@ export interface DemoState {
 	crowd?: CrowdStats;
 	// Its riders who wait at their pickups
 	crowdRiders: CrowdRider[];
+	// How the network's requests went in the latest assignment rounds; none until the runner's
+	// first snapshot with it
+	monitor?: RequestMonitorView;
 	// Who this page is signed in as: the name of the session
 	you?: { name: string };
 	// How many people use the demo now, and whether the settings everyone shares are locked
@@ -101,6 +105,7 @@ export function applyDemoEvent(
 				setup: event.setup,
 				crowd: event.crowd,
 				crowdRiders: event.crowdRiders ?? [],
+				monitor: event.monitor,
 				you: event.you,
 				presence: event.presence,
 				riders: othersOf(event.riders ?? [], event.you),
@@ -139,6 +144,8 @@ export function applyDemoEvent(
 			return { ...state, crowd: event.crowd };
 		case "crowdRiders":
 			return { ...state, crowdRiders: event.riders };
+		case "monitor":
+			return { ...state, monitor: event.monitor };
 		case "presence":
 			return { ...state, presence: event.presence };
 		case "riders":

@@ -365,6 +365,8 @@ export type DemoEvent =
 			setup?: DemoSetup;
 			// The crowd of riders besides the page's, if there is one
 			crowd?: CrowdStats;
+			// How the network's requests went in the latest assignment rounds
+			monitor?: RequestMonitorView;
 			// Its riders who wait at their pickups
 			crowdRiders?: CrowdRider[];
 			// Who this page is signed in as; the ride, the places, the tasks and the protocol steps
@@ -394,6 +396,8 @@ export type DemoEvent =
 	// The runner starts (setup), or now runs (none); a new snapshot with the scene follows
 	| { type: "setup"; setup?: DemoSetup }
 	| { type: "crowd"; crowd: CrowdStats }
+	// A new assignment round began, or requests were decided in the one under way
+	| { type: "monitor"; monitor: RequestMonitorView }
 	// A rider of the crowd started or stopped waiting at the pickup, or learned its taxi: all who
 	// wait now
 	| { type: "crowdRiders"; riders: CrowdRider[] }
@@ -416,6 +420,26 @@ export interface DemoSetup {
 	taxis: number;
 	ridersReady: number;
 	riders: number;
+}
+
+// The requests decided in one assignment round of the coordinator (ADR-012), everyone's: the
+// crowd's and each person's
+export interface MonitorStep {
+	// Assigned after the first search, after the second, and so on (ADR-017: each later search
+	// asks more taxis); a request that asks for the widest search at once counts under the last
+	assignedBySearch: number[];
+	// Ended with no taxi found (noOffers)
+	unassigned: number;
+}
+
+// The latest assignment rounds for the page's Info tab (request_monitor.ts)
+export interface RequestMonitorView {
+	// A round's length now, in real milliseconds; it changes with the time scale
+	stepMs: number;
+	// Oldest first; the last one is the round under way
+	steps: MonitorStep[];
+	// Every request decided since the demo started
+	totals: MonitorStep;
 }
 
 // The crowd of riders besides the page's (crowd.ts): how many, and how their rides went

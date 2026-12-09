@@ -65,6 +65,8 @@ import type { ViewConfig } from "../view_config";
 // step with the base map until the zoom ends. A moving taxi, its course and the lines to it do
 // get new coordinates, so from the start to the end of a zoom the map is not updated at all
 // (DemoMap): the taxis stand still for that moment and then show where they are.
+// The map follows the size of its place on the page (FollowSize): hiding, showing or dragging the
+// inspector below changes it without a window resize.
 // Used by: components/demo_view.tsx
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -341,6 +343,7 @@ function PlainMap({
 					zoom={config.placeFocusZoom}
 				/>
 				<ShapesInFlight shapes={shapes} />
+				<FollowSize />
 				<ZoomWatch onZoom={onZoom} />
 				<FitToScene zones={zones} taxis={taxis} config={config} />
 				<FitToZone
@@ -911,6 +914,22 @@ function FlyTo({
 			flyToPoint(map, toLatLng(point), Math.max(map.getZoom(), zoom));
 		}
 	}, [map, token, zoom]);
+	return null;
+}
+
+// The map as large as its place on the page. Leaflet measures its container once and again only
+// when the window is resized, so it has to be told when the place itself changes: the inspector
+// below is hidden, shown or dragged. Otherwise the base map and the shapes stop at the old edge.
+// What is on view stays where it is; the new room is filled in
+function FollowSize() {
+	const map = useMap();
+	useEffect(() => {
+		const observer = new ResizeObserver(() => {
+			map.invalidateSize({ pan: false });
+		});
+		observer.observe(map.getContainer());
+		return () => observer.disconnect();
+	}, [map]);
 	return null;
 }
 

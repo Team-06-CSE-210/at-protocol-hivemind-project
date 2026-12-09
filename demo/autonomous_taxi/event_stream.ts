@@ -19,6 +19,7 @@ import type {
 	Operator,
 	Presence,
 	ProtocolStep,
+	RequestMonitorView,
 	Ride,
 	RiderPlaces,
 	Taxi,
@@ -66,6 +67,7 @@ interface SharedState {
 	setup?: DemoSetup;
 	crowd?: CrowdStats;
 	crowdRiders?: CrowdRider[];
+	monitor?: RequestMonitorView;
 	presence?: Presence;
 	riders?: MapRider[];
 }
@@ -412,6 +414,9 @@ export class EventStream {
 			case "crowdRiders":
 				shared.crowdRiders = event.riders;
 				break;
+			case "monitor":
+				shared.monitor = event.monitor;
+				break;
 			case "presence":
 				shared.presence = event.presence;
 				break;
@@ -671,6 +676,7 @@ export class EventStream {
 			...(shared.crowdRiders === undefined
 				? {}
 				: { crowdRiders: shared.crowdRiders }),
+			...(shared.monitor === undefined ? {} : { monitor: shared.monitor }),
 			...(shared.presence === undefined ? {} : { presence: shared.presence }),
 			...(shared.riders === undefined ? {} : { riders: shared.riders }),
 		};

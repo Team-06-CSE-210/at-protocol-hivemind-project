@@ -1,4 +1,4 @@
-// The records a ride writes, for the Messages tab: who writes each, where it lives and who can
+// The records a ride writes, for the Info tab's message information: who writes each, where it lives and who can
 // read it there. From core/protocol/type_definition/msg_types/_msg_types.md,
 // core/protocol/interfaces/external/task_lifecycle.md (Who learns what) and the glossary (docs/).
 // Used by: components/messages_tab.tsx

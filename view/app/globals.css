@@ -34,6 +34,11 @@
 	--map-crowd-rider: #b08a3e;
 	--map-person: #6c7a8a;
 	--map-ring: #ffffff;
+	/* The monitor's lines for the first, second and third search: told apart also with a
+	   colour vision deficiency (checked for each mode against its surface) */
+	--series-1: #257de0;
+	--series-2: #f47230;
+	--series-3: #00b894;
 	--sans:
 		var(--font-sans), system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 	--mono:
@@ -72,6 +77,9 @@
 	--map-crowd-rider: #c9a45c;
 	--map-person: #a9b4c0;
 	--map-ring: #10181d;
+	--series-1: #338ced;
+	--series-2: #e76624;
+	--series-3: #00a888;
 	color-scheme: dark;
 }
 
@@ -670,6 +678,132 @@ pre {
 	font-size: 12.5px;
 	font-weight: 600;
 	color: var(--ink-soft);
+}
+
+/* ~~~ Info tab: the protocol monitor ~~~ */
+
+/* The two parts of the Info tab, named above their cards */
+.info-heading {
+	padding: 2px 4px 0;
+	font-size: 12.5px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	color: var(--ink-soft);
+}
+
+/* Both charts in one card, one below the other, a hairline between them */
+.monitor {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 10px 16px 8px;
+}
+
+/* A figure comes with margins of the browser's own */
+.share-chart {
+	margin: 0;
+}
+
+.share-chart + .share-chart {
+	padding-top: 10px;
+	border-top: 1px solid var(--hairline-light);
+}
+
+.share-chart__caption {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.share-chart__caption h3 {
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--ink);
+	white-space: nowrap;
+}
+
+.share-chart__context {
+	font-size: 12px;
+	color: var(--ink-soft);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* Each line's name with a piece of the line and its share: the text in ink, never in the
+   line's colour */
+.share-chart__legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 12px;
+	margin: 3px 0 2px;
+	font-size: 12px;
+	color: var(--ink-soft);
+}
+
+.share-chart__legend li {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	white-space: nowrap;
+}
+
+.share-chart__legend svg {
+	width: 16px;
+	height: 8px;
+	stroke-width: 2.5;
+	stroke-linecap: round;
+}
+
+.share-chart__legend strong {
+	font-weight: 600;
+	color: var(--ink);
+	font-variant-numeric: tabular-nums;
+}
+
+.share-chart__plot {
+	display: block;
+	width: 100%;
+	height: auto;
+	overflow: visible;
+	touch-action: pan-y;
+}
+
+.share-chart__grid {
+	stroke: var(--hairline);
+	stroke-width: 1;
+}
+
+.share-chart__cursor {
+	stroke: var(--ink-soft);
+	stroke-width: 1;
+}
+
+.share-chart__tick,
+.share-chart__empty {
+	font-size: 10.5px;
+	fill: var(--ink-soft);
+	font-variant-numeric: tabular-nums;
+}
+
+.share-chart__empty {
+	font-size: 12px;
+}
+
+.share-chart__line {
+	fill: none;
+	stroke-width: 2;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+
+/* A ring in the card's colour keeps a dot apart from the lines it sits on */
+.share-chart__dot {
+	stroke: var(--background);
+	stroke-width: 1.5;
 }
 
 /* ~~~ Controls ~~~ */
