@@ -212,7 +212,7 @@ This starts the commit that is checked out, with the settings as they are. Reboo
 
 After any restart of the PDS, the runner fails a few times with `fetch failed`, and Docker waits up to a minute between tries. It then logs `enrolled …` lines and, some minutes later, `Ready`. If only the runner keeps restarting, stop it, wait a minute and start it: `docker compose stop demo`, then `docker compose up -d demo`.
 
-If the runner still does not get through its start, start it without the protocol log. Rides, the map and sign-ins work as before; the page shows no protocol steps and the speed stays at 10x. The protocol log is the heaviest part of a start: it reads what earlier runs left on the PDS.
+If the runner still does not get through its start, start it without the protocol log. Rides, the map and sign-ins work as before; the page shows no protocol steps and the speed stays at 10x. The protocol log is the heaviest part of a start, even though it follows only the current session's rides and the riders clear their old requests when the runner starts (ADR-026).
 
 ```
 docker compose stop demo
