@@ -636,8 +636,58 @@ async function inviteCodeFor(
 	return code;
 }
 
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+// Waits until the PDS answers its health route. Says once what it waits for, and gives up after
+// wait.limitMs with the last reason
+export async function untilPdsAnswers(
+	pdsUrl: string,
+	wait: DemoConfig["pdsWait"],
+	say: (line: string) => void = console.log,
+): Promise<void> {
+	const started = Date.now();
+	let said = false;
+	for (;;) {
+		let reason: string;
+		try {
+			const response = await fetch(`${pdsUrl}/xrpc/_health`, {
+				signal: AbortSignal.timeout(5_000),
+			});
+			if (response.ok) {
+				return;
+			}
+			reason = `it answers ${response.status}`;
+		} catch (error) {
+			reason = errorMessage(error);
+		}
+		if (Date.now() - started >= wait.limitMs) {
+			throw new DemoSetupError(
+				`The PDS at ${pdsUrl} did not answer within ${Math.round(wait.limitMs / 1000)} s: ${reason}`,
+			);
+		}
+		if (!said) {
+			say(`Waiting for the PDS at ${pdsUrl}: ${reason}`);
+			said = true;
+		}
+		await new Promise((resolve) => setTimeout(resolve, wait.retryMs));
+	}
+}
+
+// An error's message with its cause: fetch says only "fetch failed" and keeps the reason (the
+// connection refused, reset, a name not found) in the cause
+export function errorMessage(error: unknown): string {
+	if (!(error instanceof Error)) {
+		return String(error);
+	}
+	const { cause } = error;
+	if (cause === undefined || cause === null) {
+		return error.message;
+	}
+	const code =
+		typeof cause === "object" &&
+		"code" in cause &&
+		typeof cause.code === "string"
+			? `${cause.code}: `
+			: "";
+	return `${error.message} (${code}${cause instanceof Error ? cause.message : String(cause)})`;
 }
 
 // The firehose of a PDS: its subscribeRepos endpoint, over ws:// or wss://

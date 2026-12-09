@@ -359,6 +359,19 @@ test("a command is answered with 204 once done, and with 400 and the reason when
 	]);
 });
 
+test("the ready path answers 503 while the demo starts and 200 once it is set up, without a session", async (t) => {
+	const { stream, url } = await listening(t);
+
+	const starting = await fetch(`${url}${CONFIG.readyPath}`);
+	assert.equal(starting.status, 503);
+	assert.equal(await starting.text(), "starting");
+
+	stream.markReady();
+	const ready = await fetch(`${url}${CONFIG.readyPath}`);
+	assert.equal(ready.status, 200);
+	assert.equal(await ready.text(), "ready");
+});
+
 test("every other path answers 404", async (t) => {
 	const { url } = await listening(t);
 

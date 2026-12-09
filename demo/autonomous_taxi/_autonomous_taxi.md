@@ -86,6 +86,7 @@ The terminal shows every protocol step either way.
 
 On a PDS:
 
+- The runner first waits for the PDS to answer (`DemoConfig.pdsWait`, up to three minutes), so it can start at the same time as the PDS, as in a deploy.
 - The demo accounts (`demo-zone-owner`, `demo-campus-owner`, `demo-operator`, `demo-op-pacific`, `demo-op-triton`, one per vehicle such as `demo-hivemind-1`, `demo-rider`, and with `--crowd` `demo-crowd-1` and on, each under the PDS's handle domain) log in with `HIVEMIND_DEMO_PASSWORD`; the first run creates them. A PDS that requires invites needs `HIVEMIND_DEMO_INVITE_CODE`, with one use per account still to be created (24 on a fresh PDS at the scenario's own size, about 43 with `HIVEMIND_DEMO_SIZE=default`, about 360 with `--taxis 200 --crowd 150`, and one for every person who signs in), or `PDS_ADMIN_PASSWORD`, with which the runner makes codes of 50 uses, a new one when the last is spent.
 - The protocol log needs the coordinator's password (`HIVEMIND_ACCOUNT_PASSWORD`): the observer reads every space with the coordinator's account. Without it the demo shows only its own calls and the rides.
 - Rides from earlier runs are still in the spaces, and the observer reads them too. They go to the log file; the page and the anomaly count show only this run's rides (a task whose first record was written before the run started, or that the observer reports before the run's first request, is an earlier one).
@@ -171,7 +172,7 @@ Several people can use the demo at once, each with a rider of their own (`user_s
 
 ## Event stream
 
-`run_demo.ts` serves server-sent events at `http://localhost:8787/events` (`DemoConfig`), takes commands at `/command` and the sign-in at `/session` (People); other paths answer 404. Each event is one JSON object of type `DemoEvent` (`demo_events.ts`):
+`run_demo.ts` serves server-sent events at `http://localhost:8787/events` (`DemoConfig`), takes commands at `/command` and the sign-in at `/session` (People), and says at `/ready` whether the demo is set up (200, or 503 while it starts; a deploy waits for it); other paths answer 404. Each event is one JSON object of type `DemoEvent` (`demo_events.ts`):
 
 | Event | When |
 | --- | --- |

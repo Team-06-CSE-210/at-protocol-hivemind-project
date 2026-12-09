@@ -469,7 +469,8 @@ Every push to `develop` that passes Check, Build and test, Build the view and th
 1. checks that the commit is on `origin/develop` and waits for any deploy still running,
 2. checks the commit out in `/opt/hivemind`, builds the images and restarts what changed (and recreates Caddy if the `Caddyfile` changed, since the running container keeps the old file),
 3. waits up to three minutes for the PDS and the coordinator to answer over HTTPS and for the map and the runner to answer in their containers,
-4. if a step fails or they do not answer, deploys the previous commit again, so the checkout is back on the last good commit, and fails the job.
+4. if a step fails or they do not answer, deploys the previous commit again, so the checkout is back on the last good commit, and fails the job,
+5. logs `=== deployed <hash>` and waits until the demo runner has set up its accounts (its `/ready` answers 200), then logs `=== ready <hash>`. The runner answers long before that, and logging in every account takes minutes. A runner that is not ready after 15 minutes (`HIVEMIND_READY_TRIES`, times 5 s) fails the job without a rollback: the services run, and the log shows the runner's last lines.
 
 Each deploy appends to `/var/log/hivemind-deploy.log` on the server. A deploy restarts the demo runner, so the rides under way end there: their taxis start anew and report as free, and about a minute and a half later the coordinator marks those rides failed and asks the taxis again (ADR-024). The repository's checkout on the server belongs to the deploys: local changes to tracked files are lost at the next one. Settings and secrets stay, since git ignores them.
 
