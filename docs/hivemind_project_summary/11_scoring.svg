@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="346" viewBox="0 0 760 346" font-family="'DM Sans', Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif"><defs></defs><rect width="760" height="346" fill="#ffffff"/><text x="16" y="26" font-size="14.5" font-weight="700" fill="#1f1e1d" text-anchor="start">How an offer’s values become a score</text>
+<text x="16" y="44" font-size="11.5" font-weight="400" fill="#6b6a65" text-anchor="start">Left: what the 20-minute baseline does to the pickup time. Right: one pair of offers under the old and the new scaling.</text>
+<line x1="56" y1="266" x2="336" y2="266" stroke="#c9c6ba" stroke-width="1"/>
+<text x="48" y="270" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">0</text>
+<line x1="56" y1="221.0" x2="336" y2="221.0" stroke="#ece9e0" stroke-width="1"/>
+<text x="48" y="225.0" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">0.25</text>
+<line x1="56" y1="176.0" x2="336" y2="176.0" stroke="#ece9e0" stroke-width="1"/>
+<text x="48" y="180.0" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">0.5</text>
+<line x1="56" y1="131.0" x2="336" y2="131.0" stroke="#ece9e0" stroke-width="1"/>
+<text x="48" y="135.0" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">0.75</text>
+<line x1="56" y1="86" x2="336" y2="86" stroke="#ece9e0" stroke-width="1"/>
+<text x="48" y="90" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="end">1</text>
+<text x="56.0" y="282" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">0</text>
+<text x="149.33333333333331" y="282" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">10</text>
+<text x="242.66666666666666" y="282" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">20</text>
+<text x="336.0" y="282" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">30</text>
+<text x="196.0" y="300" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">pickup time in minutes (best offer: 30 seconds)</text>
+<text x="22" y="76" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="start">goodness</text>
+<path d="M60.7,86.0 L63.0,146.0 L65.3,176.0 L67.7,194.0 L70.0,206.0 L72.3,214.6 L74.7,221.0 L77.0,226.0 L79.3,230.0 L81.7,233.3 L84.0,236.0 L86.3,238.3 L88.7,240.3 L91.0,242.0 L93.3,243.5 L95.7,244.8 L98.0,246.0 L100.3,247.1 L102.7,248.0 L105.0,248.9 L107.3,249.6 L109.7,250.3 L112.0,251.0 L114.3,251.6 L116.7,252.2 L119.0,252.7 L121.3,253.1 L123.7,253.6 L126.0,254.0 L128.3,254.4 L130.7,254.8 L133.0,255.1 L135.3,255.4 L137.7,255.7 L140.0,256.0 L142.3,256.3 L144.7,256.5 L147.0,256.8 L149.3,257.0 L151.7,257.2 L154.0,257.4 L156.3,257.6 L158.7,257.8 L161.0,258.0 L163.3,258.2 L165.7,258.3 L168.0,258.5 L170.3,258.7 L172.7,258.8 L175.0,258.9 L177.3,259.1 L179.7,259.2 L182.0,259.3 L184.3,259.5 L186.7,259.6 L189.0,259.7 L191.3,259.8 L193.7,259.9 L196.0,260.0 L198.3,260.1 L200.7,260.2 L203.0,260.3 L205.3,260.4 L207.7,260.5 L210.0,260.5 L212.3,260.6 L214.7,260.7 L217.0,260.8 L219.3,260.9 L221.7,260.9 L224.0,261.0 L226.3,261.1 L228.7,261.1 L231.0,261.2 L233.3,261.3 L235.7,261.3 L238.0,261.4 L240.3,261.4 L242.7,261.5 L245.0,261.6 L247.3,261.6 L249.7,261.7 L252.0,261.7 L254.3,261.8 L256.7,261.8 L259.0,261.9 L261.3,261.9 L263.7,262.0 L266.0,262.0 L268.3,262.0 L270.7,262.1 L273.0,262.1 L275.3,262.2 L277.7,262.2 L280.0,262.2 L282.3,262.3 L284.7,262.3 L287.0,262.4 L289.3,262.4 L291.7,262.4 L294.0,262.5 L296.3,262.5 L298.7,262.5 L301.0,262.6 L303.3,262.6 L305.7,262.6 L308.0,262.7 L310.3,262.7 L312.7,262.7 L315.0,262.8 L317.3,262.8 L319.7,262.8 L322.0,262.8 L324.3,262.9 L326.7,262.9 L329.0,262.9 L331.3,262.9 L333.7,263.0 L336.0,263.0" fill="none" stroke="#b9b6ab" stroke-width="2" stroke-linejoin="round"/>
+<path d="M60.7,86.0 L63.0,88.2 L65.3,90.3 L67.7,92.4 L70.0,94.4 L72.3,96.3 L74.7,98.3 L77.0,100.2 L79.3,102.0 L81.7,103.8 L84.0,105.6 L86.3,107.3 L88.7,109.0 L91.0,110.6 L93.3,112.2 L95.7,113.8 L98.0,115.4 L100.3,116.9 L102.7,118.4 L105.0,119.9 L107.3,121.3 L109.7,122.7 L112.0,124.1 L114.3,125.4 L116.7,126.8 L119.0,128.1 L121.3,129.3 L123.7,130.6 L126.0,131.8 L128.3,133.0 L130.7,134.2 L133.0,135.4 L135.3,136.5 L137.7,137.7 L140.0,138.8 L142.3,139.8 L144.7,140.9 L147.0,142.0 L149.3,143.0 L151.7,144.0 L154.0,145.0 L156.3,146.0 L158.7,147.0 L161.0,147.9 L163.3,148.9 L165.7,149.8 L168.0,150.7 L170.3,151.6 L172.7,152.5 L175.0,153.3 L177.3,154.2 L179.7,155.0 L182.0,155.9 L184.3,156.7 L186.7,157.5 L189.0,158.3 L191.3,159.0 L193.7,159.8 L196.0,160.6 L198.3,161.3 L200.7,162.1 L203.0,162.8 L205.3,163.5 L207.7,164.2 L210.0,164.9 L212.3,165.6 L214.7,166.3 L217.0,166.9 L219.3,167.6 L221.7,168.3 L224.0,168.9 L226.3,169.5 L228.7,170.2 L231.0,170.8 L233.3,171.4 L235.7,172.0 L238.0,172.6 L240.3,173.2 L242.7,173.8 L245.0,174.3 L247.3,174.9 L249.7,175.4 L252.0,176.0 L254.3,176.5 L256.7,177.1 L259.0,177.6 L261.3,178.1 L263.7,178.7 L266.0,179.2 L268.3,179.7 L270.7,180.2 L273.0,180.7 L275.3,181.2 L277.7,181.7 L280.0,182.1 L282.3,182.6 L284.7,183.1 L287.0,183.5 L289.3,184.0 L291.7,184.5 L294.0,184.9 L296.3,185.3 L298.7,185.8 L301.0,186.2 L303.3,186.6 L305.7,187.1 L308.0,187.5 L310.3,187.9 L312.7,188.3 L315.0,188.7 L317.3,189.1 L319.7,189.5 L322.0,189.9 L324.3,190.3 L326.7,190.7 L329.0,191.1 L331.3,191.5 L333.7,191.8 L336.0,192.2" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round"/>
+<text x="332" y="154.4" font-size="10.5" font-weight="600" fill="#1f1e1d" text-anchor="end">with the baseline</text>
+<text x="126" y="252" font-size="10.5" font-weight="600" fill="#6b6a65" text-anchor="start">without it</text>
+<circle cx="74.66666666666667" cy="221.0" r="4.5" fill="#b9b6ab" stroke="#fff" stroke-width="2"/>
+<circle cx="74.66666666666667" cy="98.27272727272728" r="4.5" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="86.66666666666667" y="94.27272727272728" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="start">2 min: 0.93</text>
+<text x="83.66666666666667" y="219.0" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="start">2 min: 0.25</text>
+<text x="400" y="78" font-size="10.5" font-weight="400" fill="#1f1e1d" text-anchor="start">Offer A: pickup in 2 min, $22.47</text>
+<text x="400" y="93" font-size="10.5" font-weight="400" fill="#1f1e1d" text-anchor="start">Offer B: pickup in 28 min, $22.00</text>
+<text x="400" y="120" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="start">Min-max (before)</text>
+<text x="458" y="145" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="end">A</text>
+<rect x="470" y="130" width="133.33333333333331" height="20" fill="#257de0"/>
+<rect x="605.3333333333333" y="130" width="0.0" height="20" fill="#f47230"/>
+<text x="613.3333333333333" y="145" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="start">50</text>
+<text x="458" y="173" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="end">B</text>
+<rect x="470" y="158" width="0.0" height="20" fill="#257de0"/>
+<rect x="470.0" y="158" width="106.66666666666666" height="20" fill="#f47230"/>
+<text x="586.6666666666666" y="173" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="start">40</text>
+<text x="400" y="200" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="start">In proportion to the best (ADR-021)</text>
+<text x="458" y="225" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="end">A</text>
+<rect x="470" y="210" width="133.33333333333331" height="20" fill="#257de0"/>
+<rect x="605.3333333333333" y="210" width="104.53333333333333" height="20" fill="#f47230"/>
+<text x="717.8666666666667" y="225" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="start">89.2</text>
+<text x="458" y="253" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="end">B</text>
+<rect x="470" y="238" width="61.06666666666666" height="20" fill="#257de0"/>
+<rect x="533.0666666666666" y="238" width="106.66666666666666" height="20" fill="#f47230"/>
+<text x="647.7333333333333" y="253" font-size="11" font-weight="600" fill="#1f1e1d" text-anchor="start">62.9</text>
+<rect x="400" y="280" width="12" height="12" fill="#257de0"/>
+<text x="418" y="290" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="start">pickup time, weight 50</text>
+<rect x="560" y="280" width="12" height="12" fill="#f47230"/>
+<text x="578" y="290" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="start">price, weight 40</text>
+<text x="400" y="314" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="start">Points out of 90. The trip time (weight 10) is the same</text>
+<text x="400" y="328" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="start">for both offers and left out.</text></svg>

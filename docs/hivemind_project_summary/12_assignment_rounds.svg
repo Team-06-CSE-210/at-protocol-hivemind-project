@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="290" viewBox="0 0 760 290" font-family="'DM Sans', Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif"><defs></defs><rect width="760" height="290" fill="#ffffff"/><text x="16" y="26" font-size="14.5" font-weight="700" fill="#1f1e1d" text-anchor="start">Why tasks are assigned in rounds</text>
+<text x="16" y="44" font-size="11.5" font-weight="400" fill="#6b6a65" text-anchor="start">Two riders, two taxis, the score of each offer on its line. Both riders would like taxi 1.</text>
+<rect x="30" y="62" width="330" height="212" rx="10" fill="#fbfaf7" stroke="#e4e1d6" stroke-width="1.2"/>
+<text x="44" y="81" font-size="11.5" font-weight="600" fill="#6b6a65" text-anchor="start">One task at a time</text>
+<line x1="126" y1="124" x2="264" y2="124" stroke="#257de0" stroke-width="3"/>
+<rect x="178.0" y="115.0" width="34" height="18" rx="9" fill="#fff" stroke="#257de0" stroke-width="1.2"/>
+<text x="195.0" y="128.0" font-size="10.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">950</text>
+<line x1="126" y1="124" x2="264" y2="204" stroke="#d9d6cc" stroke-width="1.4"/>
+<rect x="147.64" y="137.4" width="34" height="18" rx="9" fill="#fff" stroke="#d9d6cc" stroke-width="1.2"/>
+<text x="164.64" y="150.4" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">900</text>
+<line x1="126" y1="204" x2="264" y2="124" stroke="#d9d6cc" stroke-width="1.4"/>
+<rect x="147.64" y="172.6" width="34" height="18" rx="9" fill="#fff" stroke="#d9d6cc" stroke-width="1.2"/>
+<text x="164.64" y="185.6" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">940</text>
+<line x1="126" y1="204" x2="264" y2="204" stroke="#257de0" stroke-width="3"/>
+<rect x="178.0" y="195.0" width="34" height="18" rx="9" fill="#fff" stroke="#257de0" stroke-width="1.2"/>
+<text x="195.0" y="208.0" font-size="10.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">500</text>
+<rect x="50" y="106" width="76" height="36" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="88.0" y="127.25" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">Rider 1</text>
+<rect x="264" y="106" width="76" height="36" rx="7" fill="#f3f1ea" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="302.0" y="127.25" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">Taxi 1</text>
+<rect x="50" y="186" width="76" height="36" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="88.0" y="207.25" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">Rider 2</text>
+<rect x="264" y="186" width="76" height="36" rx="7" fill="#f3f1ea" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="302.0" y="207.25" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">Taxi 2</text>
+<text x="50" y="254" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="start">Rider 1 asked first and takes taxi 1.</text>
+<text x="340" y="254" font-size="12" font-weight="700" fill="#1f1e1d" text-anchor="end">total 1450</text>
+<rect x="400" y="62" width="330" height="212" rx="10" fill="#fbfaf7" stroke="#e4e1d6" stroke-width="1.2"/>
+<text x="414" y="81" font-size="11.5" font-weight="600" fill="#6b6a65" text-anchor="start">One round, matched together</text>
+<line x1="496" y1="124" x2="634" y2="124" stroke="#d9d6cc" stroke-width="1.4"/>
+<rect x="548.0" y="115.0" width="34" height="18" rx="9" fill="#fff" stroke="#d9d6cc" stroke-width="1.2"/>
+<text x="565.0" y="128.0" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">950</text>
+<line x1="496" y1="124" x2="634" y2="204" stroke="#257de0" stroke-width="3"/>
+<rect x="517.64" y="137.4" width="34" height="18" rx="9" fill="#fff" stroke="#257de0" stroke-width="1.2"/>
+<text x="534.64" y="150.4" font-size="10.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">900</text>
+<line x1="496" y1="204" x2="634" y2="124" stroke="#257de0" stroke-width="3"/>
+<rect x="517.64" y="172.6" width="34" height="18" rx="9" fill="#fff" stroke="#257de0" stroke-width="1.2"/>
+<text x="534.64" y="185.6" font-size="10.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">940</text>
+<line x1="496" y1="204" x2="634" y2="204" stroke="#d9d6cc" stroke-width="1.4"/>
+<rect x="548.0" y="195.0" width="34" height="18" rx="9" fill="#fff" stroke="#d9d6cc" stroke-width="1.2"/>
+<text x="565.0" y="208.0" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">500</text>
+<rect x="420" y="106" width="76" height="36" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="458.0" y="127.25" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">Rider 1</text>
+<rect x="634" y="106" width="76" height="36" rx="7" fill="#f3f1ea" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="672.0" y="127.25" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">Taxi 1</text>
+<rect x="420" y="186" width="76" height="36" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="458.0" y="207.25" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">Rider 2</text>
+<rect x="634" y="186" width="76" height="36" rx="7" fill="#f3f1ea" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="672.0" y="207.25" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">Taxi 2</text>
+<text x="420" y="254" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="start">The plan with the best total wins.</text>
+<text x="710" y="254" font-size="12" font-weight="700" fill="#1f1e1d" text-anchor="end">total 1840</text></svg>

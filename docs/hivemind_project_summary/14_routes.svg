@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="446" viewBox="0 0 760 446" font-family="'DM Sans', Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif"><defs><marker id="m1f1e1d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0.8 L10 5 L0 9.2 z" fill="#1f1e1d"/></marker><marker id="m1f1e1ds" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0.8 L0 5 L10 9.2 z" fill="#1f1e1d"/></marker><marker id="mb9b6ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0.8 L10 5 L0 9.2 z" fill="#b9b6ab"/></marker><marker id="mb9b6abs" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0.8 L0 5 L10 9.2 z" fill="#b9b6ab"/></marker></defs><rect width="760" height="446" fill="#ffffff"/><text x="16" y="26" font-size="14.5" font-weight="700" fill="#1f1e1d" text-anchor="start">Routes: from a rationed service to a server of our own</text>
+<text x="16" y="44" font-size="11.5" font-weight="400" fill="#6b6a65" text-anchor="start">Numbers from simulated runs with the real coordinator, SDK and taxis, 100 and 300 taxis (ADR-023).</text>
+<text x="16" y="80" font-size="11.5" font-weight="600" fill="#6b6a65" text-anchor="start">Before: Mapbox, 300 requests a minute</text>
+<rect x="16" y="90" width="164" height="60" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="98.0" y="109.75" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">taxi estimates</text>
+<text x="98.0" y="123.75" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">straight lines,</text>
+<text x="98.0" y="137.25" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">quick offer</text>
+<path d="M180,120 L202,120" fill="none" stroke="#b9b6ab" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mb9b6ab)"/>
+<rect x="202" y="90" width="164" height="60" rx="7" fill="#f3f1ea" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="284.0" y="109.75" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">coordinator ranks</text>
+<text x="284.0" y="123.75" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">asks the best 3</text>
+<text x="284.0" y="137.25" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">again</text>
+<path d="M366,120 L388,120" fill="none" stroke="#b9b6ab" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mb9b6ab)"/>
+<rect x="388" y="90" width="164" height="60" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="470.0" y="109.75" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">3 taxis wait in line</text>
+<text x="470.0" y="123.75" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">one request every</text>
+<text x="470.0" y="137.25" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">210 ms</text>
+<path d="M552,120 L574,120" fill="none" stroke="#b9b6ab" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#mb9b6ab)"/>
+<rect x="574" y="90" width="164" height="60" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="656.0" y="109.75" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">precise offer</text>
+<text x="656.0" y="123.75" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">or the estimate again,</text>
+<text x="656.0" y="137.25" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">if too late</text>
+<text x="16" y="180" font-size="11.5" font-weight="600" fill="#0f4a96" text-anchor="start">Now: OSRM on the server, no limit</text>
+<rect x="16" y="190" width="164" height="60" rx="7" fill="#dfeafb" stroke="#257de0" stroke-width="1.2"/>
+<text x="98.0" y="209.75" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">taxi asks OSRM at once</text>
+<text x="98.0" y="223.75" font-size="10" font-weight="400" fill="#3b4a5e" text-anchor="middle">meters and seconds only,</text>
+<text x="98.0" y="237.25" font-size="10" font-weight="400" fill="#3b4a5e" text-anchor="middle">answered in 2.4 ms</text>
+<path d="M180,220 L202,220" fill="none" stroke="#1f1e1d" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m1f1e1d)"/>
+<rect x="202" y="190" width="164" height="60" rx="7" fill="#dfeafb" stroke="#257de0" stroke-width="1.2"/>
+<text x="284.0" y="216.5" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">precise offer</text>
+<text x="284.0" y="230.5" font-size="10" font-weight="400" fill="#3b4a5e" text-anchor="middle">priced along the roads</text>
+<path d="M366,220 L388,220" fill="none" stroke="#1f1e1d" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#m1f1e1d)"/>
+<rect x="388" y="190" width="164" height="60" rx="7" fill="#f3f1ea" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="470.0" y="216.5" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="middle">assignment round</text>
+<text x="470.0" y="230.5" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">no taxi is asked twice</text>
+<rect x="574" y="190" width="170" height="60" rx="7" fill="#fff" stroke="#c9c6ba" stroke-width="1.2"/>
+<text x="659" y="213" font-size="14" font-weight="700" fill="#1f1e1d" text-anchor="middle">5  →  about 850</text>
+<text x="659" y="231" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">requests answered a second</text>
+<text x="16" y="284" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="start">Precise offers that came too late</text>
+<line x1="16" y1="400" x2="346" y2="400" stroke="#c9c6ba" stroke-width="1.2"/>
+<path d="M56,400.0 V353.4 Q56,350.4 59,350.4 H89 Q92,350.4 92,353.4 V400.0 Z" fill="#b9b6ab"/>
+<text x="74" y="345.4" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">31 %</text>
+<text x="112" y="395.0" font-size="10.5" font-weight="700" fill="#1f1e1d" text-anchor="middle">0 %</text>
+<text x="93" y="416" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">100 taxis</text>
+<path d="M206,400.0 V323.0 Q206,320.0 209,320.0 H239 Q242,320.0 242,323.0 V400.0 Z" fill="#b9b6ab"/>
+<text x="224" y="315.0" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">50 %</text>
+<text x="262" y="395.0" font-size="10.5" font-weight="700" fill="#1f1e1d" text-anchor="middle">0 %</text>
+<text x="243" y="416" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">300 taxis</text>
+<text x="400" y="284" font-size="11.5" font-weight="600" fill="#1f1e1d" text-anchor="start">Ride time in the winning offer, off by</text>
+<line x1="400" y1="400" x2="730" y2="400" stroke="#c9c6ba" stroke-width="1.2"/>
+<path d="M440,400.0 V357.2153846153846 Q440,354.2153846153846 443,354.2153846153846 H473 Q476,354.2153846153846 476,357.2153846153846 V400.0 Z" fill="#b9b6ab"/>
+<text x="458" y="349.2153846153846" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">124 s</text>
+<path d="M478,400.0 V388.2307692307692 Q478,385.2307692307692 481,385.2307692307692 H511 Q514,385.2307692307692 514,388.2307692307692 V400.0 Z" fill="#257de0"/>
+<text x="496" y="380.2307692307692" font-size="10.5" font-weight="700" fill="#1f1e1d" text-anchor="middle">40 s</text>
+<text x="477" y="416" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">100 taxis</text>
+<path d="M590,400.0 V318.81538461538463 Q590,315.81538461538463 593,315.81538461538463 H623 Q626,315.81538461538463 626,318.81538461538463 V400.0 Z" fill="#b9b6ab"/>
+<text x="608" y="310.81538461538463" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="middle">228 s</text>
+<path d="M628,400.0 V386.0153846153846 Q628,383.0153846153846 631,383.0153846153846 H661 Q664,383.0153846153846 664,386.0153846153846 V400.0 Z" fill="#257de0"/>
+<text x="646" y="378.0153846153846" font-size="10.5" font-weight="700" fill="#1f1e1d" text-anchor="middle">46 s</text>
+<text x="627" y="416" font-size="10" font-weight="400" fill="#6b6a65" text-anchor="middle">300 taxis</text>
+<rect x="16" y="430" width="11" height="11" fill="#b9b6ab"/>
+<text x="32" y="440" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="start">rationed at Mapbox’s pace</text>
+<rect x="190" y="430" width="11" height="11" fill="#257de0"/>
+<text x="206" y="440" font-size="10.5" font-weight="400" fill="#6b6a65" text-anchor="start">our own OSRM</text></svg>
