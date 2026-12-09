@@ -209,6 +209,23 @@ This starts the commit that is checked out, with the settings as they are. Reboo
 
 After any restart of the PDS, the runner fails a few times with `fetch failed`, and Docker waits up to a minute between tries. It then logs `enrolled …` lines and, some minutes later, `Ready`. If only the runner keeps restarting, stop it, wait a minute and start it: `docker compose stop demo`, then `docker compose up -d demo`.
 
+If the runner still does not get through its start, start it without the protocol log. Rides, the map and sign-ins work as before; the page shows no protocol steps and the speed stays at 10x. The protocol log is the heaviest part of a start: it reads what earlier runs left on the PDS.
+
+```
+docker compose stop demo
+sed -i 's/^HIVEMIND_ACCOUNT_PASSWORD=/#HIVEMIND_ACCOUNT_PASSWORD=/' demo.env
+sleep 60
+docker compose up -d --force-recreate demo
+docker compose logs -f demo
+```
+
+The log then says `No protocol log: …` near its start. To turn the protocol log on again, undo the change and start the runner once more:
+
+```
+sed -i 's/^#HIVEMIND_ACCOUNT_PASSWORD=/HIVEMIND_ACCOUNT_PASSWORD=/' demo.env
+docker compose up -d --force-recreate demo
+```
+
 ### Cores
 
 The PDS, the coordinator and the demo runner are each one Node process. More cores do not make one of them faster, but a core of its own keeps the others off it. `docker-compose.cpus.yml` pins the services for a server with six cores and twelve threads, where Linux numbers the two threads of core n as n and n+6:
