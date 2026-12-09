@@ -11,6 +11,8 @@ How to run Hivemind on a server with a domain, so the taxi demo runs on a real n
 | `Dockerfile.view` | The map's image: builds `view/` with the event stream's public URL. |
 | `ci_deploy.sh` | Deploys one commit and rolls back if the services do not come up; CI runs it (Continuous deployment). |
 | `docker-compose.cpus.yml` | Optional: each PDS, the coordinator and the demo runner on a core of their own, on a server with six cores (Pinning the services to cores). |
+| `plc_server.mjs` | The deployment's own PLC directory, the `plc` service (A PLC directory of our own, ADR-025). |
+| `use_plc.sh` | The switch between `plc.directory` and the own PLC directory: `own`, `public`, `status`. |
 | `prepare_osrm.sh` | Optional: downloads the roads of the demo's area and prepares them for a route service of the deployment's own, the `osrm` service (Routes of our own). |
 | `.env.example` | Host names and the certificate contact, for `docker compose`. Not secret. |
 | `coordinator.env.example` | The coordinator's two secrets, empty. |
@@ -292,6 +294,35 @@ One PDS is a single Node process and uses one core, however many the server has;
 
 The demo creates its accounts anew on the second PDS; those on the first stay, unused. To go back, undo step 6 and remove the profile from `.env`.
 
+## A PLC directory of our own (optional)
+
+Every new account is also a new identity (`did:plc`) at a PLC directory. The public one, `plc.directory`, limits how many one server may register: about 280 new accounts within a few minutes were followed by refusals, "Unable to perform PLC operation" in a sign-in and in `docker compose logs demo`. The demo's taxis and riders are synthetic accounts, needed in large numbers to find the system's limits, so the deployment brings a directory of its own (ADR-025). It registers any number of identities at once, and asks `plc.directory` about the ones it does not hold, so the coordinator's account and the accounts made before stay valid.
+
+The service `plc` always runs; it is used once the switch points at it:
+
+```
+./use_plc.sh own
+```
+
+sets `PDS_DID_PLC_URL` in `pds.env` (and `demo-pds.env`) and `"plcUrl"` in `hivemind.json` to `http://plc:2582` and starts the PDS, the coordinator and the demo runner again. Everyone is signed out for that minute. From then on a larger size (`HIVEMIND_DEMO_TAXIS`, `HIVEMIND_DEMO_CROWD` in `demo.env`) and every sign-in get their accounts at once.
+
+```
+./use_plc.sh status
+```
+
+says which directory is in use and how many identities the own one holds, and
+
+```
+./use_plc.sh public
+```
+
+switches back. What to know:
+
+- **Identities registered at the own directory exist only in this deployment.** No one outside (Bluesky's relay and app, another PDS) can resolve them. The demo needs neither.
+- **After switching back, the accounts made on the own directory cannot be used**: they still log in, but their identities cannot be resolved. Set the demo's size back to what was made on `plc.directory` before; `use_plc.sh public` says how many identities are affected. They work again after `./use_plc.sh own`.
+- **Back it up.** The directory keeps its identities in the `plc-data` volume (`/plc/plc.sqlite`); losing it means making their accounts again. Copy it with the rest (Stop, update, back up): `docker compose stop plc`, then `docker compose run --rm --no-deps --user root -v "$PWD/$backup:/backup" plc sh -c "cp -a /plc /backup/plc"`, then `docker compose start plc`.
+- The directory is reachable only from the other containers. `docker compose logs plc` says at its start how many identities it holds.
+
 ## Routes of our own (optional)
 
 The demo's taxis ask a route service for every ride and, where they can, for every offer. Mapbox allows 300 requests a minute and bills beyond its free tier; FOSSGIS's public OSRM allows one a second. An OSRM server of the deployment's own (the same open-source engine, BSD licence, on OpenStreetMap's roads) has neither limit and answers in a few milliseconds inside the server, so every offer is priced along the roads (ADR-023; `demo/autonomous_taxi/_autonomous_taxi.md`, Along the roads). Its times are those of OSRM's car profile, without live traffic. Nothing changes until all of the steps below are done; a deploy without them asks Mapbox or FOSSGIS as before.
@@ -330,7 +361,7 @@ Each PDS, the coordinator and the demo runner is one Node process and uses one c
    ```
    lscpu -e=CPU,CORE
    ```
-   Two CPUs with the same `CORE` share it. The defaults assume CPU n and n+6 on core n (0 and 6, 1 and 7, …), as Intel's numbering usually is. Where it differs, set `PDS_CPUS`, `DEMO_PDS_CPUS`, `COORDINATOR_CPUS`, `DEMO_CPUS`, `CADDY_CPUS`, `VIEW_CPUS` and `OSRM_CPUS` in `.env` (`.env.example` lists them).
+   Two CPUs with the same `CORE` share it. The defaults assume CPU n and n+6 on core n (0 and 6, 1 and 7, …), as Intel's numbering usually is. Where it differs, set `PDS_CPUS`, `DEMO_PDS_CPUS`, `COORDINATOR_CPUS`, `DEMO_CPUS`, `CADDY_CPUS`, `VIEW_CPUS`, `OSRM_CPUS` and `PLC_CPUS` in `.env` (`.env.example` lists them).
 2. Use the file, from now on also in every deploy:
    ```
    echo "COMPOSE_FILE=docker-compose.yml:docker-compose.cpus.yml" >> .env
