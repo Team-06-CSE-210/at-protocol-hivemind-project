@@ -493,6 +493,17 @@ To deploy a commit by hand: `hivemind-deploy <full commit hash>` on the server. 
 
 - Stop: `docker compose down` (the data stays in `data/pds` and the `coordinator-data` volume).
 - Update: a push to `develop` deploys itself (Continuous deployment). By hand: `hivemind-deploy <full commit hash>`.
+- Clear old requests: a request stays in the request intake after its ride, and the coordinator and the demo runner read the whole intake at every start. After a run with a large crowd, clear it, with the runner stopped and `<n>` the largest crowd the server has run:
+  ```
+  docker compose stop demo
+  ```
+  ```
+  docker compose run --rm --no-deps demo node dist/demo/autonomous_taxi/clear_requests.js --network /config/hivemind.json --crowd <n>
+  ```
+  ```
+  docker compose up -d demo
+  ```
+  It prints how many riders it cleared. Rides that were under way end as they do at any restart of the runner (ADR-024).
 - Back up into a new folder each time: the six filled-in files with the secrets, `data/pds`, and the coordinator's database (registrations, feed members, tasks) from the `coordinator-data` volume. The services are stopped while their SQLite files are copied, which the containers own, so that copy runs as root:
   ```
   backup="backup/$(date +%Y-%m-%d-%H%M)"

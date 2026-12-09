@@ -578,7 +578,7 @@ async function followSpacesBy(
 
 // The coordinator's DID: its account identifier if that is a DID, otherwise its handle resolved
 // by its PDS
-async function coordinatorDidOf(
+export async function coordinatorDidOf(
 	pdsUrl: string,
 	identity: CoordinatorConfigs["identity"],
 ): Promise<Did> {
@@ -600,7 +600,7 @@ async function coordinatorDidOf(
 }
 
 // A login refused because the account is not there (or has another password)
-function isUnknownAccount(error: unknown): boolean {
+export function isUnknownAccount(error: unknown): boolean {
 	return (
 		typeof error === "object" &&
 		error !== null &&
