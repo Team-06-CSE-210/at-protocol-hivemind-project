@@ -287,31 +287,37 @@ function ShareChart({
 					</g>
 				))}
 			</svg>
-			{/* The same numbers for a screen reader */}
-			<table className="visually-hidden">
-				<caption>{title}, requests per assignment round</caption>
-				<thead>
-					<tr>
-						<th scope="col">Round</th>
-						{series.map(({ label }) => (
-							<th key={label} scope="col">
-								{label}
-							</th>
-						))}
-					</tr>
-				</thead>
-				<tbody>
-					{steps.map((counts, index) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: a round has no name but its place
-						<tr key={index}>
-							<th scope="row">{agoOf((steps.length - 1 - index) * stepMs)}</th>
-							{series.map(({ label }, seriesIndex) => (
-								<td key={label}>{counts[seriesIndex] ?? 0}</td>
+			{/* The same numbers for a screen reader. Hidden through a box around the table: a table
+			    takes the size of its content, whatever size it is given, and its caption lies
+			    outside what the table itself clips */}
+			<div className="visually-hidden">
+				<table>
+					<caption>{title}, requests per assignment round</caption>
+					<thead>
+						<tr>
+							<th scope="col">Round</th>
+							{series.map(({ label }) => (
+								<th key={label} scope="col">
+									{label}
+								</th>
 							))}
 						</tr>
-					))}
-				</tbody>
-			</table>
+					</thead>
+					<tbody>
+						{steps.map((counts, index) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: a round has no name but its place
+							<tr key={index}>
+								<th scope="row">
+									{agoOf((steps.length - 1 - index) * stepMs)}
+								</th>
+								{series.map(({ label }, seriesIndex) => (
+									<td key={label}>{counts[seriesIndex] ?? 0}</td>
+								))}
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</div>
 		</figure>
 	);
 }

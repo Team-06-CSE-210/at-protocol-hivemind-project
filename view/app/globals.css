@@ -700,8 +700,10 @@ pre {
 	padding: 10px 16px 8px;
 }
 
-/* A figure comes with margins of the browser's own */
+/* A figure comes with margins of the browser's own. Positioned, so the table hidden inside it
+   for screen readers stays with its chart when the tab is scrolled */
 .share-chart {
+	position: relative;
 	margin: 0;
 }
 
