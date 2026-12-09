@@ -169,6 +169,8 @@ export class Crowd {
 				const account = await connection.participant(
 					`${ACCOUNT_PREFIX}${index + 1}`,
 				);
+				// Requests of earlier sessions go before this one starts (ADR-026)
+				await account.clearRequests?.();
 				const client = new HivemindRequester({
 					gateway: account.gateway,
 					coordinator,

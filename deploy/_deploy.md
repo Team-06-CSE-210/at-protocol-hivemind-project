@@ -493,7 +493,7 @@ To deploy a commit by hand: `hivemind-deploy <full commit hash>` on the server. 
 
 - Stop: `docker compose down` (the data stays in `data/pds` and the `coordinator-data` volume).
 - Update: a push to `develop` deploys itself (Continuous deployment). By hand: `hivemind-deploy <full commit hash>`.
-- Clear old requests: a request stays in the request intake after its ride, and the coordinator and the demo runner read the whole intake at every start. After a run with a large crowd, clear it, with the runner stopped and `<n>` the largest crowd the server has run:
+- Clear old requests (ADR-026): a request stays in the request intake after its ride, and the coordinator and the demo runner read the whole intake at every start. The runner clears the requests of the riders it uses when it starts. After a run with a larger crowd, clear the others too, with the runner stopped and `<n>` the largest crowd the server has run:
   ```
   docker compose stop demo
   ```

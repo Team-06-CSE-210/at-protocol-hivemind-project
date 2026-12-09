@@ -648,3 +648,40 @@ At a pace the public directory might tolerate (ten a minute was the guess), 16,0
 - The directory's file (`plc-data` volume) is part of the backup. Losing it loses every identity registered here: their accounts would have to be made again.
 - The directory is reachable only from the other containers. It takes operations from whoever reaches it, as a PLC directory does: each must be signed by a key the identity names.
 - Checked: the directory with the PLC client the PDS uses (registering, updating, refusing an operation signed with a foreign key, a restart, passing reads and updates on, 40 registrations at once), and the production PDS (`deploy/pds_server.mjs`, not the test build) switched from a stand-in public directory to the own one and back. Not checked: `plc.directory` itself as the upstream, which the test machine cannot reach.
+
+## ADR-026: Records stay on the PDS; the demo clears its requests between sessions
+
+Date: 2026-12-09. Status: proposed (fix/observer-this-run).
+
+### Context
+
+A request is a record in the rider's repository, in the request intake space. Nothing removes it when its ride ends, and the same holds for offers, task states and assignments: what was written stays on the PDS. The coordinator and the demo runner read the request intake from its beginning at every start.
+
+For a production network that is what we want. A restart or a crash must not lose the requests and tasks of real riders: the coordinator picks up from its own store and from what the spaces still hold, and the records are what a later dispute or bill refers to.
+
+For the demo it became a fault. A session's rides are worth nothing once the session is over, yet they stayed. After a run with 2,000 taxis and 1,200 riders the intake held thousands of requests, and at every start the runner's protocol observer followed the task space of each one, retrying a failed call every 250 ms. The runner opened 14,000 to 26,000 connections to the PDS during a start, calls failed with "other side closed", and a login caught among them ended the runner, again and again. With the protocol log off the same runner started at once.
+
+### Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| Leave everything, read everything | nothing to build | every start pays for every earlier session; the demo stopped starting |
+| A requester deletes its request when the ride ends | the intake never grows | changes the protocol for everyone: production loses the record it wants to keep, and a deleted request means "cancel" today |
+| Empty the PDS's data folder between sessions | nothing left at all | loses the accounts, the identities and the coordinator's set-up with them |
+| **Keep the records by default; the demo clears its own requests between sessions and reads only its own session** | production keeps what it needs; a demo start costs the same whatever ran before; no change to the protocol | two rules to know: what the protocol keeps, and what the demo throws away |
+
+### Decision
+
+- **The protocol and the coordinator keep requests.** No part of the core deletes a request after its ride. How long a production network keeps records, and who may ask for their removal, is a retention rule still to be written; it is not decided here.
+- **The demo always clears between sessions.** When the runner starts on a PDS, each of its riders that existed before deletes its own records in the request intake (`Participant.clearRequests`, `com.atproto.space.clearRecords`), before it registers. A requester may delete its own records, so this needs no new right.
+- **Riders the session does not use are cleared by hand** (`demo/autonomous_taxi/clear_requests.ts`): after a session with a larger crowd, the accounts beyond the current one still hold their requests (`deploy/_deploy.md`, Stop, update, back up).
+- **The demo's protocol log follows only this session's tasks** (`ObserverConfig.tasksSince`, set to when the runner connects). An earlier request is still logged as a record of the intake; its task space is not followed. Without the setting, as the coordinator's own observer runs (`--log`), every request is followed as before.
+
+### Consequences
+
+- A demo start no longer grows with what ran before it. Checked on a local PDS with 60 taxis and 30 riders: the second start saw the 30 requests of the first session and read nothing of their tasks, and the third start saw none of them. The observer reads the intake before the riders have cleared it, so a start still sees the requests of the session just before it, once.
+- A demo ride leaves no request behind once the next session starts. Whoever wants to keep a session's protocol writes its log to a file (`run_demo.ts --log`).
+- Rides under way when the runner stops are not ended by the clearing: in the check the coordinator kept those tasks until it failed them as it does after any restart of the runner (ADR-024).
+- Offers, task spaces and the coordinator's own records are not cleared. Offers stay in the offer intake, which the coordinator also reads at every start; they did not keep the runner from starting, and clearing them the same way is the next step if starts get slow.
+- The rule is the demo's alone. A deployment for real riders must not run `clear_requests.ts` and has no runner that clears: there the records are the point.
+

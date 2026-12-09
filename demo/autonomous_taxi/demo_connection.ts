@@ -37,7 +37,10 @@ import type {
 	Did,
 } from "../../core/protocol/interfaces/internal/types.js";
 import { coordinatorServiceId } from "../../core/protocol/protocol_config/coordinator_service.js";
-import { feedSpaceRef } from "../../core/protocol/protocol_config/space_definition.js";
+import {
+	feedSpaceRef,
+	requestIntakeSpaceRef,
+} from "../../core/protocol/protocol_config/space_definition.js";
 import { DidAttestationVerifier } from "../../hivemind_sdk/attestation_verifier.js";
 import type { DemoConfig } from "./config/demo_config.js";
 
@@ -90,6 +93,10 @@ export interface ConnectionHooks {
 export interface Participant {
 	did: Did;
 	gateway: AtprotoGateway;
+	// Delete what this account left in the request intake in earlier sessions (ADR-026). On a PDS
+	// only, and only for an account that existed: in memory nothing outlasts a run. A failure is
+	// reported (ConnectionHooks.onError) and the start goes on
+	clearRequests?(): Promise<void>;
 }
 
 export interface DemoConnection {
@@ -401,9 +408,11 @@ export async function connectToPds(
 	const participant = async (name: string): Promise<Participant> => {
 		const handle = `${name}.${target.handleDomain}`;
 		const agent = new AtpAgent({ service: accountsPdsUrl });
+		let existed = true;
 		try {
 			await agent.login({ identifier: handle, password });
 		} catch (error) {
+			existed = false;
 			if (!isUnknownAccount(error)) {
 				throw error;
 			}
@@ -429,6 +438,17 @@ export async function connectToPds(
 				...spaceAccess,
 				onError: hooks.onError,
 			}),
+			...(existed
+				? {
+						clearRequests: () =>
+							agent.com.atproto.space
+								.clearRecords({
+									space: requestIntakeSpaceRef(coordinator),
+									repo: agent.assertDid,
+								})
+								.then(() => {}, hooks.onError),
+					}
+				: {}),
 		};
 	};
 

@@ -14,9 +14,10 @@ import {
 	pdsTargetOf,
 } from "./demo_connection.js";
 
-// Clears the requests the demo's riders left in the request intake of a PDS. A request stays in
-// the intake after its ride, and the coordinator and the demo runner read the whole intake at
-// every start: after a run with a large crowd that is thousands of records. Each rider deletes
+// Clears the requests the demo's riders left in the request intake of a PDS (ADR-026). A request
+// stays in the intake after its ride, and the coordinator and the demo runner read the whole
+// intake at every start: after a run with a large crowd that is thousands of records. The runner
+// clears the riders it uses when it starts; this clears the others too. Each rider deletes
 // its own (com.atproto.space.clearRecords), which is all a requester may do there. The
 // coordinator's tasks are left as they are: in a check on a local PDS, rides under way ended as
 // they do at any restart of the runner (ADR-024), not by this.
